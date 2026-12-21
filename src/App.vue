@@ -43,10 +43,7 @@
 				</CustomSidebar>
 			</div>
 
-			<StatusBar
-				v-if="isDesktop && $store.getters.canUseApp"
-				:tasks="shownActiveTasks"
-			/>
+			<StatusBar v-if="isDesktop && $store.getters.canUseApp" />
 			<ActiveTasks v-else :tasks="shownActiveTasks" />
 			<DesktopTray
 				v-if="isDesktop && $store.getters.canUseApp"

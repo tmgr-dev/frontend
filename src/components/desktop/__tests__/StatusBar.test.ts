@@ -65,23 +65,6 @@ jest.mock('@/utils/dnd', () => ({
 	setDnd: jest.fn(),
 }));
 
-jest.mock('@/components/desktop/ActiveTimers.vue', () => {
-	const { h } = jest.requireActual('vue');
-	return {
-		__esModule: true,
-		default: {
-			props: ['tasks', 'side'],
-			render(this: any) {
-				return h('div', {
-					'data-testid': 'timers-stub',
-					'data-side': this.side,
-					'data-count': this.tasks.length,
-				});
-			},
-		},
-	};
-});
-
 jest.mock('@/components/cursor/ActiveCursorAgents.vue', () => ({
 	__esModule: true,
 	default: { render: () => null },
@@ -375,10 +358,10 @@ test('marks refresh button busy, disabled, and spinning while update is installi
 	unmount();
 });
 
-test('status bar passes every active task to the timers opening upward', async () => {
+test('status bar does not render active timers; the header shows them', async () => {
 	const bar = await mountStatusBar([{ id: 1 }, { id: 2 }]);
-	const stub = bar.container.querySelector('[data-testid="timers-stub"]')!;
-	expect(stub.getAttribute('data-count')).toBe('2');
-	expect(stub.getAttribute('data-side')).toBe('top');
+	expect(
+		bar.container.querySelector('[data-testid^="active-timers"]'),
+	).toBeNull();
 	bar.unmount();
 });

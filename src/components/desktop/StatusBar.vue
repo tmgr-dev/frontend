@@ -20,8 +20,6 @@
 			<span class="truncate text-foreground">{{ title }}</span>
 		</div>
 
-		<ActiveTimers :tasks="tasks" side="top" />
-
 		<div class="flex-1" />
 
 		<component
@@ -152,7 +150,6 @@
 </template>
 
 <script>
-	import ActiveTimers from '@/components/desktop/ActiveTimers.vue';
 	import ActiveCursorAgents from '@/components/cursor/ActiveCursorAgents.vue';
 	import {
 		DropdownMenu,
@@ -204,7 +201,6 @@
 		name: 'StatusBar',
 		components: {
 			ActiveCursorAgents,
-			ActiveTimers,
 			DropdownMenu,
 			DropdownMenuContent,
 			DropdownMenuItem,
@@ -218,9 +214,7 @@
 			RefreshCw,
 			Sparkles,
 		},
-		props: {
-			tasks: { type: Array, default: () => [] },
-		},
+		props: {},
 		setup() {
 			const isDesktop = isDesktopApp();
 			const { connectionState } = usePusher();

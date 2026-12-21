@@ -58,10 +58,10 @@ const load = () => {
 	};
 };
 
-const mount = async (tasks: unknown[]) => {
+const mount = async (tasks: unknown[], props: Record<string, unknown> = {}) => {
 	const container = document.createElement('div');
 	document.body.appendChild(container);
-	createApp(load(), { tasks }).mount(container);
+	createApp(load(), { tasks, ...props }).mount(container);
 	await nextTick();
 	return container;
 };
@@ -100,6 +100,17 @@ test('hides when no timers are active or when a docked screen bar is active', as
 	activeScreen.value = 'manager';
 	const docked = await mount([sampleTask]);
 	expect(docked.querySelector('[data-testid="active-timers-top"]')).toBeNull();
+});
+
+test('docked variant renders the same pill while a docked screen is active', async () => {
+	activeScreen.value = 'manager';
+	const c = await mount([sampleTask], { docked: true });
+	expect(c.querySelector('[data-testid="active-timers-top"]')).not.toBeNull();
+	expect(
+		c
+			.querySelector('[data-testid="active-timers-stub"]')
+			?.getAttribute('data-count'),
+	).toBe('1');
 });
 
 test('desktop header places ActiveTimersTop in flex flow between page actions and right controls', () => {

@@ -1,6 +1,7 @@
 import '@/assets/styles/_design-tokens.scss';
 import { detectLocale, i18n, setLocale, storedLocale } from '@/i18n';
 import { followStoredLocale } from '@/i18n/followStoredLocale';
+import { followStoredTheme } from '@/theme/followStoredTheme';
 import { applyEmbeddedClass, disableDragRegions } from '@/utils/embedded';
 import { installSwitchTrace } from '@/utils/switchTrace';
 import '@fontsource/exo-2/400.css';
@@ -17,11 +18,7 @@ import { applyMacOverlayClass } from './macOverlay';
 
 installSwitchTrace();
 
-const scheme = window.matchMedia('(prefers-color-scheme: light)');
-const applyScheme = () =>
-	document.documentElement.classList.toggle('dark', !scheme.matches);
-applyScheme();
-scheme.addEventListener('change', applyScheme);
+followStoredTheme();
 
 applyEmbeddedClass();
 disableDragRegions();
