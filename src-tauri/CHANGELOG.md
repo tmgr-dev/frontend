@@ -1,3 +1,8 @@
+## 0.9.361 — 2026-12-21
+
+- Decisions: enable similar-card deduplication by default (`force_new: true` / `--force-new` opts out) to stop duplicate card spam.
+- Decisions: add append-only `decision_events` SQLite log (transactional Rust writes, accurate incoming duplicate caller attribution, owner vs `agent:relay` latency separation, and `Op::Stats` IPC endpoint for `tmgr decisions stats`).
+
 ## 0.9.360 — 2026-12-21
 
 - Voice Call: prefer fresh caller JWT in Tauri `resolve_credentials` and proactively refresh/retry once on HTTP 401 so calls never fail with expired 1-hour tokens.
