@@ -4173,7 +4173,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tmgr-approval"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4188,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-chat-relay"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4210,7 +4210,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-cli"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "assert_cmd",
  "base64 0.22.1",
@@ -4258,7 +4258,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-core"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "chrono",
  "flate2",
@@ -4286,7 +4286,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-e2e-device"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "clap",
  "reqwest",
@@ -4299,11 +4299,11 @@ dependencies = [
 
 [[package]]
 name = "tmgr-fuzzy"
-version = "1.0.278"
+version = "1.0.279"
 
 [[package]]
 name = "tmgr-ipc"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -4321,7 +4321,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-link"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4345,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-local"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4361,7 +4361,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-onetime"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4376,7 +4376,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-phone"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4392,7 +4392,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-queue"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4414,7 +4414,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-redact"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "regex",
  "serde",
@@ -4423,7 +4423,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-runner"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4464,14 +4464,14 @@ dependencies = [
 
 [[package]]
 name = "tmgr-service"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "tmgr-session"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "libc",
  "regex",
@@ -4484,7 +4484,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-spawn-auth"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -4496,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-usage"
-version = "1.0.278"
+version = "1.0.279"
 dependencies = [
  "chrono",
  "libc",

@@ -1,3 +1,8 @@
+## 1.0.279 — 2026-12-21
+
+- Decisions: enable similar-card deduplication by default (`--force-new` opts out) to stop duplicate card spam.
+- Decisions: add `tmgr decisions stats [--days N]` retro command powered by the append-only `decision_events` log (top noisy actors, reopen rate after `auto_expired`, median owner latency by bucket, and truly ignored vs auto-closed/fresh open counts).
+
 ## 1.0.278 — 2026-12-21
 
 - Runner: E2EE remote silent file viewer/editor RPC (`fs.list`, `fs.read`, `fs.write`) confined to session `cwd` with `O_NOFOLLOW`, SHA-256 `rev` conflict detection, and zero chat/content logging (#11762).
