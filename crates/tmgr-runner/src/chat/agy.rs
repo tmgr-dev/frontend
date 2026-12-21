@@ -151,6 +151,7 @@ fn agy_tool(tc: &Value) -> Option<(ToolCall, String)> {
             name: name.clone(),
             summary: String::new(),
             result: None,
+            diff: None,
             running: false,
             error: false,
         };

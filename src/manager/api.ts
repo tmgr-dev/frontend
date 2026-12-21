@@ -71,6 +71,9 @@ export const managerPutBlob = (
 		headers: { 'x-tmgr-blob': JSON.stringify({ room, sha256 }) },
 	});
 
+export const managerGetBlob = (room: RoomRef, sha256: string) =>
+	invoke<ArrayBuffer>('manager_get_blob', { room, sha256 });
+
 export const managerSearch = (params: SearchParams) =>
 	invoke<ChatMessage[]>('manager_search', { params });
 

@@ -16,31 +16,54 @@
 				<code v-if="call.summary" class="call-sum">{{ call.summary }}</code>
 				<span v-if="call.running" class="call-run" aria-hidden="true">…</span>
 			</button>
-			<pre v-if="isOpen(call, i) && call.result" class="call-out">{{
-				call.result
-			}}</pre>
+			<div v-if="hasOutput(call)" class="call-box">
+				<ToolOutput :call="call" />
+				<button
+					type="button"
+					class="call-expand"
+					:aria-label="$t('manager.activity.expandOutput')"
+					:title="$t('manager.activity.expandOutput')"
+					@click="viewing = keyOf(call, i)"
+				>
+					<Icon name="expand" />
+				</button>
+			</div>
+			<ToolOutputDialog
+				v-if="viewing === keyOf(call, i)"
+				:call="call"
+				@close="viewing = null"
+			/>
 		</li>
 	</ul>
 </template>
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { hasOutput } from '../toolOutput';
 	import type { ToolCall } from '../types';
+	import Icon from './Icon.vue';
+	import ToolOutput from './ToolOutput.vue';
+	import ToolOutputDialog from './ToolOutputDialog.vue';
 
 	export default defineComponent({
 		name: 'ManagerToolCallList',
+		components: { Icon, ToolOutput, ToolOutputDialog },
 		props: {
 			calls: { type: Array as PropType<ToolCall[]>, required: true },
 		},
 		data() {
-			return { opened: {} as Record<string, boolean> };
+			return {
+				opened: {} as Record<string, boolean>,
+				viewing: null as string | null,
+			};
 		},
 		methods: {
+			hasOutput,
 			keyOf(call: ToolCall, i: number): string {
 				return String(call.n ?? i);
 			},
 			expandable(call: ToolCall): boolean {
-				return !!call.summary || !!call.result;
+				return !!call.summary;
 			},
 			isOpen(call: ToolCall, i: number): boolean {
 				return !!this.opened[this.keyOf(call, i)];

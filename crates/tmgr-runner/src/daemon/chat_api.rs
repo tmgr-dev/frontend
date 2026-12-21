@@ -14,10 +14,10 @@ use std::sync::mpsc::RecvTimeoutError as ChatRecv;
 use std::sync::OnceLock;
 use tmgr_chat_relay::engine::blob::MAX_LOCAL_BYTES;
 use tmgr_ipc::chat::{
-    method as chat_method, valid_draft_fingerprint, valid_question_id, BlobPutParams,
-    BlobPutResult, CancelParams, DismissAllQuestionsParams, DismissQuestionParams,
-    DraftActionParams, HistoryParams, QueuedParams, ResolveDialogParams, SearchParams,
-    SecretPreflightParams, SecretPublishParams, SecretPublishResult, SendParams,
+    method as chat_method, valid_draft_fingerprint, valid_question_id, BlobGetParams,
+    BlobGetResult, BlobPutParams, BlobPutResult, CancelParams, DismissAllQuestionsParams,
+    DismissQuestionParams, DraftActionParams, HistoryParams, QueuedParams, ResolveDialogParams,
+    SearchParams, SecretPreflightParams, SecretPublishParams, SecretPublishResult, SendParams,
 };
 use tmgr_ipc::manager::wrap_untrusted;
 
@@ -112,6 +112,31 @@ fn capture_due(
 
 fn bad(msg: String) -> ApiErr {
     api(ErrorCode::InvalidParams, msg)
+}
+
+fn read_blob_part(path: &std::path::Path, part: u32) -> Result<BlobGetResult, ApiErr> {
+    use base64::Engine;
+    use std::io::{Read, Seek, SeekFrom};
+    use tmgr_chat_relay::engine::blob::PART_BYTES;
+    let storage = |e: std::io::Error| api(ErrorCode::Other("storage".into()), e.to_string());
+    let mut file = fs::File::open(path).map_err(storage)?;
+    let size = file.metadata().map_err(storage)?.len();
+    let parts = size.div_ceil(PART_BYTES as u64).max(1) as u32;
+    if part >= parts {
+        return Err(bad(format!("part {part} is out of range (0..{parts})")));
+    }
+    file.seek(SeekFrom::Start(u64::from(part) * PART_BYTES as u64))
+        .map_err(storage)?;
+    let mut chunk = Vec::with_capacity(PART_BYTES);
+    file.take(PART_BYTES as u64)
+        .read_to_end(&mut chunk)
+        .map_err(storage)?;
+    Ok(BlobGetResult {
+        size,
+        part,
+        parts,
+        data: base64::engine::general_purpose::STANDARD.encode(chunk),
+    })
 }
 
 impl Runner {
@@ -1594,6 +1619,22 @@ impl Runner {
                     }
                     Err(e) => Err(bad(e.to_string())),
                 }
+            }
+            chat_method::BLOB_GET => {
+                let q: BlobGetParams = params(p)?;
+                if q.v != 1 {
+                    return Err(bad("unsupported file request version".into()));
+                }
+                let blobs = self.chat.blobs().ok_or_else(|| {
+                    api(
+                        ErrorCode::Other("storage".into()),
+                        "files are not available",
+                    )
+                })?;
+                let path = blobs
+                    .get(&q.sha256)
+                    .ok_or_else(|| api(ErrorCode::NotFound, "file not found"))?;
+                read_blob_part(&path, q.part).map(|r| to_json(&r))
             }
             chat_method::POLL_ANSWER => {
                 let a: tmgr_ipc::chat::PollAnswer = params(p)?;
@@ -3786,6 +3827,55 @@ mod tests {
         }
 
         #[test]
+        fn blob_get_reads_back_stored_files_part_by_part() {
+            let (_t, rt) = rig();
+            let (c, _p) = conn(CLIENT_DESKTOP);
+            let all = bytes(PART_BYTES + 10, 5);
+            let sha = stored(&rt, &all).sha256;
+            let get = |part: u32| {
+                call(
+                    &rt,
+                    &c,
+                    chat_method::BLOB_GET,
+                    json!({"v": 1, "sha256": sha, "part": part}),
+                )
+            };
+            let mut back = Vec::new();
+            for part in 0..2 {
+                let r: tmgr_ipc::chat::BlobGetResult =
+                    serde_json::from_value(get(part).unwrap()).unwrap();
+                assert_eq!((r.size, r.part, r.parts), (all.len() as u64, part, 2));
+                back.extend(STANDARD.decode(r.data).unwrap());
+            }
+            assert_eq!(back, all);
+            assert_eq!(get(2).unwrap_err().code, ErrorCode::InvalidParams);
+            let missing = sha_of(b"nope");
+            assert_eq!(
+                call(
+                    &rt,
+                    &c,
+                    chat_method::BLOB_GET,
+                    json!({"v": 1, "sha256": missing})
+                )
+                .unwrap_err()
+                .code,
+                ErrorCode::NotFound
+            );
+            let (w, _p) = conn("worker");
+            assert_eq!(
+                call(
+                    &rt,
+                    &w,
+                    chat_method::BLOB_GET,
+                    json!({"v": 1, "sha256": sha})
+                )
+                .unwrap_err()
+                .code,
+                ErrorCode::Forbidden
+            );
+        }
+
+        #[test]
         fn blob_put_rejects_bad_parts_and_other_clients() {
             let (_t, rt) = rig();
             let (c, _p) = conn(CLIENT_CLI);
@@ -4024,6 +4114,7 @@ mod tests {
                 name: tool.into(),
                 summary: String::new(),
                 result: None,
+                diff: None,
                 running: false,
                 error: false,
             }],

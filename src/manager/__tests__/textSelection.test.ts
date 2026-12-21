@@ -63,6 +63,8 @@ const localRequire = (id: string): unknown => {
 	if (id.endsWith('.vue'))
 		return load(id.replace(/^.*\//, '').replace('.vue', ''));
 	if (id === './viewHelpers') return require('../components/viewHelpers');
+	if (id === './trust/trustHelpers')
+		return require('../components/trust/trustHelpers');
 	if (id === '../types') return require('../types');
 	if (id === '../scrollLogic') return require('../scrollLogic');
 	return require(id);

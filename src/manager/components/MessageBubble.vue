@@ -34,7 +34,10 @@
 				</div>
 				<SecretDropCard v-if="message.secret_drop" :message="message" />
 				<template v-else>
-					<MessageAttachments :items="message.attachments" />
+					<MessageAttachments
+						:items="message.attachments"
+						:room="message.room"
+					/>
 					<div
 						v-if="html"
 						class="txt"
@@ -241,7 +244,10 @@
 						@open="$emit('open-artifact', $event)"
 					/>
 					<template v-else>
-						<MessageAttachments :items="message.attachments" />
+						<MessageAttachments
+							:items="message.attachments"
+							:room="message.room"
+						/>
 						<div
 							v-if="html"
 							class="txt"
@@ -369,7 +375,12 @@
 						</button>
 					</div>
 				</div>
-				<details v-if="tools?.length" class="tools">
+				<details
+					v-if="tools?.length"
+					class="tools"
+					:open="toolsOpen"
+					@toggle="onToolsToggle"
+				>
 					<summary>
 						{{ $t('manager.activity.toolsUsed', { count: tools.length }) }}
 					</summary>
@@ -454,6 +465,7 @@
 	import { dialogRefOf } from '../dialogRefs';
 	import { pluginActionKey, pluginActionsForMessage } from '../pluginBridge';
 	import { hasPollQuestions } from '../pollCards';
+	import { hasOutput } from '../toolOutput';
 	import { externalVoice } from '../tts/externalVoice';
 	import { prepareSpeech } from '../tts/prepareText';
 	import { speaker } from '../tts/speaker';
@@ -532,7 +544,7 @@
 			'run-plugin-action',
 		],
 		data() {
-			return { externalVoice };
+			return { externalVoice, toolsOpenSet: null as boolean | null };
 		},
 		watch: {
 			html: {
@@ -549,6 +561,9 @@
 			}
 		},
 		computed: {
+			toolsOpen(): boolean {
+				return this.toolsOpenSet ?? !!this.calls?.some(hasOutput);
+			},
 			canJumpToReply(): boolean {
 				return Boolean(this.replyTo?.id);
 			},
@@ -769,6 +784,9 @@
 			},
 		},
 		methods: {
+			onToolsToggle(e: Event) {
+				this.toolsOpenSet = (e.target as HTMLDetailsElement).open;
+			},
 			truncate,
 			onReplyQuoteClick(e?: MouseEvent) {
 				if (!this.replyTo?.id) return;

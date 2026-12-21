@@ -14,6 +14,9 @@ const RESULT_CAP: usize = 8192;
 const ARG_MAX: usize = 40;
 const MAX_ARGS: usize = 3;
 const RESULT_CALLS: usize = 5;
+const DIFF_LINES: usize = 40;
+const DIFF_CAP: usize = 8192;
+const DIFF_CONTEXT: usize = 2;
 const MASK: &str = "…";
 
 struct Rules {
@@ -350,6 +353,7 @@ pub(crate) fn trim_results(calls: &mut [ToolCall]) {
     let keep_from = calls.len().saturating_sub(RESULT_CALLS);
     for c in &mut calls[..keep_from] {
         c.result = None;
+        c.diff = None;
     }
 }
 
@@ -474,6 +478,74 @@ pub(crate) fn excerpt(text: &str) -> Option<String> {
         .filter(|l| !l.trim().is_empty())
         .take(RESULT_LINES)
         .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn hunk(out: &mut Vec<String>, old: &str, new: &str) {
+    let old: Vec<&str> = cap_input(old, DIFF_CAP).lines().collect();
+    let new: Vec<&str> = cap_input(new, DIFF_CAP).lines().collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if head == old.len() && head == new.len() {
+        return;
+    }
+    let before = head.saturating_sub(DIFF_CONTEXT);
+    out.extend(old[before..head].iter().map(|l| format!(" {l}")));
+    out.extend(old[head..old.len() - tail].iter().map(|l| format!("-{l}")));
+    out.extend(new[head..new.len() - tail].iter().map(|l| format!("+{l}")));
+    let after = (old.len() - tail + DIFF_CONTEXT).min(old.len());
+    out.extend(old[old.len() - tail..after].iter().map(|l| format!(" {l}")));
+}
+
+pub(crate) fn edit_diff(name: &str, input: &Value) -> Option<String> {
+    let path = first_str(input, &["file_path", "path"])
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if SENSITIVE.iter().any(|p| path.contains(p)) {
+        return None;
+    }
+    let text = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
+    let mut out = Vec::new();
+    match name {
+        "Edit" => hunk(&mut out, text("old_string"), text("new_string")),
+        "MultiEdit" => {
+            for e in input.get("edits").and_then(Value::as_array)?.iter() {
+                let mark = out.len();
+                if mark > 0 {
+                    out.push("@@".into());
+                }
+                let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
+                hunk(&mut out, s("old_string"), s("new_string"));
+                if mark > 0 && out.len() == mark + 1 {
+                    out.pop();
+                }
+                if out.len() > DIFF_LINES {
+                    break;
+                }
+            }
+        }
+        "Write" => out.extend(
+            cap_input(text("content"), DIFF_CAP)
+                .lines()
+                .map(|l| format!("+{l}")),
+        ),
+        _ => return None,
+    }
+    let masked = anonymize_homes(&mask(&out.join("\n")));
+    let all: Vec<&str> = masked.lines().collect();
+    let mut lines: Vec<String> = all
+        .iter()
+        .take(DIFF_LINES)
+        .map(|l| clip_chars(l.trim_end(), SUMMARY_MAX))
+        .collect();
+    if all.len() > DIFF_LINES {
+        lines.push("…".into());
+    }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -700,6 +772,7 @@ pub(crate) fn tool_call(name: &str, input: &Value) -> ToolCall {
         name: clip_chars(&flat(&mask(&shown)), 60),
         summary: text.map(|t| summary(&t)).unwrap_or_default(),
         result: None,
+        diff: None,
         running: false,
         error: false,
     }
@@ -1038,6 +1111,7 @@ mod tests {
                 name: "Bash".into(),
                 summary: String::new(),
                 result: Some("x".into()),
+                diff: None,
                 running: false,
                 error: false,
             })
@@ -1048,6 +1122,57 @@ mod tests {
             RESULT_CALLS
         );
         assert!(calls[7].result.is_some() && calls[0].result.is_none());
+    }
+
+    #[test]
+    fn edit_diffs_keep_two_context_lines_and_are_cut_and_masked() {
+        let old = "a\nb\nc\nd\ne\nf\ng";
+        let new = "a\nb\nc\nD\ne\nf\ng";
+        let d = edit_diff(
+            "Edit",
+            &json!({"file_path": "/p/x.rs", "old_string": old, "new_string": new}),
+        );
+        assert_eq!(d.as_deref(), Some(" b\n c\n-d\n+D\n e\n f"));
+        let multi = json!({"file_path": "/p/x.rs", "edits": [
+            {"old_string": "x", "new_string": "y"},
+            {"old_string": "same", "new_string": "same"},
+            {"old_string": "p", "new_string": "q"}]});
+        assert_eq!(
+            edit_diff("MultiEdit", &multi).as_deref(),
+            Some("-x\n+y\n@@\n-p\n+q")
+        );
+        let big = (0..100)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let w = edit_diff(
+            "Write",
+            &json!({"file_path": "/Users/bob/p/x.rs", "content": big}),
+        )
+        .unwrap();
+        assert_eq!(w.lines().count(), DIFF_LINES + 1);
+        assert!(w.ends_with("\n…"));
+        let s = edit_diff(
+            "Write",
+            &json!({"file_path": "/p/x", "content": format!("cd /Users/bob/p {JWT}")}),
+        )
+        .unwrap();
+        assert!(!s.contains(JWT) && !s.contains("bob"), "{s}");
+        assert_eq!(
+            edit_diff(
+                "Write",
+                &json!({"file_path": "/p/id_rsa.pem", "content": "k"})
+            ),
+            None
+        );
+        assert_eq!(edit_diff("Read", &json!({"file_path": "/p/x"})), None);
+        assert_eq!(
+            edit_diff(
+                "Edit",
+                &json!({"file_path": "/p/x", "old_string": "s", "new_string": "s"})
+            ),
+            None
+        );
     }
 
     #[test]

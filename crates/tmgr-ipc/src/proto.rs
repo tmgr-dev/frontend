@@ -330,6 +330,7 @@ mod tests {
                 name: "Bash".into(),
                 summary: "ls".into(),
                 result: None,
+                diff: None,
                 running: false,
                 error: false
             }]

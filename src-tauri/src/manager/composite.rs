@@ -338,6 +338,13 @@ impl ManagerBackend for CompositeBackend {
     }
   }
 
+  fn blob_get(&self, room: &RoomRef, sha256: &str) -> Result<Vec<u8>, String> {
+    match self.route(room)? {
+      Route::Local => self.local.blob_get(sha256),
+      Route::Relay => Err("files from other machines can't be previewed yet".into()),
+    }
+  }
+
   fn submit_draft(&self, room: &RoomRef, expected_fingerprint: &str) -> Result<(), String> {
     match self.route(room)? {
       Route::Local => self.local.submit_draft(room, expected_fingerprint),

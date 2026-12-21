@@ -813,7 +813,7 @@ html.dark .manager mark {
 .manager .mh2-agent {
 	position: relative;
 	display: inline-flex;
-	flex: none;
+	flex: 0 1 auto;
 	min-width: 0;
 }
 .manager .mh2-chip {
@@ -843,6 +843,7 @@ html.dark .manager mark {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .manager .mh2-chip-btn > svg {
 	flex: none;
@@ -1928,7 +1929,37 @@ html.dark .manager .qt[role='button']:hover {
 	font-size: 13px;
 }
 .manager .file-meta {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	column-gap: 8px;
 	min-width: 0;
+}
+.manager .file-thumb {
+	display: block;
+	flex: none;
+	width: 48px;
+	height: 48px;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	overflow: hidden;
+	background: var(--sunken);
+	cursor: zoom-in;
+}
+.manager .file-thumb img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	transition: opacity 0.12s;
+}
+.manager .file-thumb:hover img {
+	opacity: 0.85;
+}
+.manager .file-thumb:focus-visible {
+	outline: 2px solid var(--brand-fg);
+	outline-offset: 2px;
 }
 .manager .file-head {
 	display: inline-flex;
@@ -2510,6 +2541,23 @@ html.dark .manager .qt[role='button']:hover {
 .manager .pa-main:focus-visible {
 	outline: 2px solid var(--brand-fg);
 	outline-offset: -2px;
+}
+.manager .pa-preview {
+	display: inline-flex;
+	flex-shrink: 0;
+	margin-left: 4px;
+	padding: 0;
+	border: 0;
+	border-radius: calc(var(--r-sm) - 2px);
+	background: transparent;
+	cursor: zoom-in;
+}
+.manager .pa-preview:hover .pa-thumb {
+	opacity: 0.85;
+}
+.manager .pa-preview:focus-visible {
+	outline: 2px solid var(--accent, currentColor);
+	outline-offset: 1px;
 }
 .manager .pa-thumb {
 	width: 28px;
@@ -5194,11 +5242,103 @@ html.dark .manager .call-row:hover:not(:disabled) {
 	background: rgba(0, 0, 0, 0.05);
 	font-family: var(--mono, ui-monospace, monospace);
 	font-size: 11px;
+	line-height: 1.45;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
 html.dark .manager .call-out {
 	background: rgba(255, 255, 255, 0.06);
+}
+.manager .call-box {
+	position: relative;
+}
+.manager .call-box .call-out {
+	max-height: 9.5em;
+	overflow: auto;
+	padding-right: 30px;
+	overscroll-behavior: contain;
+}
+.manager .call-expand {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	border: 0;
+	border-radius: var(--r-sm);
+	background: var(--raised);
+	color: var(--muted);
+	font-size: 12px;
+	cursor: pointer;
+	opacity: 0.7;
+}
+.manager .call-box:hover .call-expand,
+.manager .call-expand:focus-visible {
+	opacity: 1;
+}
+.manager .call-expand:hover {
+	background: var(--active);
+	color: var(--ink);
+}
+.manager .call-expand:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
+}
+.manager .call-out .dl {
+	display: block;
+	min-height: 1.45em;
+	margin: 0 -8px;
+	padding: 0 8px;
+}
+.manager .call-out .dl-add {
+	background: rgba(46, 160, 67, 0.14);
+	color: #1a7f37;
+}
+.manager .call-out .dl-del {
+	background: rgba(207, 34, 46, 0.12);
+	color: #b3261e;
+}
+.manager .call-out .dl-hunk {
+	color: var(--subtle);
+}
+html.dark .manager .call-out .dl-add {
+	background: rgba(63, 185, 80, 0.16);
+	color: #7ee2a8;
+}
+html.dark .manager .call-out .dl-del {
+	background: rgba(248, 81, 73, 0.16);
+	color: #ffa198;
+}
+.manager .call-out .dl + .dl-result {
+	display: block;
+	margin-top: 6px;
+}
+.manager .tool-output-dialog .reader-meta {
+	align-items: center;
+}
+.manager .tool-output-sum {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--mono, ui-monospace, monospace);
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager .tool-output-dialog .reader-body {
+	padding: 12px 16px 16px;
+}
+.manager .tool-output-dialog .call-out {
+	margin: 0;
+	min-height: 100%;
+	font-size: 12px;
+	padding: 10px 12px;
+}
+.manager .tool-output-dialog .call-out .dl {
+	margin: 0 -12px;
+	padding: 0 12px;
 }
 
 .manager .vt-row {

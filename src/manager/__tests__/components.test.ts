@@ -2714,7 +2714,7 @@ describe('live tool activity UI', () => {
 		unmount();
 	});
 
-	it('MessageBubble shows call rows with a monospace summary and expands the result on click', () => {
+	it('MessageBubble opens the tools list and shows outputs inline when a call has output', () => {
 		const { el, unmount } = mountDom('MessageBubble', {
 			message: msg({ id: 'a1' }),
 			tools: ['Bash: ls', 'Read: x.ts'],
@@ -2736,17 +2736,64 @@ describe('live tool activity UI', () => {
 			'ls -la <img src=x onerror=alert(1)>',
 		);
 		expect(details.querySelector('img')).toBeNull();
-		expect(rows[0].querySelector('pre')).toBeNull();
+		expect(details.open).toBe(true);
+		expect(rows[0].querySelector('.call-box pre.call-out')?.textContent).toBe(
+			'file1\nfile2',
+		);
+		expect(rows[1].querySelector('pre')).toBeNull();
+		expect(rows[1].querySelector('.call-expand')).toBeNull();
 		(rows[0].querySelector('button') as HTMLButtonElement).click();
 		return Promise.resolve()
 			.then(() => Promise.resolve())
 			.then(() => {
-				expect(rows[0].querySelector('pre.call-out')?.textContent).toBe(
-					'file1\nfile2',
-				);
 				expect(rows[0].classList.contains('open')).toBe(true);
 				unmount();
 			});
+	});
+
+	it('ToolCallList colors diff lines and opens the full output in a dialog closed by Escape', async () => {
+		const { el, unmount } = mountDom('ToolCallList', {
+			calls: [
+				{
+					n: 1,
+					name: 'Edit',
+					summary: '~/p/a.rs',
+					diff: ' fn a() {\n-    1\n+    2\n@@\n+<img src=x onerror=alert(1)>',
+				},
+			],
+		});
+		const lines = [...el.querySelectorAll('.call-box .dl')];
+		expect(lines.map((l) => l.className)).toEqual([
+			'dl dl-ctx',
+			'dl dl-del',
+			'dl dl-add',
+			'dl dl-hunk',
+			'dl dl-add',
+		]);
+		expect(lines[4].textContent).toBe('+<img src=x onerror=alert(1)>');
+		expect(el.querySelector('img')).toBeNull();
+		expect(el.querySelector('[role="dialog"]')).toBeNull();
+		(el.querySelector('.call-expand') as HTMLButtonElement).click();
+		await Promise.resolve();
+		const dialog = el.querySelector('[role="dialog"]') as HTMLElement;
+		expect(dialog).not.toBeNull();
+		expect(dialog.querySelector('h2')?.textContent).toBe('Edit');
+		expect(dialog.querySelectorAll('.dl')).toHaveLength(5);
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+		await Promise.resolve();
+		expect(el.querySelector('[role="dialog"]')).toBeNull();
+		unmount();
+	});
+
+	it('MessageBubble keeps the tools list collapsed when no call has output', () => {
+		const { el, unmount } = mountDom('MessageBubble', {
+			message: msg({ id: 'a1' }),
+			tools: ['Read: x.ts'],
+			calls: [{ n: 1, name: 'Read', summary: '/a/x.ts' }],
+		});
+		const details = el.querySelector('details.tools') as HTMLDetailsElement;
+		expect(details.open).toBe(false);
+		unmount();
 	});
 
 	it('MessageBubble shows agy and Codex tool details inline and expands a long one without a result', () => {

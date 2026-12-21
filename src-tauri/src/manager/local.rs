@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use tmgr_chat_relay::engine::blob::{parts_for, MAX_LOCAL_BYTES, PART_BYTES};
-use tmgr_ipc::chat::{method, BlobPutParams, BlobPutResult, PollAnswer, PollPick};
+use tmgr_ipc::chat::{method, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, PollAnswer, PollPick};
 
 use super::backend::{ChatMessage, HistoryParams, LifecycleOp, LifecycleOpts, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, StopOutcome, MAX_HISTORY};
 
@@ -36,6 +36,9 @@ pub trait LocalPort: Send + Sync {
   }
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
   fn blob_put(&self, sha256: &str, bytes: &[u8]) -> Result<(), String>;
+  fn blob_get(&self, _sha256: &str) -> Result<Vec<u8>, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
   fn poll_answer(&self, _card_id: &str, _picks: &[PollPick]) -> Result<(), String> {
     Err(NOT_RUNNING.to_owned())
   }
@@ -529,6 +532,27 @@ impl LocalPort for RunnerLocal {
       }
     }
     Ok(())
+  }
+
+  fn blob_get(&self, sha256: &str) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let mut part = 0u32;
+    loop {
+      let reply: BlobGetResult = self.request(method::BLOB_GET, &BlobGetParams { v: 1, sha256: sha256.to_owned(), part })?;
+      if reply.size > MAX_LOCAL_BYTES || reply.part != part {
+        return Err("bad reply from the runner".to_owned());
+      }
+      bytes.extend(base64::engine::general_purpose::STANDARD.decode(reply.data).map_err(|e| format!("bad reply from the runner: {e}"))?);
+      part += 1;
+      if part >= reply.parts {
+        break;
+      }
+    }
+    let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if digest != sha256 {
+      return Err("The stored file does not match".to_owned());
+    }
+    Ok(bytes)
   }
 }
 
@@ -1220,6 +1244,25 @@ mod tests {
   fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+  }
+
+  #[test]
+  fn blob_get_joins_parts_and_checks_the_digest() {
+    use base64::Engine as _;
+    let bytes: Vec<u8> = (0..PART_BYTES + 5).map(|i| i as u8).collect();
+    let sha = digest(&bytes);
+    let served = bytes.clone();
+    let (l, fake) = local(move |_, p| {
+      let part = p["part"].as_u64().unwrap() as usize;
+      let chunk = served.chunks(PART_BYTES).nth(part).unwrap();
+      Ok(json!({"size": served.len(), "part": part, "parts": 2, "data": base64::engine::general_purpose::STANDARD.encode(chunk)}))
+    });
+    assert_eq!(l.blob_get(&sha).unwrap(), bytes);
+    let log = fake.log.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(log.iter().all(|c| c.0 == "chat.blob.get" && c.1["sha256"] == sha.as_str()));
+    drop(log);
+    assert!(l.blob_get(&digest(b"other")).unwrap_err().contains("does not match"));
   }
 
   #[test]

@@ -251,6 +251,7 @@ const MAX_TOOLS = 50;
 const MAX_LABEL = 80;
 const MAX_SUMMARY = 200;
 const MAX_RESULT = 8 * (MAX_SUMMARY + 1);
+const MAX_DIFF = 41 * (MAX_SUMMARY + 2);
 const MAX_TOOL_MESSAGES = 200;
 
 const capCalls = (calls: ToolCall[] | undefined): ToolCall[] =>
@@ -263,6 +264,8 @@ const capCalls = (calls: ToolCall[] | undefined): ToolCall[] =>
 					typeof c.result === 'string'
 						? c.result.slice(0, MAX_RESULT)
 						: undefined,
+				diff:
+					typeof c.diff === 'string' ? c.diff.slice(0, MAX_DIFF) : undefined,
 				running: c.running === true,
 				error: c.error === true,
 			}))

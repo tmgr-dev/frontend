@@ -855,6 +855,13 @@ pub async fn manager_put_blob<R: Runtime>(app: AppHandle<R>, request: tauri::ipc
   blocking(move || backend.blob_put(&room, &sha256, &body)).await
 }
 
+#[tauri::command]
+pub async fn manager_get_blob<R: Runtime>(app: AppHandle<R>, room: RoomRef, sha256: String) -> Result<tauri::ipc::Response, String> {
+  let backend = backend_of(&app)?;
+  let bytes = blocking(move || backend.blob_get(&room, &sha256)).await?;
+  Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[derive(serde::Deserialize)]
 struct BlobTarget {
   room: RoomRef,

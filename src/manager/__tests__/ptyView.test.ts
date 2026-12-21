@@ -530,7 +530,7 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 		await nextTick();
 		await Promise.resolve();
 
-		expect(host.textContent).toContain('Live PTY · Cmd+Shift+T back to Chat');
+		expect(host.textContent).toContain('Live terminal · Cmd+Shift+T back to Chat');
 		expect(mockAttach).toHaveBeenCalledWith(
 			's_1234567890',
 			expect.any(Function),

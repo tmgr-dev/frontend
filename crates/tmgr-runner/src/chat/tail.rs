@@ -1817,7 +1817,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_labels_are_short_masked_and_carry_no_contents_or_output() {
+    fn activity_labels_are_short_masked_and_carry_contents_only_in_the_edit_diff() {
         let t = tempfile::tempdir().unwrap();
         let chat = Chat::open(&t.path().join("run"));
         let rx = chat.subscribe_activity();
@@ -1851,7 +1851,11 @@ mod tests {
                 + "\n"),
         );
         capture_consenting(&chat, &s, &resolve, &|_| true);
-        let got = drain(&rx);
+        let mut got = drain(&rx);
+        assert_eq!(got[0].calls[1].diff.as_deref(), Some("+FILECONTENTS"));
+        for c in &mut got[0].calls {
+            c.diff = None;
+        }
         let wire = serde_json::to_string(&got).unwrap();
         for leaked in ["abc123", "FILECONTENTS", "TOOLOUTPUT"] {
             assert!(!wire.contains(leaked), "{leaked}");
@@ -1900,6 +1904,76 @@ mod tests {
         assert_eq!(calls.iter().map(|c| c.n).collect::<Vec<_>>(), [1, 2, 3]);
         let wire = serde_json::to_string(&got).unwrap();
         assert!(!wire.contains("FILECONTENTS"));
+    }
+
+    #[test]
+    fn edits_and_writes_carry_a_masked_diff_and_failed_or_sensitive_ones_do_not() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let rx = chat.subscribe_activity();
+        let log = t.path().join("log.jsonl");
+        append(&log, &line("hi"));
+        let s = [info(SID, "claude-code", "working")];
+        let resolve = |_: &SessionInfo, _: Agent| Some(log.clone());
+        capture_consenting(&chat, &s, &resolve, &|_| true);
+        append(
+            &log,
+            &tool_line(
+                "a",
+                "Edit",
+                json!({"file_path": "/Users/bob/p/a.rs", "old_string": "fn a() {\n    1\n}",
+                       "new_string": "fn a() {\n    let token = \"ghp_abcdefghijklmnop1234\";\n}"}),
+            ),
+        );
+        append(
+            &log,
+            &tool_line(
+                "b",
+                "Write",
+                json!({"file_path": "/p/b.md", "content": "# B\nbody"}),
+            ),
+        );
+        append(
+            &log,
+            &tool_line(
+                "c",
+                "Edit",
+                json!({"file_path": "/p/.env", "old_string": "A=1", "new_string": "A=2"}),
+            ),
+        );
+        append(
+            &log,
+            &tool_line(
+                "d",
+                "Edit",
+                json!({"file_path": "/p/d.rs", "old_string": "x", "new_string": "y"}),
+            ),
+        );
+        append(
+            &log,
+            &(json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": "updated"},
+                {"type": "tool_result", "tool_use_id": "b", "content": "created"},
+                {"type": "tool_result", "tool_use_id": "c", "content": "updated"},
+                {"type": "tool_result", "tool_use_id": "d", "content": "no match", "is_error": true}]}})
+            .to_string()
+                + "\n"),
+        );
+        capture_consenting(&chat, &s, &resolve, &|_| true);
+        let got = drain(&rx);
+        let calls = &got.last().unwrap().calls;
+        let diff = calls[0].diff.as_deref().unwrap();
+        assert!(
+            diff.starts_with(" fn a() {\n-    1\n+    let token"),
+            "{diff}"
+        );
+        assert!(diff.ends_with("\n }"), "{diff}");
+        assert!(!diff.contains("abcdefghijklmnop1234"), "{diff}");
+        assert_eq!(calls[0].result, None);
+        assert_eq!(calls[1].diff.as_deref(), Some("+# B\n+body"));
+        assert_eq!(calls[2].diff, None);
+        assert!(calls[3].error);
+        assert_eq!(calls[3].diff, None);
     }
 
     #[test]

@@ -22,6 +22,7 @@
 		"allow-manager-queued",
 		"allow-manager-queued-why",
 		"allow-manager-put-blob",
+		"allow-manager-get-blob",
 		"allow-manager-cancel",
 		"allow-manager-submit-draft",
 		"allow-manager-clear-draft",

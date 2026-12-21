@@ -257,6 +257,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_history",
   "manager_send",
   "manager_put_blob",
+  "manager_get_blob",
   "manager_search",
   "manager_commands",
   "manager_queued",

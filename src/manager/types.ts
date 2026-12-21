@@ -349,6 +349,7 @@ export interface ToolCall {
 	name: string;
 	summary?: string;
 	result?: string;
+	diff?: string;
 	running?: boolean;
 	error?: boolean;
 }

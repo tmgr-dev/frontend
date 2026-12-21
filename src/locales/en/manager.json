@@ -116,8 +116,8 @@
 		"effortNote": "Can be changed while the session is waiting or idle.",
 		"viewMode": "View mode",
 		"viewChat": "Chat",
-		"viewPty": "PTY",
-		"ptyToggleHint": "Switch between Chat and Live PTY ({shortcut})",
+		"viewPty": "Terminal",
+		"ptyToggleHint": "Switch between Chat and the live terminal ({shortcut})",
 		"quickActions": "Quick actions",
 		"sessionControls": "Session controls",
 		"decisions": "Decisions",
@@ -133,15 +133,15 @@
 		"manulMascotOn": "Manul on"
 	},
 	"pty": {
-		"notice": "Live PTY · {shortcut} back to Chat",
+		"notice": "Live terminal · {shortcut} back to Chat",
 		"backToChat": "Back to Chat",
-		"closed": "PTY disconnected: {reason}",
+		"closed": "Terminal disconnected: {reason}",
 		"reconnect": "Reconnect"
 	},
 	"silentFiles": {
 		"title": "Files",
 		"hiddenFromChat": "Hidden from chat",
-		"hiddenFromChatHint": "Edits here stay on disk only — invisible to the chat history, PTY, and agent context.",
+		"hiddenFromChatHint": "Edits here stay on disk only — invisible to the chat history, terminal, and agent context.",
 		"switchFileHint": "Switch file (Cmd/Ctrl+P)",
 		"searchPlaceholder": "Find a file in this session…",
 		"loadingFiles": "Listing files…",
@@ -403,6 +403,7 @@
 		"imageBadge": "Image #{n}",
 		"fileBadge": "File #{n}",
 		"insertRefHint": "Insert {ref} at cursor",
+		"previewAttachment": "Preview {name}",
 		"replyingTo": "Replying to {who}",
 		"quoting": "Quoting {who}",
 		"removeQuote": "Remove quote from {who}",
@@ -804,7 +805,9 @@
 	},
 	"activity": {
 		"working": "Working…",
-		"toolsUsed": "Tools used ({count})"
+		"toolsUsed": "Tools used ({count})",
+		"expandOutput": "Open output in full view",
+		"closeOutput": "Close output"
 	},
 	"control": {
 		"forceTitle": "Force stop this chat?",

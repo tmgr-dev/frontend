@@ -3,6 +3,10 @@
 		"active": "Активные ({n})",
 		"openInSeparateWindow": "Открыто в отдельном окне"
 	},
+	"activity": {
+		"expandOutput": "Открыть вывод на весь экран",
+		"closeOutput": "Закрыть вывод"
+	},
 	"messages": {
 		"jumpToReplied": "Перейти к исходному сообщению от {who}",
 		"copy": "Копировать",
@@ -68,6 +72,7 @@
 		"imageBadge": "Фото #{n}",
 		"fileBadge": "Файл #{n}",
 		"insertRefHint": "Вставить {ref} в текст",
+		"previewAttachment": "Просмотреть {name}",
 		"replyingTo": "Ответ для {who}",
 		"quoting": "Цитирование {who}",
 		"removeQuote": "Удалить цитату от {who}",
@@ -212,7 +217,7 @@
 	"silentFiles": {
 		"title": "Файлы",
 		"hiddenFromChat": "Невидимо для чата",
-		"hiddenFromChatHint": "Правки сохраняются только на диск — история чата, PTY и агент их не видят.",
+		"hiddenFromChatHint": "Правки сохраняются только на диск — история чата, терминал и агент их не видят.",
 		"switchFileHint": "Переключить файл (Cmd/Ctrl+P)",
 		"searchPlaceholder": "Найти файл в папке сессии…",
 		"loadingFiles": "Загрузка списка файлов…",

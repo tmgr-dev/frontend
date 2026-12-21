@@ -38,7 +38,7 @@
 				</div>
 			</div>
 			<div class="reader-body">
-				<MessageAttachments :items="message.attachments" />
+				<MessageAttachments :items="message.attachments" :room="message.room" />
 				<div
 					v-if="html"
 					class="txt"

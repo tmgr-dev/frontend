@@ -163,6 +163,29 @@
 						:class="['pa', item.kind === 'image' ? 'pa-img' : 'pa-file']"
 					>
 						<button
+							v-if="previews[item.attachment.sha256]"
+							type="button"
+							class="pa-preview"
+							:title="
+								$t('manager.composer.previewAttachment', {
+									name: item.attachment.name,
+								})
+							"
+							:aria-label="
+								$t('manager.composer.previewAttachment', {
+									name: item.attachment.name,
+								})
+							"
+							data-act="preview-attachment"
+							@click.stop="openAttachmentPreview(item)"
+						>
+							<img
+								:src="previews[item.attachment.sha256]"
+								:alt="item.attachment.name"
+								class="pa-thumb"
+							/>
+						</button>
+						<button
 							type="button"
 							class="pa-main"
 							:title="$t('manager.composer.insertRefHint', { ref: item.token })"
@@ -171,13 +194,10 @@
 							"
 							@click="insertAttachmentRef(item)"
 						>
-							<img
-								v-if="previews[item.attachment.sha256]"
-								:src="previews[item.attachment.sha256]"
-								:alt="item.attachment.name"
-								class="pa-thumb"
-							/>
-							<span v-else class="fi" aria-hidden="true"
+							<span
+								v-if="!previews[item.attachment.sha256]"
+								class="fi"
+								aria-hidden="true"
 								><Icon name="file"
 							/></span>
 							<span class="pa-badge">{{
@@ -280,6 +300,7 @@
 		rewriteRefsOnAttachmentRemoval,
 		type NumberedAttachment,
 	} from '../attachmentChips';
+	import { openImageLightbox } from '@/components/pages/editor/imageLightbox';
 	import { clipboardFiles } from '../clipboard';
 	import { applyMarkdownKeydown } from '../markdownInput';
 	import type { PendingReply, SelectionRect } from '../pendingReplies';
@@ -435,6 +456,26 @@
 			truncate,
 			countWords,
 			formatSize,
+			openAttachmentPreview(item: NumberedAttachment): void {
+				const images = this.numberedAttachments
+					.filter(
+						(entry) =>
+							entry.kind === 'image' && this.previews[entry.attachment.sha256],
+					)
+					.map((entry) => ({
+						key: entry.index,
+						src: this.previews[entry.attachment.sha256],
+						alt: entry.attachment.name,
+						download: () => {
+							const link = document.createElement('a');
+							link.href = this.previews[entry.attachment.sha256];
+							link.download = entry.attachment.name;
+							link.click();
+						},
+					}));
+				const start = images.findIndex((image) => image.key === item.index);
+				if (start >= 0) openImageLightbox(images, start);
+			},
 			onRemoveAttachment(index: number): void {
 				const rewritten = rewriteRefsOnAttachmentRemoval(
 					this.modelValue,

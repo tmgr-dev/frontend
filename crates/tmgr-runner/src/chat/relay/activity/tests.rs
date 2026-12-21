@@ -101,6 +101,7 @@ fn call(n: u32, summary: &str, result: Option<&str>) -> ToolCall {
         name: "Bash".into(),
         summary: summary.into(),
         result: result.map(str::to_owned),
+        diff: None,
         running: false,
         error: false,
     }
@@ -363,6 +364,28 @@ fn secrets_and_long_lines_are_masked_and_cut_before_sending() {
     for line in p["calls"][0]["result"].as_str().unwrap().lines() {
         assert!(line.chars().count() <= 200);
     }
+}
+
+#[test]
+fn edit_diffs_stay_on_the_local_desktop_and_never_reach_the_relay() {
+    let mut rig = Rig::new();
+    rig.leases.deliver_activity_on("p1", true);
+    let mut edit = call(1, "/p/a.rs", None);
+    edit.name = "Edit".into();
+    edit.diff = Some("-old line\n+NEWCONTENT".into());
+    rig.chat.publish_activity(&ChatActivity {
+        v: 1,
+        room: rig.room(),
+        state: ActivityState::Working,
+        current: None,
+        used: vec!["Edit: a.rs".into()],
+        calls: vec![edit],
+    });
+    rig.tick();
+    let sent = rig.rec.take();
+    let text = sent[0].0.to_string();
+    assert!(!text.contains("NEWCONTENT"), "{text}");
+    assert!(sent[0].0["rooms"][0]["calls"][0].get("diff").is_none());
 }
 
 #[test]

@@ -339,6 +339,9 @@ pub trait ManagerBackend: Send + Sync {
   }
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
   fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String>;
+  fn blob_get(&self, _room: &RoomRef, _sha256: &str) -> Result<Vec<u8>, String> {
+    Err("files need the local runner".into())
+  }
   fn poll_answer(&self, _room: &RoomRef, _card_id: &str, _picks: &[tmgr_ipc::chat::PollPick]) -> Result<(), String> {
     Err("chat sync is not set up".into())
   }

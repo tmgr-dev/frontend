@@ -3316,3 +3316,4 @@
 </script>
 
 <style src="./manager.css"></style>
+<style src="../components/pages/editor/imageLightbox.css"></style>

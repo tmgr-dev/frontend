@@ -658,6 +658,7 @@ impl StatusScan {
                     name: shown,
                     summary,
                     result: None,
+                    diff: None,
                     running: false,
                     error: false,
                 };
@@ -783,6 +784,7 @@ impl StatusScan {
             self.seq = self.seq.wrapping_add(1);
             let mut call = redact::tool_call(name, input);
             call.n = self.seq;
+            call.diff = redact::edit_diff(name, input);
             self.calls.push((id.to_string(), call));
             if !redact::result_allowed(name, input) {
                 self.no_result.insert(id.to_string());
@@ -854,6 +856,9 @@ impl StatusScan {
             let shown = !self.no_result.contains(id);
             if let Some((_, call)) = self.calls.iter_mut().find(|(i, _)| i == id) {
                 call.error = b.get("is_error").and_then(Value::as_bool) == Some(true);
+                if call.error {
+                    call.diff = None;
+                }
                 if shown {
                     call.result = b
                         .get("content")

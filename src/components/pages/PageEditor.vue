@@ -61,6 +61,7 @@
 	import { createPageCrepe } from './editor/crepe';
 	import { useMentions } from './editor/mentions';
 	import './editor/page-editor.css';
+	import './editor/imageLightbox.css';
 	import type { TmgrDirectory } from './useTmgrDirectory';
 
 	export default defineComponent({

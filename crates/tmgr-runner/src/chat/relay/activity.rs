@@ -110,6 +110,7 @@ fn sanitize(e: &ChatActivity) -> ChatActivity {
                 name: redact::summary(&c.name),
                 summary: redact::summary(&c.summary),
                 result: c.result.as_deref().and_then(redact::excerpt),
+                diff: None,
                 running: c.running,
                 error: c.error,
             })

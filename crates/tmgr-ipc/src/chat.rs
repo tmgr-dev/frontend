@@ -22,6 +22,7 @@ pub mod method {
     pub const CANCEL: &str = "chat.cancel";
     pub const MENTION_INJECT: &str = "chat.mention_inject";
     pub const BLOB_PUT: &str = "chat.blob.put";
+    pub const BLOB_GET: &str = "chat.blob.get";
     pub const POLL_ANSWER: &str = "chat.poll_answer";
     pub const SECRET_PUBLISH: &str = "chat.secret_publish";
     pub const SECRET_PREFLIGHT: &str = "chat.secret_preflight";
@@ -1159,6 +1160,22 @@ pub struct BlobPutResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobGetParams {
+    pub v: u32,
+    pub sha256: String,
+    #[serde(default)]
+    pub part: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobGetResult {
+    pub size: u64,
+    pub part: u32,
+    pub parts: u32,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedParams {
     pub room: RoomRef,
 }
@@ -1218,6 +1235,8 @@ pub struct ToolCall {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
