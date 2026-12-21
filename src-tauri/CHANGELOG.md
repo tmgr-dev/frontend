@@ -1,3 +1,7 @@
+## 0.9.360 — 2026-12-21
+
+- Voice Call: prefer fresh caller JWT in Tauri `resolve_credentials` and proactively refresh/retry once on HTTP 401 so calls never fail with expired 1-hour tokens.
+
 ## 0.9.359 — 2026-12-21
 
 - Manager Chat: click an attached image, in the composer or in a sent message, to open it full screen. Sent images now show thumbnails.
