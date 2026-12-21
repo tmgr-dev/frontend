@@ -10,6 +10,7 @@
 		"core:event:allow-unlisten",
 		"core:app:allow-version",
 		"allow-manager-rooms",
+		"allow-manager-audit",
 		"allow-manager-open-chat-window",
 		"allow-manager-popout-rooms",
 		"core:window:allow-set-title",

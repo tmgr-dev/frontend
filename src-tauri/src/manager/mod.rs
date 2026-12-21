@@ -1,4 +1,5 @@
 pub mod agent_models;
+pub mod audit;
 pub mod backend;
 pub mod bridge;
 pub mod composite;

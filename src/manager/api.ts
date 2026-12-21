@@ -417,8 +417,15 @@ export const managerJoinWithCode = (code: string) =>
 export const onManagerTrust = (handler: () => void): Promise<UnlistenFn> =>
 	listen('manager://trust', () => handler());
 
-// STUB: no backend for the manager audit log yet
-export const managerAudit = async (): Promise<AuditEntry[]> => [];
+export const managerAudit = async (): Promise<AuditEntry[]> => {
+	try {
+		const list = await invoke<AuditEntry[]>('manager_audit');
+		return Array.isArray(list) ? list : [];
+	} catch (e) {
+		if (commandMissing(e)) return [];
+		throw e;
+	}
+};
 
 export const managerAvailableAgents = async (): Promise<
 	ManagerAgentOption[]
