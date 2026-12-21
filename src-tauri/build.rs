@@ -299,6 +299,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_permit_answer",
   "manager_permit_refresh",
   "manager_poll_answer",
+  "manager_secret_create",
   "manager_secret_drop_status",
   "manager_secret_drop_reveal",
   "manager_secret_drop_reauth",
