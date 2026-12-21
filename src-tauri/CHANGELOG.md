@@ -1,3 +1,9 @@
+## 0.9.356 — 2026-12-21
+
+- Decisions: multi-select answers with per-option comments, one-click "Still relevant?" status check, and "Open chat" jumping directly to the card creation message in Manager Chat.
+- Manager Chat: resolve unique short Decisions card prefixes (`c_<8..31hex>`) into clickable titled pills and jump targets.
+- Manager Chat: display remaining provider rate limits alongside context fill in Session tab, three-dots popover, and chat list rows.
+
 ## 0.9.354 — 2026-12-21
 
 - Manager Chat: clickable Decisions card pills (`c_<32hex>`) now resolve and display the human-readable card title (with full title + card ID in tooltip, cleanly falling back to the raw ID while loading or if deleted).
