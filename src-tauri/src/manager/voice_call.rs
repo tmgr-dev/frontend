@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -15,11 +16,44 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::relay::auth::validate_trusted_origin;
+use super::stt;
 use super::{emit_to_manager_windows, is_manager_label, ManagerState};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TOKEN_LIMIT: usize = 8 << 10;
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+const VOICE_CALL_SAMPLE_RATE: u32 = 24_000;
+
+pub(crate) fn denoise_audio_append_payload<F>(payload: &str, denoise_fn: F) -> Option<String>
+where
+  F: FnOnce(&[i16], u32) -> Result<Vec<i16>, String>,
+{
+  if !payload.contains("\"audio.append\"") {
+    return None;
+  }
+  let mut value: serde_json::Value = serde_json::from_str(payload).ok()?;
+  let obj = value.as_object_mut()?;
+  if obj.get("type").and_then(|v| v.as_str()) != Some("audio.append") {
+    return None;
+  }
+  let b64 = obj.get("pcm16_b64").and_then(|v| v.as_str())?;
+  let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+  if raw.is_empty() || raw.len() % 2 != 0 {
+    return None;
+  }
+  let pcm16: Vec<i16> = raw.as_chunks::<2>().0.iter().map(|&c| i16::from_le_bytes(c)).collect();
+  let clean = denoise_fn(&pcm16, VOICE_CALL_SAMPLE_RATE).ok()?;
+  if clean.is_empty() {
+    return None;
+  }
+  let mut out_bytes = Vec::with_capacity(clean.len() * 2);
+  for s in clean {
+    out_bytes.extend_from_slice(&s.to_le_bytes());
+  }
+  let encoded = base64::engine::general_purpose::STANDARD.encode(out_bytes);
+  obj.insert("pcm16_b64".to_owned(), serde_json::Value::String(encoded));
+  serde_json::to_string(&value).ok()
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceCallMessageEvent {
@@ -209,17 +243,39 @@ pub async fn manager_voice_call_connect<R: Runtime>(
   let emit_id = conn_id.clone();
   let cleanup_mgr = manager.clone();
 
+  let sync_app = app.clone();
+  let _ = tauri::async_runtime::spawn_blocking(move || stt::sync_denoise_enabled(&sync_app)).await;
+
   let task = tokio::spawn(async move {
     let mut close_code: Option<u16> = None;
     let mut close_reason: Option<String> = None;
     let mut close_error: Option<String> = None;
+    let mut active_denoiser: Option<stt::denoiser::StreamingDenoiser> = None;
+    let mut denoiser_load_attempted = false;
 
     loop {
       tokio::select! {
         outbound = rx.recv() => {
           match outbound {
             Some(Outbound::Text(text)) => {
-              if write.send(Message::Text(text.into())).await.is_err() {
+              let out_text = if stt::is_denoise_enabled(&emit_app) {
+                if active_denoiser.is_none() && !denoiser_load_attempted {
+                  denoiser_load_attempted = true;
+                  active_denoiser = stt::open_streaming_denoiser(&emit_app);
+                }
+                match active_denoiser.as_ref() {
+                  Some(d) => denoise_audio_append_payload(&text, |pcm, sr| d.process_pcm16(pcm, sr))
+                    .unwrap_or(text),
+                  None => text,
+                }
+              } else {
+                if active_denoiser.is_some() {
+                  active_denoiser = None;
+                }
+                denoiser_load_attempted = false;
+                text
+              };
+              if write.send(Message::Text(out_text.into())).await.is_err() {
                 close_error = Some("voice call send failed".to_owned());
                 break;
               }
@@ -393,5 +449,35 @@ mod tests {
 
     let auth_header = server.await.unwrap();
     assert_eq!(auth_header.as_deref(), Some("Bearer jwt_test_token"));
+  }
+
+  #[test]
+  fn denoise_audio_append_rewrites_pcm_and_ignores_other_frames() {
+    assert!(denoise_audio_append_payload(r#"{"type":"call.start"}"#, |_, _| unreachable!()).is_none());
+
+    let input_pcm: [i16; 4] = [100, -200, 300, -400];
+    let mut raw = Vec::new();
+    for s in input_pcm {
+      raw.extend_from_slice(&s.to_le_bytes());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+    let payload = serde_json::json!({ "type": "audio.append", "pcm16_b64": b64 }).to_string();
+
+    let out = denoise_audio_append_payload(&payload, |samples, sr| {
+      assert_eq!(sr, 24_000);
+      assert_eq!(samples, &input_pcm);
+      Ok(samples.iter().map(|s| s / 2).collect())
+    })
+    .unwrap();
+
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["type"], "audio.append");
+    let decoded = base64::engine::general_purpose::STANDARD
+      .decode(parsed["pcm16_b64"].as_str().unwrap())
+      .unwrap();
+    let out_pcm: Vec<i16> = decoded.as_chunks::<2>().0.iter().map(|&c| i16::from_le_bytes(c)).collect();
+    assert_eq!(out_pcm, vec![50, -100, 150, -200]);
+
+    assert!(denoise_audio_append_payload(&payload, |_, _| Err("boom".to_owned())).is_none());
   }
 }

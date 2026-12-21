@@ -1,6 +1,10 @@
 pub mod cloud;
+pub mod denoiser_pack;
 pub mod llm_runtime;
 pub mod pack;
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", all(target_os = "windows", target_arch = "x86_64"))), path = "denoiser_stub.rs")]
+pub mod denoiser;
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", all(target_os = "windows", target_arch = "x86_64"))), path = "engine_stub.rs")]
 pub mod engine;
@@ -20,6 +24,7 @@ use engine::LangMode;
 use pack::ModelId;
 
 const PROGRESS_EVENT: &str = "manager://stt-progress";
+const DENOISER_PROGRESS_EVENT: &str = "manager://stt-denoiser-progress";
 const MIN_SAMPLE_RATE: u32 = 8_000;
 const MAX_SAMPLE_RATE: u32 = 48_000;
 const MAX_AUDIO_SECONDS: u32 = 60;
@@ -32,6 +37,10 @@ pub struct SttState {
   active_engine: Mutex<Option<(ModelId, LangMode, Arc<engine::Engine>)>>,
   model_lifecycle: Mutex<()>,
   install: Mutex<Option<(ModelId, Arc<AtomicBool>)>>,
+  denoiser_offline: Mutex<Option<Arc<denoiser::OfflineDenoiser>>>,
+  denoiser_lifecycle: Mutex<()>,
+  denoiser_install: Mutex<Option<Arc<AtomicBool>>>,
+  denoise_enabled: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -63,6 +72,69 @@ pub struct TranscribeResult {
 
 fn dir_of<R: Runtime>(app: &AppHandle<R>, model: ModelId) -> Result<PathBuf, String> {
   app.path().app_data_dir().map(|d| pack::pack_dir(&d, model)).map_err(|e| e.to_string())
+}
+
+fn denoiser_dir_of<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+  app.path().app_data_dir().map(|d| denoiser_pack::denoiser_dir(&d)).map_err(|e| e.to_string())
+}
+
+fn denoiser_installed<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
+  if !denoiser::SUPPORTED {
+    return Ok(false);
+  }
+  let dir = denoiser_dir_of(app)?;
+  Ok(pack::is_installed(&dir, &denoiser_pack::DENOISER_FILES)
+    || dir.join(denoiser_pack::DENOISER_FAST_OVERRIDE_FILE).is_file())
+}
+
+fn offline_denoiser_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<denoiser::OfflineDenoiser>, String> {
+  let state = app.state::<SttState>();
+  {
+    let guard = state.denoiser_offline.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(d) = guard.as_ref() {
+      return Ok(d.clone());
+    }
+  }
+  let _lifecycle = state.denoiser_lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+  {
+    let guard = state.denoiser_offline.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(d) = guard.as_ref() {
+      return Ok(d.clone());
+    }
+  }
+  if !denoiser_installed(app)? {
+    return Err("speech denoiser is not installed".to_owned());
+  }
+  let dir = denoiser_dir_of(app)?;
+  let loaded = Arc::new(denoiser::OfflineDenoiser::load(&dir)?);
+  let mut guard = state.denoiser_offline.lock().unwrap_or_else(|e| e.into_inner());
+  *guard = Some(loaded.clone());
+  Ok(loaded)
+}
+
+pub fn is_denoise_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
+  app
+    .try_state::<SttState>()
+    .is_some_and(|s| s.denoise_enabled.load(Ordering::Relaxed))
+}
+
+pub fn sync_denoise_enabled<R: Runtime>(app: &AppHandle<R>) {
+  if let Ok(settings) = cloud::load_settings(app) {
+    if let Some(state) = app.try_state::<SttState>() {
+      state.denoise_enabled.store(settings.denoise_enabled, Ordering::Relaxed);
+    }
+  }
+}
+
+pub fn open_streaming_denoiser<R: Runtime>(app: &AppHandle<R>) -> Option<denoiser::StreamingDenoiser> {
+  if !denoiser::SUPPORTED || !is_denoise_enabled(app) {
+    return None;
+  }
+  if !denoiser_installed(app).unwrap_or(false) {
+    return None;
+  }
+  let dir = denoiser_dir_of(app).ok()?;
+  denoiser::StreamingDenoiser::load(&dir).ok()
 }
 
 fn decode_pcm16_b64(b64: &str, sample_rate: u32) -> Result<Vec<i16>, String> {
@@ -219,9 +291,101 @@ pub async fn manager_stt_remove<R: Runtime>(app: AppHandle<R>, model: Option<Str
 }
 
 #[tauri::command]
+pub async fn manager_stt_denoiser_status<R: Runtime>(app: AppHandle<R>) -> Result<ModelStatus, String> {
+  let installing = app
+    .state::<SttState>()
+    .denoiser_install
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+    .is_some();
+  let installed = denoiser_installed(&app)?;
+  Ok(ModelStatus {
+    model: denoiser_pack::DENOISER_CODE,
+    label: denoiser_pack::DENOISER_LABEL,
+    supported: denoiser::SUPPORTED,
+    installed,
+    installing,
+    size_bytes: pack::total_size(&denoiser_pack::DENOISER_FILES),
+  })
+}
+
+#[tauri::command]
+pub async fn manager_stt_denoiser_install<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+  if !denoiser::SUPPORTED {
+    return Err("speech denoising is not available on this platform".to_owned());
+  }
+  let dir = denoiser_dir_of(&app)?;
+  let cancel = Arc::new(AtomicBool::new(false));
+  {
+    let state = app.state::<SttState>();
+    let mut slot = state.denoiser_install.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+      return Err("the speech denoiser is already being downloaded".to_owned());
+    }
+    *slot = Some(cancel.clone());
+  }
+  let last_percent = AtomicU64::new(u64::MAX);
+  let emitter = app.clone();
+  let result = pack::install(
+    &dir,
+    denoiser_pack::DENOISER_BASE_URL,
+    &denoiser_pack::DENOISER_FILES,
+    &cancel,
+    &move |received, total| {
+      let percent = (received * 100).checked_div(total).unwrap_or(0);
+      if last_percent.swap(percent, Ordering::Relaxed) != percent {
+        emit_to_manager_windows(
+          &emitter,
+          DENOISER_PROGRESS_EVENT,
+          Progress { model: denoiser_pack::DENOISER_CODE, received, total },
+        );
+      }
+    },
+  )
+  .await;
+  {
+    let state = app.state::<SttState>();
+    let mut slot = state.denoiser_install.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = None;
+  }
+  result
+}
+
+#[tauri::command]
+pub fn manager_stt_denoiser_cancel_install<R: Runtime>(app: AppHandle<R>) {
+  let state = app.state::<SttState>();
+  let slot = state.denoiser_install.lock().unwrap_or_else(|e| e.into_inner());
+  if let Some(cancel) = slot.as_ref() {
+    cancel.store(true, Ordering::SeqCst);
+  }
+}
+
+#[tauri::command]
+pub async fn manager_stt_denoiser_remove<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+  let dir = denoiser_dir_of(&app)?;
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<SttState>();
+    let _lifecycle = state.denoiser_lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+    if state.denoiser_install.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+      return Err("the speech denoiser is currently being downloaded".to_owned());
+    }
+    {
+      let mut guard = state.denoiser_offline.lock().unwrap_or_else(|e| e.into_inner());
+      *guard = None;
+    }
+    pack::remove(&dir)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn manager_stt_settings_get<R: Runtime>(app: AppHandle<R>) -> Result<SttSettingsView, String> {
   tauri::async_runtime::spawn_blocking(move || {
     let settings = cloud::load_settings(&app)?;
+    if let Some(state) = app.try_state::<SttState>() {
+      state.denoise_enabled.store(settings.denoise_enabled, Ordering::Relaxed);
+    }
     let has_api_key = if settings.cloud.base_url.is_empty() {
       false
     } else {
@@ -258,6 +422,9 @@ pub async fn manager_stt_settings_set<R: Runtime>(app: AppHandle<R>, input: SttS
     }
     let previous = cloud::load_settings(&app)?;
     cloud::save_settings(&app, &validated)?;
+    if let Some(state) = app.try_state::<SttState>() {
+      state.denoise_enabled.store(validated.denoise_enabled, Ordering::Relaxed);
+    }
     let builtin = builtin_target(&validated);
     if builtin != builtin_target(&previous) {
       llm_runtime::apply_voice_llm_target(&app, builtin);
@@ -329,6 +496,21 @@ pub async fn manager_stt_transcribe<R: Runtime>(
   })
   .await
   .map_err(|e| e.to_string())??;
+  let samples_i16 = if settings.denoise_enabled && denoiser::SUPPORTED {
+    let app_for_denoise = app.clone();
+    let raw_for_denoise = samples_i16;
+    tauri::async_runtime::spawn_blocking(move || match offline_denoiser_of(&app_for_denoise) {
+      Ok(d) => match d.denoise_pcm16(&raw_for_denoise, sample_rate) {
+        Ok(clean) if !clean.is_empty() => clean,
+        _ => raw_for_denoise,
+      },
+      Err(_) => raw_for_denoise,
+    })
+    .await
+    .map_err(|e| e.to_string())?
+  } else {
+    samples_i16
+  };
   let lang = LangMode::parse(language.as_deref().or(Some(&settings.language)))?;
   if settings.engine == "cloud" {
     let base_url = settings.cloud.base_url.clone();

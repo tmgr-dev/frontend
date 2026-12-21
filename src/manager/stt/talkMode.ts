@@ -100,6 +100,7 @@ export interface SttSettings {
 	allowBackgroundFocus: boolean;
 	focusPhrases: string;
 	inputDeviceId: string;
+	denoiseEnabled: boolean;
 	cloud: CloudSttSettings;
 	llm: VoiceLlmSettings;
 }
@@ -242,6 +243,7 @@ export const defaultSttSettings = (): SttSettings => ({
 	allowBackgroundFocus: false,
 	focusPhrases: '',
 	inputDeviceId: '',
+	denoiseEnabled: false,
 	cloud: {
 		baseUrl: '',
 		model: 'whisper-1',
@@ -350,6 +352,7 @@ const createSttSettingsStore = () => {
 				typeof rest.focusPhrases === 'string' ? rest.focusPhrases : '',
 			inputDeviceId:
 				typeof rest.inputDeviceId === 'string' ? rest.inputDeviceId : '',
+			denoiseEnabled: Boolean(rest.denoiseEnabled),
 		};
 		store.hasApiKey = hasApiKey;
 		store.hasLlmApiKey = Boolean(hasLlmApiKey);
@@ -438,6 +441,97 @@ const createSttModelsStore = () => {
 };
 
 export const sttModels = createSttModelsStore();
+
+const DENOISER_PROGRESS_EVENT = 'manager://stt-denoiser-progress';
+
+export interface DenoiserModelInfo {
+	model: string;
+	label: string;
+	supported: boolean;
+	installed: boolean;
+	installing: boolean;
+	sizeBytes: number;
+	progress: number;
+	error: string | null;
+}
+
+const createSttDenoiserStore = () => {
+	const store = reactive({
+		info: {
+			model: 'dpdfnet-baseline',
+			label: 'DPDFNet',
+			supported: true,
+			installed: false,
+			installing: false,
+			sizeBytes: 8_791_035,
+			progress: 0,
+			error: null as string | null,
+		} as DenoiserModelInfo,
+		loaded: false,
+		async refresh(): Promise<void> {
+			try {
+				const raw = await invoke<Omit<DenoiserModelInfo, 'progress' | 'error'>>(
+					'manager_stt_denoiser_status',
+				);
+				store.info = {
+					...raw,
+					progress: raw.installing ? store.info.progress : 0,
+					error: store.info.error,
+				};
+			} catch {
+				store.info = {
+					...store.info,
+					supported: false,
+					installed: false,
+					installing: false,
+				};
+			} finally {
+				store.loaded = true;
+			}
+		},
+		async install(): Promise<void> {
+			if (store.info.installing) return;
+			store.info.installing = true;
+			store.info.progress = 0;
+			store.info.error = null;
+			const unlisten = await listen<ProgressPayload>(
+				DENOISER_PROGRESS_EVENT,
+				(e) => {
+					store.info.progress =
+						e.payload.total > 0 ? e.payload.received / e.payload.total : 0;
+				},
+			).catch(() => undefined);
+			try {
+				await invoke('manager_stt_denoiser_install');
+			} catch (e) {
+				const reason = String(e);
+				if (!CANCELLED.test(reason)) store.info.error = reason;
+			} finally {
+				unlisten?.();
+				await store.refresh();
+			}
+		},
+		async cancel(): Promise<void> {
+			try {
+				await invoke('manager_stt_denoiser_cancel_install');
+			} catch (e) {
+				store.info.error = String(e);
+			}
+			await store.refresh();
+		},
+		async remove(): Promise<void> {
+			try {
+				await invoke('manager_stt_denoiser_remove');
+			} catch (e) {
+				store.info.error = String(e);
+			}
+			await store.refresh();
+		},
+	});
+	return store;
+};
+
+export const sttDenoiser = createSttDenoiserStore();
 
 const createTalkModeController = () => {
 	let capture: SttAudioCapture | null = null;

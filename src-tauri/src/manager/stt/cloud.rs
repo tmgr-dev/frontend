@@ -80,6 +80,7 @@ pub struct SttSettings {
   pub allow_background_focus: bool,
   pub focus_phrases: String,
   pub input_device_id: String,
+  pub denoise_enabled: bool,
   pub cloud: CloudSettings,
   pub llm: VoiceLlmSettings,
 }
@@ -100,6 +101,7 @@ impl Default for SttSettings {
       allow_background_focus: false,
       focus_phrases: String::new(),
       input_device_id: String::new(),
+      denoise_enabled: false,
       cloud: CloudSettings::default(),
       llm: VoiceLlmSettings::default(),
     }
