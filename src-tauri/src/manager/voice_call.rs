@@ -187,20 +187,37 @@ fn voice_call_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<VoiceCallManager>
     .ok_or_else(|| "the manager chat is not running".to_owned())
 }
 
+fn pick_credentials(
+  caller_base: Option<String>,
+  caller_token: Option<String>,
+  stored: Option<(String, String)>,
+) -> Result<(String, String), String> {
+  let caller_token = caller_token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+  let caller_base = caller_base.map(|b| b.trim().to_owned()).filter(|b| !b.is_empty());
+
+  if let Some(tok) = caller_token {
+    if let Some(base) = caller_base.or_else(|| stored.map(|(b, _)| b)) {
+      return Ok((base, tok));
+    }
+    return Err("sign in to TMGR to start a voice call".to_owned());
+  }
+
+  if let Some((stored_base, stored_token)) = stored {
+    return Ok((stored_base, stored_token));
+  }
+
+  Err("sign in to TMGR to start a voice call".to_owned())
+}
+
 fn resolve_credentials<R: Runtime>(
   app: &AppHandle<R>,
   api_base: Option<String>,
   token: Option<String>,
 ) -> Result<(String, String), String> {
-  if let Some(state) = app.try_state::<ManagerState>() {
-    if let Some((stored_base, stored_token)) = state.switch.auth_credentials() {
-      return Ok((stored_base, stored_token));
-    }
-  }
-  match (api_base, token) {
-    (Some(base), Some(tok)) => Ok((base, tok)),
-    _ => Err("sign in to TMGR to start a voice call".to_owned()),
-  }
+  let stored = app
+    .try_state::<ManagerState>()
+    .and_then(|state| state.switch.auth_credentials());
+  pick_credentials(api_base, token, stored)
 }
 
 #[tauri::command]
@@ -449,6 +466,40 @@ mod tests {
 
     let auth_header = server.await.unwrap();
     assert_eq!(auth_header.as_deref(), Some("Bearer jwt_test_token"));
+  }
+
+  #[test]
+  fn pick_credentials_prefers_fresh_caller_token_over_stale_stored() {
+    let stored = Some(("https://stored.tmgr.dev".to_owned(), "stale_tok".to_owned()));
+
+    assert_eq!(
+      pick_credentials(
+        Some("https://api.tmgr.dev".to_owned()),
+        Some("  fresh_tok  ".to_owned()),
+        stored.clone(),
+      )
+      .unwrap(),
+      ("https://api.tmgr.dev".to_owned(), "fresh_tok".to_owned())
+    );
+
+    assert_eq!(
+      pick_credentials(None, Some("fresh_tok".to_owned()), stored.clone()).unwrap(),
+      ("https://stored.tmgr.dev".to_owned(), "fresh_tok".to_owned())
+    );
+
+    assert_eq!(
+      pick_credentials(Some("https://api.tmgr.dev".to_owned()), None, stored.clone()).unwrap(),
+      ("https://stored.tmgr.dev".to_owned(), "stale_tok".to_owned())
+    );
+
+    assert_eq!(
+      pick_credentials(Some("https://api.tmgr.dev".to_owned()), Some("   ".to_owned()), stored)
+        .unwrap(),
+      ("https://stored.tmgr.dev".to_owned(), "stale_tok".to_owned())
+    );
+
+    assert!(pick_credentials(Some("https://api.tmgr.dev".to_owned()), None, None).is_err());
+    assert!(pick_credentials(None, Some("fresh_tok".to_owned()), None).is_err());
   }
 
   #[test]
