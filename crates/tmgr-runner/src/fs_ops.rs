@@ -675,7 +675,8 @@ pub fn fs_write(
         ));
     }
     if !force {
-        let same_identity = pre.st_dev as u64 == orig_dev && pre.st_ino == orig_ino;
+        #[allow(clippy::unnecessary_cast)]
+        let same_identity = pre.st_dev as u64 == orig_dev && pre.st_ino as u64 == orig_ino;
         let same_mtime = pre.st_mtime == orig_mtime_sec && pre.st_mtime_nsec == orig_mtime_nsec;
         if !same_identity || !same_mtime {
             return Err(FsError::conflict(format!(
