@@ -1053,6 +1053,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			tab: 'session' as PanelTab,
 			audit: [] as AuditEntry[],
 			auditLoaded: false,
+			auditLoading: false,
 			auditError: '',
 		},
 		newSession: {
@@ -2977,12 +2978,15 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		async loadAudit() {
+			store.panel.auditLoading = true;
 			try {
 				store.panel.audit = await api.audit();
 				store.panel.auditLoaded = true;
 				store.panel.auditError = '';
 			} catch (e) {
 				store.panel.auditError = errorText(e);
+			} finally {
+				store.panel.auditLoading = false;
 			}
 		},
 

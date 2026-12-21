@@ -623,6 +623,7 @@
 		"auto": "auto",
 		"auditEmpty": "Nothing recorded yet",
 		"auditHint": "Every manager action is logged on this device.",
+		"auditRefresh": "Refresh",
 		"samePairing": "Same pairing keys as Decisions",
 		"serverSees": "What the TMGR server sees",
 		"serverSeesBody": "Encrypted blobs it cannot read, when messages are sent and their size, and which paired devices exchange them. It never sees message text or session names.",

@@ -3720,6 +3720,33 @@ body:has(.manager.app-shell) {
 .manager .hs.st-failed .dt {
 	background: var(--fix);
 }
+.manager .audit-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.manager .audit-head .hint {
+	margin: 0;
+}
+.manager .audit-refresh {
+	flex-shrink: 0;
+	font-size: 11px;
+	padding: 3px 8px;
+	border-radius: var(--r-sm);
+	border: 1px solid var(--line);
+	background: transparent;
+	color: var(--ink);
+	cursor: pointer;
+}
+.manager .audit-refresh:hover:not(:disabled) {
+	background: var(--hover);
+}
+.manager .audit-refresh:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
 .manager .audit .ar {
 	display: flex;
 	gap: 10px;
@@ -3731,6 +3758,7 @@ body:has(.manager.app-shell) {
 .manager .audit .ar i {
 	font-style: normal;
 	color: var(--subtle);
+	white-space: nowrap;
 }
 .manager .audit .ar > div {
 	flex: 1;
@@ -3740,6 +3768,10 @@ body:has(.manager.app-shell) {
 	display: block;
 	color: var(--subtle);
 	overflow-wrap: anywhere;
+}
+.manager .audit .audit-meta {
+	font-size: 11px;
+	opacity: 0.85;
 }
 .manager .audit .ar span {
 	font-size: 11px;

@@ -403,6 +403,9 @@ export interface AuditEntry {
 	action: string;
 	detail: string;
 	needs_approval: boolean;
+	actor?: string;
+	source?: string;
+	outcome?: string;
 }
 
 export const SPAWN_AGENTS = [

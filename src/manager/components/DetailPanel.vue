@@ -70,6 +70,8 @@
 				v-else-if="tab === 'audit'"
 				:entries="audit"
 				:error="auditError"
+				:loading="auditLoading"
+				@refresh="$emit('refresh-audit')"
 			/>
 			<EncryptionTab
 				v-else-if="tab === 'encryption'"
@@ -135,6 +137,7 @@
 			activeKey: { type: String, default: null },
 			messages: { type: Array as PropType<ChatMessage[]>, default: () => [] },
 			audit: { type: Array as PropType<AuditEntry[]>, default: () => [] },
+			auditLoading: { type: Boolean, default: false },
 			auditError: { type: String, default: '' },
 			trust: { type: Object as PropType<TrustState | null>, default: null },
 			artifacts: {
@@ -165,6 +168,7 @@
 			'create-artifact',
 			'expand-artifact',
 			'refresh-artifacts',
+			'refresh-audit',
 			'artifact-saved',
 			'artifact-quote',
 			'add-pending-reply',

@@ -572,6 +572,7 @@ pub fn run() {
       #[cfg(unix)]
       outbox::outbox_open_link,
       manager::manager_rooms,
+      manager::audit::manager_audit,
       manager::manager_open_chat_window,
       manager::manager_popout_rooms,
       manager::manager_focus_room,
