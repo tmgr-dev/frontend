@@ -1,4 +1,20 @@
+import { isDecisionCardId } from './format';
 import type { ChatMessage } from './types';
+
+const SHORT_CARD_PREFIX_RE = /\bc_[0-9a-f]{8,31}\b/g;
+
+const bodyMentionsCardPrefix = (bodyMd: string, cardId: string): boolean => {
+	if (!bodyMd.includes('c_')) return false;
+	SHORT_CARD_PREFIX_RE.lastIndex = 0;
+	for (
+		let match = SHORT_CARD_PREFIX_RE.exec(bodyMd);
+		match;
+		match = SHORT_CARD_PREFIX_RE.exec(bodyMd)
+	) {
+		if (cardId.startsWith(match[0])) return true;
+	}
+	return false;
+};
 
 export interface FocusRoomTarget {
 	session: string;
@@ -49,6 +65,14 @@ export const findMessageForCard = (
 			(m) => typeof m.body_md === 'string' && m.body_md.includes(cardId),
 		);
 		if (byBody) return byBody;
+		if (isDecisionCardId(cardId)) {
+			const byPrefix = messages.find(
+				(m) =>
+					typeof m.body_md === 'string' &&
+					bodyMentionsCardPrefix(m.body_md, cardId),
+			);
+			if (byPrefix) return byPrefix;
+		}
 	}
 
 	const createdAtMs = target.createdAtMs;

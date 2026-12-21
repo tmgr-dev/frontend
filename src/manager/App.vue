@@ -891,6 +891,7 @@
 	} from './api';
 	import { extractDroppedFiles, hasDraggedFiles } from './attachmentChips';
 	import { attachFilesToStore } from './clipboard';
+	import { refreshDecisionCardIndex } from './decisionCardTitles';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
 	import ChatHeader from './components/ChatHeader.vue';
@@ -1698,7 +1699,10 @@
 					if (!this.gone) this.poppedOutRoomKeys = keys;
 				});
 			}
-			void onDecisionsChanged(() => void this.refreshRoomCards())
+			void onDecisionsChanged(() => {
+				void this.refreshRoomCards();
+				refreshDecisionCardIndex();
+			})
 				.then((off) => {
 					if (this.gone) off();
 					else this.unlistenDecisions = off;

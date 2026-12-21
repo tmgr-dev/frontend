@@ -57,6 +57,7 @@
 	import {
 		peekDecisionCardTitle,
 		prefetchDecisionCardTitlesFromHtml,
+		resolveDecisionCardPrefix,
 	} from '../decisionCardTitles';
 	import {
 		addCopyButtons,
@@ -172,6 +173,7 @@
 							),
 							this.$t('manager.decision.openCard'),
 							peekDecisionCardTitle,
+							resolveDecisionCardPrefix,
 						)
 					: undefined;
 			},

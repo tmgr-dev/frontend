@@ -420,6 +420,7 @@
 	import {
 		peekDecisionCardTitle,
 		prefetchDecisionCardTitlesFromHtml,
+		resolveDecisionCardPrefix,
 	} from '../decisionCardTitles';
 	import {
 		canRetry,
@@ -735,6 +736,7 @@
 							),
 							this.$t('manager.decision.openCard'),
 							peekDecisionCardTitle,
+							resolveDecisionCardPrefix,
 						)
 					: undefined;
 			},
@@ -758,6 +760,7 @@
 							),
 							this.$t('manager.decision.openCard'),
 							peekDecisionCardTitle,
+							resolveDecisionCardPrefix,
 						)
 					: undefined;
 			},

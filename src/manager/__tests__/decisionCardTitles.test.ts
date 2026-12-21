@@ -6,6 +6,7 @@ import { createDecisionCardTitleResolver } from '../decisionCardTitles';
 import {
 	addDecisionCardPills,
 	extractDecisionCardIds,
+	extractDecisionCardPrefixes,
 	renderBody,
 } from '../format';
 
@@ -281,5 +282,112 @@ describe('createDecisionCardTitleResolver', () => {
 		expect(fetchCard).toHaveBeenCalledTimes(2);
 		expect(resolver.peekTitle(CARD_A)).toBeUndefined();
 		expect(resolver.peekTitle(CARD_B)).toBe('Fresh after clear');
+	});
+
+	it('reactively upgrades short prefixes in inline code and bare text once decisions index loads', async () => {
+		const listCards = jest.fn(async () => [
+			{
+				id: CARD_A,
+				title: 'Ship short prefix support',
+				state: 'open' as const,
+			},
+		]);
+		const resolver = createDecisionCardTitleResolver({
+			listCards,
+			isAvailable: () => true,
+		});
+
+		const shortPrefix = CARD_A.slice(0, 12);
+		const html = renderBody(
+			`Inline \`${shortPrefix}\` and bare ${shortPrefix}`,
+		);
+		const rendered = computed(() =>
+			addDecisionCardPills(
+				html,
+				'Open in Decisions',
+				resolver.peekTitle,
+				resolver.resolvePrefix,
+			),
+		);
+
+		const beforeRoot = parseFragment(rendered.value);
+		expect(beforeRoot.querySelectorAll('.decision-card-pill')).toHaveLength(0);
+		expect(beforeRoot.querySelector('code')?.textContent).toBe(shortPrefix);
+
+		resolver.prefetchPrefixes(extractDecisionCardPrefixes(html));
+		await flushAsync();
+
+		const afterRoot = parseFragment(rendered.value);
+		const pills = Array.from(
+			afterRoot.querySelectorAll<HTMLButtonElement>('.decision-card-pill'),
+		);
+		expect(pills).toHaveLength(2);
+		expect(afterRoot.querySelectorAll('code')).toHaveLength(0);
+		expect(pills[0].dataset.decisionCard).toBe(CARD_A);
+		expect(pills[0].textContent).toBe('Ship short prefix support');
+		expect(pills[1].dataset.decisionCard).toBe(CARD_A);
+		expect(pills[1].textContent).toBe('Ship short prefix support');
+		expect(listCards).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves ambiguous prefixes unresolved and refreshes reactively when refreshIndex() adds cards', async () => {
+		const sharedA = 'c_01a2969704aaaaaaaaaaaaaaaaaaaaaa';
+		const sharedB = 'c_01a2969704bbbbbbbbbbbbbbbbbbbbbb';
+		const listCards = jest
+			.fn()
+			.mockResolvedValueOnce([
+				{ id: sharedA, title: 'Card One', state: 'open' as const },
+				{ id: sharedB, title: 'Card Two', state: 'open' as const },
+			])
+			.mockResolvedValueOnce([
+				{ id: sharedA, title: 'Card One', state: 'open' as const },
+				{ id: sharedB, title: 'Card Two', state: 'open' as const },
+				{ id: CARD_B, title: 'Newly created card', state: 'open' as const },
+			]);
+
+		const resolver = createDecisionCardTitleResolver({
+			listCards,
+			isAvailable: () => true,
+		});
+
+		const html = renderBody(
+			`Ambiguous \`c_01a2969704\`, unique \`c_01a2969704aa\`, later \`${CARD_B.slice(0, 12)}\``,
+		);
+		const rendered = computed(() =>
+			addDecisionCardPills(
+				html,
+				'Open in Decisions',
+				resolver.peekTitle,
+				resolver.resolvePrefix,
+			),
+		);
+
+		resolver.prefetchPrefixes(extractDecisionCardPrefixes(html));
+		await flushAsync();
+
+		const firstRoot = parseFragment(rendered.value);
+		const firstPills = Array.from(
+			firstRoot.querySelectorAll<HTMLButtonElement>('.decision-card-pill'),
+		);
+		expect(firstPills).toHaveLength(1);
+		expect(firstPills[0].dataset.decisionCard).toBe(sharedA);
+		expect(firstPills[0].textContent).toBe('Card One');
+		expect(
+			Array.from(firstRoot.querySelectorAll('code')).map((c) => c.textContent),
+		).toEqual(['c_01a2969704', CARD_B.slice(0, 12)]);
+
+		resolver.refreshIndex();
+		await flushAsync();
+
+		const secondRoot = parseFragment(rendered.value);
+		const secondPills = Array.from(
+			secondRoot.querySelectorAll<HTMLButtonElement>('.decision-card-pill'),
+		);
+		expect(secondPills).toHaveLength(2);
+		expect(secondPills[1].dataset.decisionCard).toBe(CARD_B);
+		expect(secondPills[1].textContent).toBe('Newly created card');
+		expect(
+			Array.from(secondRoot.querySelectorAll('code')).map((c) => c.textContent),
+		).toEqual(['c_01a2969704']);
 	});
 });

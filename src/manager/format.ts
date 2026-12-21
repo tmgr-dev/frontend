@@ -486,10 +486,16 @@ export const flashLinkCopied = (btn: HTMLElement): void => {
 };
 
 const DECISION_CARD_ID_EXACT = /^c_[0-9a-f]{32}$/;
+const DECISION_CARD_PREFIX_EXACT = /^c_[0-9a-f]{8,31}$/;
 const DECISION_CARD_ID_INLINE = /\bc_[0-9a-f]{32}\b/g;
+const DECISION_CARD_PREFIX_INLINE = /\bc_[0-9a-f]{8,31}\b/g;
+const DECISION_CARD_TOKEN_INLINE = /\bc_[0-9a-f]{8,32}\b/g;
 
 export const isDecisionCardId = (value: string): boolean =>
 	DECISION_CARD_ID_EXACT.test(value);
+
+export const isDecisionCardPrefix = (value: string): boolean =>
+	DECISION_CARD_PREFIX_EXACT.test(value);
 
 const stripForgedDecisionCards = (root: DocumentFragment): void => {
 	root.querySelectorAll('.decision-card-pill').forEach((el) => {
@@ -549,28 +555,49 @@ const splitDecisionCardText = (
 	node: Text,
 	label?: string,
 	resolveTitle?: (cardId: string) => string | null | undefined,
+	resolvePrefix?: (prefix: string) => string | null | undefined,
 ): void => {
 	const text = node.data;
-	DECISION_CARD_ID_INLINE.lastIndex = 0;
-	let match = DECISION_CARD_ID_INLINE.exec(text);
+	DECISION_CARD_TOKEN_INLINE.lastIndex = 0;
+	let match = DECISION_CARD_TOKEN_INLINE.exec(text);
 	if (!match) return;
+	const parts: Array<string | HTMLButtonElement> = [];
 	let last = 0;
+	let replaced = false;
 	while (match) {
 		const start = match.index;
-		const cardId = match[0];
-		if (start > last)
-			node.before(document.createTextNode(text.slice(last, start)));
-		node.before(decisionCardPill(cardId, label, resolveTitle?.(cardId)));
-		last = start + cardId.length;
-		match = DECISION_CARD_ID_INLINE.exec(text);
+		const token = match[0];
+		let fullId: string | null = null;
+		if (isDecisionCardId(token)) {
+			fullId = token;
+		} else if (resolvePrefix) {
+			const resolved = resolvePrefix(token);
+			if (resolved && isDecisionCardId(resolved)) {
+				fullId = resolved;
+			}
+		}
+		if (fullId) {
+			if (start > last) parts.push(text.slice(last, start));
+			parts.push(decisionCardPill(fullId, label, resolveTitle?.(fullId)));
+			last = start + token.length;
+			replaced = true;
+		}
+		match = DECISION_CARD_TOKEN_INLINE.exec(text);
 	}
-	if (last < text.length)
-		node.before(document.createTextNode(text.slice(last)));
+	if (!replaced) return;
+	if (last < text.length) parts.push(text.slice(last));
+	for (const part of parts) {
+		node.before(
+			typeof part === 'string' ? document.createTextNode(part) : part,
+		);
+	}
 	node.remove();
 };
 
 const DECISION_CARD_SKIP_SELECTOR =
 	'a, pre, code, .decision-card-pill, .open-in-btn, .link-copy-btn, .blk-tools';
+const DECISION_CARD_CODE_SKIP_SELECTOR =
+	'pre, a, .decision-card-pill, .open-in-btn, .link-copy-btn, .blk-tools';
 
 export const extractDecisionCardIds = (html: string): string[] => {
 	if (!html || !html.includes('c_')) return [];
@@ -594,22 +621,62 @@ export const extractDecisionCardIds = (html: string): string[] => {
 	return Array.from(ids);
 };
 
+export const extractDecisionCardPrefixes = (html: string): string[] => {
+	if (!html || !html.includes('c_')) return [];
+	const tpl = document.createElement('template');
+	tpl.innerHTML = html;
+	stripForgedDecisionCards(tpl.content);
+	const prefixes = new Set<string>();
+	for (const code of Array.from(tpl.content.querySelectorAll('code'))) {
+		if (code.childElementCount > 0) continue;
+		if (code.closest(DECISION_CARD_CODE_SKIP_SELECTOR)) continue;
+		const token = (code.textContent ?? '').trim();
+		if (isDecisionCardPrefix(token)) prefixes.add(token);
+	}
+	const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+		const text = n as Text;
+		if (text.parentElement?.closest(DECISION_CARD_SKIP_SELECTOR)) continue;
+		DECISION_CARD_PREFIX_INLINE.lastIndex = 0;
+		for (
+			let match = DECISION_CARD_PREFIX_INLINE.exec(text.data);
+			match;
+			match = DECISION_CARD_PREFIX_INLINE.exec(text.data)
+		) {
+			prefixes.add(match[0]);
+		}
+	}
+	return Array.from(prefixes);
+};
+
 export const addDecisionCardPills = (
 	html: string,
 	label?: string,
 	resolveTitle?: (cardId: string) => string | null | undefined,
+	resolvePrefix?: (prefix: string) => string | null | undefined,
 ): string => {
 	if (!html) return html;
 	const tpl = document.createElement('template');
 	tpl.innerHTML = html;
 	stripForgedDecisionCards(tpl.content);
+	if (resolvePrefix) {
+		for (const code of Array.from(tpl.content.querySelectorAll('code'))) {
+			if (code.childElementCount > 0) continue;
+			if (code.closest(DECISION_CARD_CODE_SKIP_SELECTOR)) continue;
+			const token = (code.textContent ?? '').trim();
+			if (!isDecisionCardPrefix(token)) continue;
+			const fullId = resolvePrefix(token);
+			if (!fullId || !isDecisionCardId(fullId)) continue;
+			code.replaceWith(decisionCardPill(fullId, label, resolveTitle?.(fullId)));
+		}
+	}
 	const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
 	const texts: Text[] = [];
 	for (let n = walker.nextNode(); n; n = walker.nextNode())
 		texts.push(n as Text);
 	for (const text of texts) {
 		if (text.parentElement?.closest(DECISION_CARD_SKIP_SELECTOR)) continue;
-		splitDecisionCardText(text, label, resolveTitle);
+		splitDecisionCardText(text, label, resolveTitle, resolvePrefix);
 	}
 	return tpl.innerHTML;
 };

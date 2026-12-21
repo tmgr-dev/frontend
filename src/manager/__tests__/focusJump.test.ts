@@ -74,6 +74,66 @@ describe('findMessageForCard', () => {
 		);
 	});
 
+	it('matches shortened card prefix in body_md (bare and inline code) above timestamp fallback', () => {
+		const fullId = 'c_01a2969704abcdef0123456789abcdef';
+		const messages = [
+			msg('m1', t0 - 120_000, {
+				body_md: 'Ответь на карточку `c_01a2969704` пожалуйста',
+			}),
+			msg('m2', t0, { body_md: 'right at creation time' }),
+		];
+		expect(
+			findMessageForCard(messages, { cardId: fullId, createdAtMs: t0 })?.id,
+		).toBe('m1');
+
+		const bareMessages = [
+			msg('m1', t0 - 120_000, {
+				body_md: 'Ответь на карточку c_01a2969704.',
+			}),
+			msg('m2', t0, { body_md: 'right at creation time' }),
+		];
+		expect(
+			findMessageForCard(bareMessages, { cardId: fullId, createdAtMs: t0 })?.id,
+		).toBe('m1');
+	});
+
+	it('prefers exact metadata and full cardId in body_md over short-prefix body_md match', () => {
+		const fullId = 'c_01a2969704abcdef0123456789abcdef';
+		const withFull = [
+			msg('m1', t0 - 60_000, { body_md: 'Short ref c_01a2969704' }),
+			msg('m2', t0 - 30_000, { body_md: `Full ref ${fullId}` }),
+		];
+		expect(
+			findMessageForCard(withFull, { cardId: fullId, createdAtMs: t0 })?.id,
+		).toBe('m2');
+
+		const withMeta = [
+			msg('m1', t0 - 60_000, { body_md: 'Short ref c_01a2969704' }),
+			msg('m2', t0 - 30_000, { body_md: `Full ref ${fullId}` }),
+			msg('m3', t0 - 10_000, {
+				kind: 'decision',
+				decision: { card_id: fullId },
+			}),
+		];
+		expect(
+			findMessageForCard(withMeta, { cardId: fullId, createdAtMs: t0 })?.id,
+		).toBe('m3');
+	});
+
+	it('ignores too-short, word-embedded, or non-matching prefixes in body_md', () => {
+		const fullId = 'c_01a2969704abcdef0123456789abcdef';
+		const messages = [
+			msg('m1', t0 - 120_000, {
+				body_md:
+					'Too short c_01a296, embedded foo_c_01a2969704, wrong c_01a2969705',
+			}),
+			msg('m2', t0 - 5_000, { body_md: 'fallback by timestamp' }),
+		];
+		expect(
+			findMessageForCard(messages, { cardId: fullId, createdAtMs: t0 })?.id,
+		).toBe('m2');
+	});
+
 	it('falls back to nearest message at or right before createdAtMs within the window', () => {
 		const messages = [
 			msg('m1', t0 - 5 * 60_000),

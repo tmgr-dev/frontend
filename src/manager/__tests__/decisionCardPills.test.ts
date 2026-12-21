@@ -11,13 +11,19 @@ import {
 	copyBlockText,
 	DECISION_CARD_TITLE_MAX_LEN,
 	extractDecisionCardIds,
+	extractDecisionCardPrefixes,
 	isDecisionCardId,
+	isDecisionCardPrefix,
 	renderBody,
 	truncateDecisionCardTitle,
 } from '../format';
 
 const CARD_A = 'c_0123456789abcdef0123456789abcdef';
 const CARD_B = 'c_fedcba9876543210fedcba9876543210';
+const CARD_SHORT_A = 'c_01a2969704aaaaaaaaaaaaaaaaaaaaaa';
+const CARD_SHORT_B = 'c_01a2969704bbbbbbbbbbbbbbbbbbbbbb';
+const CARD_UNIQUE = 'c_01a2969704';
+const CARD_UNIQUE_PREFIX = 'c_0123456789';
 
 const parseFragment = (html: string): HTMLDivElement => {
 	const root = document.createElement('div');
@@ -206,6 +212,112 @@ describe('addDecisionCardPills', () => {
 		expect(pill.classList.contains('has-title')).toBe(false);
 		expect(pill.title).toBe('Open in Decisions');
 	});
+
+	it('resolves unique short prefixes in both inline code and bare text to clickable titled pills', () => {
+		const cards = new Map<string, string>([
+			[CARD_A, 'Deploy backend v1.2'],
+			[CARD_B, 'Approve release'],
+		]);
+		const resolvePrefix = (prefix: string) => {
+			const matches = Array.from(cards.keys()).filter((id) =>
+				id.startsWith(prefix),
+			);
+			return matches.length === 1 ? matches[0] : undefined;
+		};
+		const md = `Inline \`${CARD_UNIQUE_PREFIX}\` and bare c_fedcba9876!`;
+		const html = addDecisionCardPills(
+			renderBody(md),
+			'Open in Decisions',
+			(id) => cards.get(id),
+			resolvePrefix,
+		);
+		const root = parseFragment(html);
+		const pills = Array.from(
+			root.querySelectorAll<HTMLButtonElement>('button.decision-card-pill'),
+		);
+		expect(pills).toHaveLength(2);
+		expect(root.querySelectorAll('code')).toHaveLength(0);
+
+		expect(pills[0].dataset.decisionCard).toBe(CARD_A);
+		expect(pills[0].textContent).toBe('Deploy backend v1.2');
+		expect(pills[0].title).toBe(`Deploy backend v1.2 (${CARD_A})`);
+
+		expect(pills[1].dataset.decisionCard).toBe(CARD_B);
+		expect(pills[1].textContent).toBe('Approve release');
+		expect(pills[1].title).toBe(`Approve release (${CARD_B})`);
+
+		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+		Object.defineProperty(event, 'target', { value: pills[0] });
+		expect(clickedDecisionCard(event)).toBe(CARD_A);
+	});
+
+	it('leaves unmatched, ambiguous, and too-short prefixes as plain inline code or text', () => {
+		const cards = new Map<string, string>([
+			[CARD_SHORT_A, 'First ambiguous card'],
+			[CARD_SHORT_B, 'Second ambiguous card'],
+		]);
+		const resolvePrefix = (prefix: string) => {
+			const matches = Array.from(cards.keys()).filter((id) =>
+				id.startsWith(prefix),
+			);
+			return matches.length === 1 ? matches[0] : undefined;
+		};
+		const md = [
+			`Unmatched: \`c_deadbeef12\` and c_deadbeef12.`,
+			`Ambiguous: \`${CARD_UNIQUE}\` and ${CARD_UNIQUE}.`,
+			`Too short: \`c_01a296\` and c_01a296.`,
+			`Command snippet: \`tmgr decisions get ${CARD_SHORT_A.slice(0, 14)}\`.`,
+		].join('\n\n');
+		const html = addDecisionCardPills(
+			renderBody(md),
+			'Open in Decisions',
+			(id) => cards.get(id),
+			resolvePrefix,
+		);
+		const root = parseFragment(html);
+		expect(root.querySelectorAll('.decision-card-pill')).toHaveLength(0);
+		expect(root.querySelectorAll('code')).toHaveLength(4);
+	});
+
+	it('skips short prefixes inside fenced code blocks and anchor links', () => {
+		const cards = new Map<string, string>([[CARD_A, 'Deploy backend v1.2']]);
+		const resolvePrefix = (prefix: string) =>
+			CARD_A.startsWith(prefix) ? CARD_A : undefined;
+		const md = [
+			'```',
+			CARD_UNIQUE_PREFIX,
+			'```',
+			'',
+			`Link: [${CARD_UNIQUE_PREFIX}](https://example.com/${CARD_UNIQUE_PREFIX})`,
+			'',
+			`Code link: [\`${CARD_UNIQUE_PREFIX}\`](https://example.com)`,
+		].join('\n');
+		const html = addDecisionCardPills(
+			renderBody(md),
+			'Open in Decisions',
+			(id) => cards.get(id),
+			resolvePrefix,
+		);
+		const root = parseFragment(html);
+		expect(root.querySelectorAll('.decision-card-pill')).toHaveLength(0);
+	});
+});
+
+describe('isDecisionCardPrefix', () => {
+	it('accepts c_ followed by 8 to 31 lowercase hex characters', () => {
+		expect(isDecisionCardPrefix('c_01234567')).toBe(true);
+		expect(isDecisionCardPrefix(CARD_UNIQUE)).toBe(true);
+		expect(isDecisionCardPrefix(CARD_A.slice(0, -1))).toBe(true);
+	});
+
+	it('rejects too-short, full 32-char, uppercase, or non-hex prefixes', () => {
+		expect(isDecisionCardPrefix('c_0123456')).toBe(false);
+		expect(isDecisionCardPrefix('c_01a296')).toBe(false);
+		expect(isDecisionCardPrefix(CARD_A)).toBe(false);
+		expect(isDecisionCardPrefix('c_01A2969704')).toBe(false);
+		expect(isDecisionCardPrefix('c_01a296970g')).toBe(false);
+		expect(isDecisionCardPrefix('')).toBe(false);
+	});
 });
 
 describe('truncateDecisionCardTitle', () => {
@@ -228,6 +340,24 @@ describe('extractDecisionCardIds', () => {
 		].join('\n\n');
 		expect(extractDecisionCardIds(renderBody(md))).toEqual([CARD_A, CARD_B]);
 		expect(extractDecisionCardIds('<p>no cards here</p>')).toEqual([]);
+	});
+});
+
+describe('extractDecisionCardPrefixes', () => {
+	it('extracts unique 8..31-char prefixes from inline code and bare text while skipping full IDs, pre, and links', () => {
+		const md = [
+			`Check \`${CARD_UNIQUE}\`, bare ${CARD_UNIQUE_PREFIX}, and ${CARD_UNIQUE} again.`,
+			`Full ID: ${CARD_A} and too short c_01a296.`,
+			'```',
+			'c_9999999999',
+			'```',
+			`Link: [c_8888888888](https://example.com)`,
+		].join('\n\n');
+		expect(extractDecisionCardPrefixes(renderBody(md))).toEqual([
+			CARD_UNIQUE,
+			CARD_UNIQUE_PREFIX,
+		]);
+		expect(extractDecisionCardPrefixes('<p>no prefixes</p>')).toEqual([]);
 	});
 });
 
@@ -270,6 +400,7 @@ describe('Manager Chat <-> Decisions pill wiring', () => {
 		const bubble = read('../components/MessageBubble.vue');
 		expect(bubble).toContain('addDecisionCardPills(');
 		expect(bubble).toContain('peekDecisionCardTitle');
+		expect(bubble).toContain('resolveDecisionCardPrefix');
 		expect(bubble).toContain('prefetchDecisionCardTitlesFromHtml');
 		expect(bubble).toContain('clickedDecisionCard(');
 		expect(bubble).toContain("'open-decision'");
@@ -280,6 +411,7 @@ describe('Manager Chat <-> Decisions pill wiring', () => {
 		const reader = read('../components/MessageReaderDialog.vue');
 		expect(reader).toContain('addDecisionCardPills(');
 		expect(reader).toContain('peekDecisionCardTitle');
+		expect(reader).toContain('resolveDecisionCardPrefix');
 		expect(reader).toContain('prefetchDecisionCardTitlesFromHtml');
 		expect(reader).toContain('clickedDecisionCard(');
 		expect(reader).toContain("'open-decision'");
@@ -287,5 +419,6 @@ describe('Manager Chat <-> Decisions pill wiring', () => {
 		const app = read('../App.vue');
 		expect(app).toContain('@open-decision="openDecisionCard"');
 		expect(app).toContain('openDecisionCard(id: string)');
+		expect(app).toContain('refreshDecisionCardIndex()');
 	});
 });
