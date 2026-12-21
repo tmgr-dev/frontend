@@ -206,13 +206,33 @@ impl Store {
       action: Some("executing".into()),
       ..Default::default()
     };
+    let now = now_ms();
     conn
       .execute(
         "INSERT INTO events(card_id, seq, json, at_ms) VALUES(?1, ?2, ?3, ?4)",
-        params![id, seq as i64, serde_json::to_string(&event).map_err(json_err)?, now_ms()],
+        params![id, seq as i64, serde_json::to_string(&event).map_err(json_err)?, now],
       )
       .map_err(sql_err)?;
     conn.execute("UPDATE cards SET state='executing' WHERE id=?1", [id]).map_err(sql_err)?;
+    let ent = super::entity_key_of(&card);
+    let latency_ms = super::card_created_ms(conn, id).map(|c| now.saturating_sub(c));
+    let dedupe = format!("answered:{id}:{seq}");
+    super::record_decision_event(
+      conn,
+      &super::DecisionEventIn {
+        ts: now,
+        card_id: id,
+        entity_key: ent.as_deref(),
+        event: "answered",
+        actor: "owner",
+        reason: Some("action_approved"),
+        text_len: None,
+        latency_ms,
+        from_bucket: None,
+        to_bucket: Some(super::priority_bucket(&card.priority)),
+        dedupe_key: Some(&dedupe),
+      },
+    );
     Ok((event, card))
   }
 

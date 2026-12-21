@@ -316,6 +316,9 @@ pub struct AskArgs {
     /// Name the question: a resend with the same key (same agent and directory) updates the card
     #[arg(long, value_name = "KEY")]
     pub key: Option<String>,
+    /// Create a new card even if a similar card already exists on the same task
+    #[arg(long)]
+    pub force_new: bool,
     /// Wait for the final answer and print it; if the desktop is not running, wait for it
     /// (exit 8 only at --timeout)
     #[arg(long)]

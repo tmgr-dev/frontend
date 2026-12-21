@@ -18,7 +18,12 @@ use tmgr_ipc::decisions::{
 };
 
 mod action_runs;
+mod decision_events;
 pub use action_runs::{ActionView, PendingAction};
+use decision_events::{
+  agent_actor_of, card_created_ms, card_text_len, entity_key_of, priority_bucket, record_decision_event,
+  DecisionEventIn,
+};
 
 pub const TITLE_MAX: usize = 300;
 pub const TEXT_MAX: usize = 64 * 1024;
@@ -134,6 +139,10 @@ pub struct AnswerIn {
   pub seen_ms: Option<i64>,
   #[serde(default)]
   pub action: Option<ActionDecision>,
+  #[serde(default)]
+  pub relayed: bool,
+  #[serde(default)]
+  pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1333,6 +1342,7 @@ impl Store {
          UPDATE deliveries SET state='undelivered', detail='desktop restarted' WHERE state='queued';",
       )
       .map_err(sql_err)?;
+    tx.execute_batch(decision_events::SCHEMA).map_err(sql_err)?;
     let has_updated: i64 = tx
       .query_row("SELECT COUNT(*) FROM pragma_table_info('cards') WHERE name='updated_ms'", [], |r| r.get(0))
       .map_err(sql_err)?;
@@ -1539,22 +1549,57 @@ impl Store {
       if !old.creator.is_empty() {
         card.creator = old.creator.clone();
       }
+      let incoming_actor = agent_actor_of(&card.source);
+      let ent = entity_key_of(&card);
       if reopened && patches.is_empty() && same_content(&card, &old) {
+        record_decision_event(
+          &tx,
+          &DecisionEventIn {
+            ts: now_ms(),
+            card_id: &target.id,
+            entity_key: ent.as_deref(),
+            event: "deduplicated",
+            actor: &incoming_actor,
+            reason: Some("key_final"),
+            text_len: Some(card_text_len(&card)),
+            latency_ms: None,
+            from_bucket: None,
+            to_bucket: Some(priority_bucket(&card.priority)),
+            dedupe_key: None,
+          },
+        );
         tx.commit().map_err(sql_err)?;
         return Ok(Created { id: target.id, fresh: false, changed: false, outcome: OUTCOME_FINAL, reopened: false, card, similar: Vec::new() });
       }
+      let resend_now = now_ms();
       tx.execute(
         "UPDATE cards SET card=?2, session_gone=0, updated_ms=?3 WHERE id=?1",
-        params![target.id, serde_json::to_string(&card).map_err(json_err)?, now_ms()],
+        params![target.id, serde_json::to_string(&card).map_err(json_err)?, resend_now],
       )
       .map_err(sql_err)?;
       if reopened {
         tx.execute(
           "UPDATE cards SET state='open', answer=NULL, reopened_ms=?2,
              reopened_seq=(SELECT COALESCE(MAX(seq),0) FROM events WHERE card_id=?1) WHERE id=?1",
-          params![target.id, now_ms()],
+          params![target.id, resend_now],
         )
         .map_err(sql_err)?;
+        record_decision_event(
+          &tx,
+          &DecisionEventIn {
+            ts: resend_now,
+            card_id: &target.id,
+            entity_key: ent.as_deref(),
+            event: "reopened",
+            actor: &incoming_actor,
+            reason: Some("resend"),
+            text_len: Some(card_text_len(&card)),
+            latency_ms: None,
+            from_bucket: None,
+            to_bucket: Some(priority_bucket(&card.priority)),
+            dedupe_key: None,
+          },
+        );
       }
       tx.execute("DELETE FROM patches WHERE card_id=?1", [&target.id]).map_err(sql_err)?;
       insert_patches(&tx, &target.id, &patches)?;
@@ -1567,6 +1612,24 @@ impl Store {
       if !dups.is_empty() {
         if !card.supersede {
           let (dup_row, dup_card) = &dups[0];
+          let incoming_actor = agent_actor_of(&card.source);
+          let ent = entity_key_of(&card);
+          record_decision_event(
+            &self.conn,
+            &DecisionEventIn {
+              ts: now_ms(),
+              card_id: &dup_row.id,
+              entity_key: ent.as_deref(),
+              event: "deduplicated",
+              actor: &incoming_actor,
+              reason: Some("pr_head_duplicate"),
+              text_len: Some(card_text_len(&card)),
+              latency_ms: None,
+              from_bucket: None,
+              to_bucket: Some(priority_bucket(&card.priority)),
+              dedupe_key: None,
+            },
+          );
           let dup_found = vec![found(dup_row, dup_card, None)];
           return Ok(Created {
             id: dup_row.id.clone(),
@@ -1589,12 +1652,48 @@ impl Store {
     if pr_head_to_supersede.is_empty() {
       let similar = self.similar(&card, !patches.is_empty())?;
       if let Some(best) = similar.first().map(|f| f.card_id.clone()) {
+        let incoming_actor = agent_actor_of(&card.source);
+        let ent = entity_key_of(&card);
+        record_decision_event(
+          &self.conn,
+          &DecisionEventIn {
+            ts: now_ms(),
+            card_id: &best,
+            entity_key: ent.as_deref(),
+            event: "deduplicated",
+            actor: &incoming_actor,
+            reason: Some("similar_card"),
+            text_len: Some(card_text_len(&card)),
+            latency_ms: None,
+            from_bucket: None,
+            to_bucket: Some(priority_bucket(&card.priority)),
+            dedupe_key: None,
+          },
+        );
         return Ok(Created { id: best, fresh: false, changed: false, outcome: OUTCOME_SIMILAR, reopened: false, card, similar });
       }
     }
     let tx = self.conn.transaction().map_err(sql_err)?;
+    let created_now = now_ms();
+    let creator_actor = agent_actor_of(&card.source);
+    let ent = entity_key_of(&card);
     if card.supersede && card.reply_via == "hook" {
       if let Some(session) = &card.source.session {
+        let hook_closed_ids: Vec<String> = {
+          let mut s = tx
+            .prepare(
+              "SELECT id FROM cards WHERE state='open'
+                 AND json_extract(card,'$.reply_via')='hook'
+                 AND json_extract(card,'$.source.agent')=?1 AND json_extract(card,'$.source.session')=?2",
+            )
+            .map_err(sql_err)?;
+          let collected = s
+            .query_map(params![card.source.agent, session], |r| r.get(0))
+            .map_err(sql_err)?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(sql_err)?;
+          collected
+        };
         tx.execute(
           "DELETE FROM push_targets WHERE card_id IN (SELECT id FROM cards WHERE state='open'
              AND json_extract(card,'$.reply_via')='hook'
@@ -1609,15 +1708,49 @@ impl Store {
           params![CLOSED_SUPERSEDED, card.source.agent, session],
         )
         .map_err(sql_err)?;
+        for old_id in hook_closed_ids {
+          record_decision_event(
+            &tx,
+            &DecisionEventIn {
+              ts: created_now,
+              card_id: &old_id,
+              entity_key: None,
+              event: "auto_closed",
+              actor: &creator_actor,
+              reason: Some("superseded"),
+              text_len: None,
+              latency_ms: None,
+              from_bucket: None,
+              to_bucket: None,
+              dedupe_key: None,
+            },
+          );
+        }
       }
     }
-    let created_now = now_ms();
     tx.execute(
       "INSERT INTO cards(id, created_ms, card, state) VALUES(?1, ?2, ?3, 'open')",
       params![id, created_now, serde_json::to_string(&card).map_err(json_err)?],
     )
     .map_err(sql_err)?;
     insert_patches(&tx, &id, &patches)?;
+    let created_dedupe = format!("created:{id}");
+    record_decision_event(
+      &tx,
+      &DecisionEventIn {
+        ts: created_now,
+        card_id: &id,
+        entity_key: ent.as_deref(),
+        event: "created",
+        actor: &creator_actor,
+        reason: None,
+        text_len: Some(card_text_len(&card)),
+        latency_ms: None,
+        from_bucket: None,
+        to_bucket: Some(priority_bucket(&card.priority)),
+        dedupe_key: Some(&created_dedupe),
+      },
+    );
     if !pr_head_to_supersede.is_empty() {
       let actor = format_actor(
         &MutationAuth {
@@ -1658,6 +1791,23 @@ impl Store {
         )
         .map_err(sql_err)?;
         tx.execute("DELETE FROM push_targets WHERE card_id=?1", [&old_id]).map_err(sql_err)?;
+        let ac_dedupe = format!("auto_closed:{old_id}:{seq}");
+        record_decision_event(
+          &tx,
+          &DecisionEventIn {
+            ts: created_now,
+            card_id: &old_id,
+            entity_key: ent.as_deref(),
+            event: "auto_closed",
+            actor: &creator_actor,
+            reason: Some("superseded"),
+            text_len: None,
+            latency_ms: None,
+            from_bucket: None,
+            to_bucket: None,
+            dedupe_key: Some(&ac_dedupe),
+          },
+        );
       }
     }
     tx.commit().map_err(sql_err)?;
@@ -1733,7 +1883,7 @@ impl Store {
   }
 
   fn similar(&self, card: &CardIn, carries_patches: bool) -> Result<Vec<Found>, String> {
-    if card.force_new != Some(false)
+    if card.force_new == Some(true)
       || card.action.is_some()
       || card.reply_via == "hook"
       || matches!(card.kind.as_str(), "review" | "release" | "check")
@@ -2321,6 +2471,25 @@ impl Store {
         params![card_id, seq as i64, via, detail, now],
       )
       .map_err(sql_err)?;
+      if expire {
+        let exp_dedupe = format!("auto_expired:{card_id}:{seq}");
+        record_decision_event(
+          &tx,
+          &DecisionEventIn {
+            ts: now,
+            card_id: &card_id,
+            entity_key: None,
+            event: "auto_expired",
+            actor: "system",
+            reason: Some("expired"),
+            text_len: None,
+            latency_ms: None,
+            from_bucket: None,
+            to_bucket: None,
+            dedupe_key: Some(&exp_dedupe),
+          },
+        );
+      }
       drained.push(DrainedDelivery { card_id, seq, title, via: via.to_owned() });
     }
     tx.commit().map_err(sql_err)?;
@@ -2501,12 +2670,37 @@ impl Store {
     } else {
       "answered"
     };
+    let relayed = a.relayed || via.is_some_and(|(v, _)| v == "relay" || v == "agent");
+    let answer_reason = a.reason.clone();
+    let now = now_ms();
     let json = serde_json::to_string(&event).map_err(json_err)?;
     conn
-      .execute("INSERT INTO events(card_id, seq, json, at_ms) VALUES(?1, ?2, ?3, ?4)", params![id, seq as i64, json, now_ms()])
+      .execute("INSERT INTO events(card_id, seq, json, at_ms) VALUES(?1, ?2, ?3, ?4)", params![id, seq as i64, json, now])
       .map_err(sql_err)?;
     conn.execute("UPDATE cards SET state=?2, answer=?3, reopened_ms=NULL, session_gone=CASE WHEN ?2='deferred' THEN session_gone ELSE 0 END WHERE id=?1", params![id, state, json])
       .map_err(sql_err)?;
+    let actor = if relayed { "agent:relay" } else { "owner" };
+    let text_len = event.free_text.as_deref().map_or(0, |s| s.chars().count())
+      + event.note.as_deref().map_or(0, |s| s.chars().count());
+    let latency_ms = card_created_ms(conn, id).map(|c| now.saturating_sub(c));
+    let ent = entity_key_of(&card);
+    let ev_dedupe = format!("{state}:{id}:{seq}");
+    record_decision_event(
+      conn,
+      &DecisionEventIn {
+        ts: now,
+        card_id: id,
+        entity_key: ent.as_deref(),
+        event: state,
+        actor,
+        reason: answer_reason.as_deref(),
+        text_len: (text_len > 0).then_some(text_len as i64),
+        latency_ms,
+        from_bucket: None,
+        to_bucket: Some(priority_bucket(&card.priority)),
+        dedupe_key: Some(&ev_dedupe),
+      },
+    );
     Ok((event, card))
   }
 
@@ -2691,6 +2885,7 @@ impl Store {
       reply_quote: quoted.as_ref().map(|q| quote_of(&q.1, &q.2)),
       ..event
     };
+    let msg_now = now_ms();
     conn
       .execute(
         "INSERT INTO events(card_id, seq, json) VALUES(?1, ?2, ?3)",
@@ -2700,9 +2895,42 @@ impl Store {
     conn
       .execute(
         "INSERT INTO messages(card_id, seq, author, text, file, line, side, reply_to, created_ms) VALUES(?1, ?2, 'owner', ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![id, mseq, text, file, line.map(i64::from), side, event.reply_to.map(|r| r as i64), now_ms()],
+        params![id, mseq, text, file, line.map(i64::from), side, event.reply_to.map(|r| r as i64), msg_now],
       )
       .map_err(sql_err)?;
+    let meta: Option<(i64, String)> = conn
+      .query_row("SELECT created_ms, card FROM cards WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+      .optional()
+      .ok()
+      .flatten();
+    let (latency_ms, ent, bucket) = match meta {
+      Some((created_ms, raw_card)) => {
+        let parsed = serde_json::from_str::<CardIn>(&raw_card).ok();
+        (
+          Some(msg_now.saturating_sub(created_ms)),
+          parsed.as_ref().and_then(entity_key_of),
+          parsed.as_ref().map(|c| priority_bucket(&c.priority)),
+        )
+      }
+      None => (None, None, None),
+    };
+    let reply_dedupe = format!("owner_replied:{id}:{seq}");
+    record_decision_event(
+      conn,
+      &DecisionEventIn {
+        ts: msg_now,
+        card_id: id,
+        entity_key: ent.as_deref(),
+        event: "owner_replied",
+        actor: "owner",
+        reason: None,
+        text_len: Some(text.chars().count() as i64),
+        latency_ms,
+        from_bucket: None,
+        to_bucket: bucket,
+        dedupe_key: Some(&reply_dedupe),
+      },
+    );
     Ok(event)
   }
 
@@ -2911,6 +3139,8 @@ impl Store {
       return Err("the owner wrote on this card; read it first (get_answer, or tmgr ask --replaces <id> --wait)".into());
     }
     let actor = format_actor(auth, delegated);
+    let withdraw_reason_slug = if superseded_by.is_some() { "superseded" } else { "withdrawn" };
+    let ent = entity_key_of(&card);
     let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
     let seq = self.next_seq(&id)?;
     let event = Event {
@@ -2921,7 +3151,7 @@ impl Store {
       withdrawn: true,
       note: Some(reason.to_owned()),
       via: Some("agent".into()),
-      actor: Some(actor),
+      actor: Some(actor.clone()),
       superseded_by,
       ..Default::default()
     };
@@ -2948,6 +3178,23 @@ impl Store {
       )
       .map_err(sql_err)?;
     tx.execute("DELETE FROM push_targets WHERE card_id=?1", [&id]).map_err(sql_err)?;
+    let cancel_dedupe = format!("cancelled:{id}:{seq}");
+    record_decision_event(
+      &tx,
+      &DecisionEventIn {
+        ts: now,
+        card_id: &id,
+        entity_key: ent.as_deref(),
+        event: "cancelled",
+        actor: &actor,
+        reason: Some(withdraw_reason_slug),
+        text_len: Some(reason.chars().count() as i64),
+        latency_ms: None,
+        from_bucket: None,
+        to_bucket: Some(priority_bucket(&card.priority)),
+        dedupe_key: Some(&cancel_dedupe),
+      },
+    );
     tx.commit().map_err(sql_err)?;
     Ok((id, OUTCOME_WITHDRAWN))
   }
@@ -3088,7 +3335,7 @@ impl Store {
 
   pub fn set_priority_with(&mut self, id: &str, priority: &str, auth: &MutationAuth<'_>) -> Result<(String, &'static str), String> {
     let wanted = clean_priority(Some(priority.to_owned()))?;
-    let (id, row, mut card, _) = self.authorize_card(id, auth)?;
+    let (id, row, mut card, delegated) = self.authorize_card(id, auth)?;
     match row.state.as_str() {
       "answered" | "dismissed" => return Err("card already answered".into()),
       "closed" => return Err("card is closed".into()),
@@ -3098,9 +3345,13 @@ impl Store {
     if card.priority == wanted {
       return Ok((id, OUTCOME_SAME));
     }
+    let from_bucket = priority_bucket(&card.priority);
+    let to_bucket = priority_bucket(&wanted);
+    let ent = entity_key_of(&card);
+    let actor = format_actor(auth, delegated);
     card.priority = wanted;
-    let changed = self
-      .conn
+    let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
+    let changed = tx
       .execute(
         "UPDATE cards SET card=?2 WHERE id=?1 AND state IN ('open','deferred')",
         params![id, serde_json::to_string(&card).map_err(json_err)?],
@@ -3109,6 +3360,23 @@ impl Store {
     if changed != 1 {
       return Err("card already answered".into());
     }
+    record_decision_event(
+      &tx,
+      &DecisionEventIn {
+        ts: now_ms(),
+        card_id: &id,
+        entity_key: ent.as_deref(),
+        event: "bucket_changed",
+        actor: &actor,
+        reason: Some("priority_updated"),
+        text_len: None,
+        latency_ms: None,
+        from_bucket: Some(from_bucket),
+        to_bucket: Some(to_bucket),
+        dedupe_key: None,
+      },
+    );
+    tx.commit().map_err(sql_err)?;
     Ok((id, OUTCOME_UPDATED))
   }
 
@@ -3157,24 +3425,60 @@ impl Store {
   }
 
   pub fn close_session(&mut self, agent: &str, session: &str) -> Result<u64, String> {
-    self
-      .conn
-      .execute(
-        "DELETE FROM push_targets WHERE card_id IN (SELECT id FROM cards WHERE state='open'
-           AND json_extract(card,'$.reply_via')='hook'
-           AND json_extract(card,'$.source.agent')=?1 AND json_extract(card,'$.source.session')=?2)",
-        params![cap(agent, 128), cap(session, FIELD_MAX)],
-      )
-      .map_err(sql_err)?;
-    let n = self
-      .conn
+    let clean_agent = cap(agent, 128);
+    let clean_session = cap(session, FIELD_MAX);
+    let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
+    let closed_ids: Vec<String> = {
+      let mut s = tx
+        .prepare(
+          "SELECT id FROM cards WHERE state='open'
+             AND json_extract(card,'$.reply_via')='hook'
+             AND json_extract(card,'$.source.agent')=?1 AND json_extract(card,'$.source.session')=?2",
+        )
+        .map_err(sql_err)?;
+      let collected = s
+        .query_map(params![clean_agent, clean_session], |r| r.get(0))
+        .map_err(sql_err)?
+        .collect::<Result<Vec<String>, _>>()
+        .map_err(sql_err)?;
+      collected
+    };
+    tx.execute(
+      "DELETE FROM push_targets WHERE card_id IN (SELECT id FROM cards WHERE state='open'
+         AND json_extract(card,'$.reply_via')='hook'
+         AND json_extract(card,'$.source.agent')=?1 AND json_extract(card,'$.source.session')=?2)",
+      params![clean_agent, clean_session],
+    )
+    .map_err(sql_err)?;
+    let n = tx
       .execute(
         "UPDATE cards SET state='closed', closed_reason=?1 WHERE state='open'
            AND json_extract(card,'$.reply_via')='hook'
            AND json_extract(card,'$.source.agent')=?2 AND json_extract(card,'$.source.session')=?3",
-        params![CLOSED_IN_SESSION, cap(agent, 128), cap(session, FIELD_MAX)],
+        params![CLOSED_IN_SESSION, clean_agent, clean_session],
       )
       .map_err(sql_err)?;
+    let now = now_ms();
+    let actor = format!("agent:{clean_agent}:{clean_session}");
+    for cid in closed_ids {
+      record_decision_event(
+        &tx,
+        &DecisionEventIn {
+          ts: now,
+          card_id: &cid,
+          entity_key: None,
+          event: "auto_closed",
+          actor: &actor,
+          reason: Some("answered_in_session"),
+          text_len: None,
+          latency_ms: None,
+          from_bucket: None,
+          to_bucket: None,
+          dedupe_key: None,
+        },
+      );
+    }
+    tx.commit().map_err(sql_err)?;
     Ok(n as u64)
   }
 
@@ -4352,14 +4656,17 @@ mod tests {
   }
 
   #[test]
-  fn force_new_true_and_old_clients_create_a_card() {
+  fn force_new_true_bypasses_dedup_while_default_none_deduplicates() {
     let mut s = mem();
-    finished(&mut s, asked("Ship 2.4?", SHIP_Q, Some(TASK_211)));
+    let first = finished(&mut s, asked("Ship 2.4?", SHIP_Q, Some(TASK_211)));
     let forced = CardIn { force_new: Some(true), ..asked("Ship 2.4?", SHIP_Q, Some(TASK_211)) };
     assert!(s.create(forced).unwrap().fresh);
-    let old_client = CardIn { force_new: None, ..asked("Ship 2.4?", SHIP_Q, Some(TASK_211)) };
-    assert!(s.create(old_client).unwrap().fresh);
-    assert_eq!(s.list().unwrap().len(), 3);
+    let default_client = CardIn { force_new: None, ..asked("Ship 2.4?", SHIP_Q, Some(TASK_211)) };
+    let res = s.create(default_client).unwrap();
+    assert!(!res.fresh);
+    assert_eq!(res.outcome, OUTCOME_SIMILAR);
+    assert!(!res.id.is_empty() && (res.id == first || res.similar.iter().any(|m| m.card_id == first)));
+    assert_eq!(s.list().unwrap().len(), 2);
   }
 
   #[test]

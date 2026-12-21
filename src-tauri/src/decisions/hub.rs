@@ -590,6 +590,10 @@ impl Hub {
     self.lock().pending_delivery()
   }
 
+  pub fn stats(&self, days: u32) -> Result<tmgr_ipc::decisions::DecisionStats, String> {
+    self.lock().stats(days)
+  }
+
   pub fn drain_pending(
     &self,
     card_ids: &[String],

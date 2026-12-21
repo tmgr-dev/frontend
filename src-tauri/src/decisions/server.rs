@@ -220,6 +220,9 @@ fn dispatch(hub: &Arc<Hub>, op: Op, stream: &UnixStream) -> Response {
     Op::CloseSession { agent, session } => {
       done(hub.close_session(&agent, &session).map(|n| Response { ok: true, closed: Some(n), ..Default::default() }))
     }
+    Op::Stats { days } => {
+      done(hub.stats(days).map(|stats| Response { ok: true, stats: Some(stats), ..Default::default() }))
+    }
   }
 }
 

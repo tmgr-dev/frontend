@@ -553,6 +553,53 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Read-only retro statistics computed from the append-only decision_events log.
+    Stats {
+        #[serde(default = "default_stats_days")]
+        days: u32,
+    },
+}
+
+fn default_stats_days() -> u32 {
+    7
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActorNoiseStat {
+    pub actor: String,
+    pub cards: u64,
+    pub deduplicated: u64,
+    pub owner_decide_yourself: u64,
+    pub auto_expired: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReopenRateStat {
+    pub auto_expired_cards: u64,
+    pub reopened_after_expired: u64,
+    pub reopen_rate: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BucketLatencyStat {
+    pub bucket: i64,
+    pub label: String,
+    pub reacted_cards: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_latency_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DecisionStats {
+    pub days: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noisy_actors: Vec<ActorNoiseStat>,
+    pub reopen_after_expired: ReopenRateStat,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub latency_by_bucket: Vec<BucketLatencyStat>,
+    pub truly_ignored_cards: u64,
+    pub auto_closed_cards: u64,
+    pub fresh_open_cards: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -741,6 +788,8 @@ pub struct Response {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bulk_withdraw: Option<BulkWithdrawResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<DecisionStats>,
 }
 
 impl Response {
@@ -1103,6 +1152,20 @@ impl Client {
         let r = self.call(Op::PendingDelivery)?;
         if r.ok {
             return Ok(r.pending);
+        }
+        let msg = r.error.unwrap_or_else(|| "refused".into());
+        if msg == BAD_REQUEST {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, msg));
+        }
+        Err(io::Error::other(msg))
+    }
+
+    pub fn stats(&self, days: u32) -> io::Result<DecisionStats> {
+        let r = self.call(Op::Stats { days })?;
+        if r.ok {
+            return r.stats.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Unsupported, "the Decisions inbox is too old for stats")
+            });
         }
         let msg = r.error.unwrap_or_else(|| "refused".into());
         if msg == BAD_REQUEST {

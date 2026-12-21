@@ -1239,6 +1239,15 @@ pub enum DecisionsCommand {
     Withdraw(WithdrawArgs),
     /// Change the priority of a card you created
     Priority(PriorityArgs),
+    /// Retro statistics from the decision_events log (noisy actors, reopen rate, latency, ignored)
+    Stats(StatsArgs),
+}
+
+#[derive(Args)]
+pub struct StatsArgs {
+    /// Lookback window in days (1 to 365)
+    #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=365))]
+    pub days: u32,
 }
 
 #[derive(Args)]
@@ -1332,7 +1341,73 @@ pub fn run(command: &DecisionsCommand) -> CoreResult<Output> {
         DecisionsCommand::Drain(args) => drain(args),
         DecisionsCommand::Withdraw(args) => withdraw(args),
         DecisionsCommand::Priority(args) => priority(args),
+        DecisionsCommand::Stats(args) => stats(args),
     }
+}
+
+fn stats(args: &StatsArgs) -> CoreResult<Output> {
+    let dir = decisions::decisions_dir()
+        .map_err(|e| Error::internal(format!("cannot locate the Decisions inbox: {e}")))?;
+    let s = Client::open_in(&dir)
+        .and_then(|c| c.stats(args.days))
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::Unsupported => Error::usage(decisions::UPDATE_DESKTOP),
+            _ => Error::internal(format!("the Decisions inbox could not be reached: {e}")),
+        })?;
+    Ok(Output::new(json!(s), stats_human(&s)))
+}
+
+fn format_latency_ms(ms: i64) -> String {
+    let secs = (ms / 1000).max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+fn stats_human(s: &decisions::DecisionStats) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Decisions retro stats (last {}d)\n", s.days));
+    out.push_str("\nTop noisy actors:\n");
+    if s.noisy_actors.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for a in &s.noisy_actors {
+            out.push_str(&format!(
+                "  {:<32} cards={} dedup={} decide_yourself={} expired={}\n",
+                a.actor, a.cards, a.deduplicated, a.owner_decide_yourself, a.auto_expired
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\nReopen after auto_expired: {}/{} ({:.1}%)\n",
+        s.reopen_after_expired.reopened_after_expired,
+        s.reopen_after_expired.auto_expired_cards,
+        s.reopen_after_expired.reopen_rate * 100.0
+    ));
+    out.push_str("\nMedian first owner reaction latency by bucket:\n");
+    if s.latency_by_bucket.is_empty() {
+        out.push_str("  (no owner reactions)\n");
+    } else {
+        for b in &s.latency_by_bucket {
+            let med = b
+                .median_latency_ms
+                .map(format_latency_ms)
+                .unwrap_or_else(|| "-".into());
+            out.push_str(&format!(
+                "  bucket {} ({:<6}): median={} (n={})\n",
+                b.bucket, b.label, med, b.reacted_cards
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\nIgnored (>=24h, no owner reaction): {} | Auto-closed: {} | Fresh open (<24h): {}",
+        s.truly_ignored_cards, s.auto_closed_cards, s.fresh_open_cards
+    ));
+    out
 }
 
 fn card_command_error(e: io::Error) -> Error {
