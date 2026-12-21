@@ -2,7 +2,7 @@
 	<div
 		v-if="tasks.length && !activeScreen"
 		data-testid="active-timers-top"
-		class="fixed top-1.5 right-3 z-40 h-7 rounded-md border border-line bg-surface text-xs shadow-xs"
+		class="flex h-7 min-w-0 shrink items-center rounded-md border border-line bg-surface text-xs shadow-xs"
 	>
 		<ActiveTimers :tasks="tasks" side="bottom" />
 	</div>

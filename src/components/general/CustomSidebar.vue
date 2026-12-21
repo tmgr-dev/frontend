@@ -1,7 +1,9 @@
 <script setup lang="ts">
 	import AsyncContent from '@/components/async/AsyncContent.vue';
 
+	import ActiveTimersTop from '@/components/desktop/ActiveTimersTop.vue';
 	import WindowControls from '@/components/desktop/WindowControls.vue';
+	import type { TimerTask } from '@/utils/activeTimers';
 	import { hasNativeTitleBar, isDesktopApp } from '@/utils/desktop';
 
 	import SidebarCategoriesSection from '@/components/categories/SidebarCategoriesSection.vue';
@@ -87,6 +89,15 @@
 
 	const LocalAgentPanel = defineAsyncComponent(
 		() => import('@/components/agent/LocalAgentPanel.vue'),
+	);
+
+	withDefaults(
+		defineProps<{
+			activeTasks?: TimerTask[];
+		}>(),
+		{
+			activeTasks: () => [],
+		},
 	);
 
 	const route = useRoute();
@@ -283,7 +294,7 @@
 				>
 					<div
 						data-tauri-drag-region
-						class="flex flex-1 items-center gap-2 px-4"
+						class="flex min-w-0 flex-1 items-center gap-2 px-4"
 						:class="{ 'md:px-6': !isDesktop }"
 					>
 						<div
@@ -293,12 +304,15 @@
 						>
 							<WindowControls />
 						</div>
-						<SidebarTrigger class="-ml-1" data-tour="nav.menu-button" />
+						<SidebarTrigger
+							class="-ml-1 shrink-0"
+							data-tour="nav.menu-button"
+						/>
 						<WorkspaceMenu v-if="isDesktop" compact />
 						<Teleport v-if="isDesktop && railBottomEl" :to="railBottomEl">
 							<RailBottom :show-chats="showChats" :chats-unread="chatsUnread" />
 						</Teleport>
-						<div v-if="isDesktop" class="flex items-center">
+						<div v-if="isDesktop" class="flex shrink-0 items-center">
 							<button
 								type="button"
 								class="flex h-8 w-8 items-center justify-center rounded-md text-ink-subtle transition hover:bg-surface-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40"
@@ -321,7 +335,7 @@
 							</button>
 						</div>
 						<AddTaskModalTrigger
-							class="-ml-1"
+							class="-ml-1 shrink-0"
 							:aria-label="$t('nav.sidebar.newTask')"
 							:title="$t('nav.sidebar.newTask')"
 							data-tour="nav.create-task"
@@ -331,13 +345,13 @@
 						<Separator
 							data-tauri-drag-region
 							orientation="vertical"
-							class="mr-2 h-4"
+							class="mr-2 h-4 shrink-0"
 						/>
 
 						<span
 							v-if="isDesktop"
 							data-tauri-drag-region
-							class="truncate text-sm font-semibold"
+							class="min-w-0 truncate text-sm font-semibold"
 						>
 							{{ metaTitle }}
 						</span>
@@ -368,9 +382,13 @@
 						<div
 							id="page-header-actions"
 							data-tauri-drag-region
-							class="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2"
+							class="ml-auto flex shrink-0 items-center justify-end gap-2"
 						></div>
-						<div data-tauri-drag-region class="flex items-center gap-2">
+						<ActiveTimersTop v-if="isDesktop" :tasks="activeTasks" />
+						<div
+							data-tauri-drag-region
+							class="flex shrink-0 items-center gap-2"
+						>
 							<button
 								v-if="showAskAi"
 								class="flex h-8 w-8 items-center justify-center rounded-pill text-ink-subtle transition hover:bg-surface-hover hover:text-ink"

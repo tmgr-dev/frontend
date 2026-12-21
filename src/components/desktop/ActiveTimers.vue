@@ -11,8 +11,8 @@
 			<span
 				class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
 			/>
-			<span class="max-w-[260px] truncate">{{ tasks[0].title }}</span>
-			<span class="font-mono font-semibold text-emerald-500">
+			<span class="max-w-[260px] min-w-0 truncate">{{ tasks[0].title }}</span>
+			<span class="shrink-0 font-mono font-semibold text-emerald-500">
 				{{ formatElapsed(taskElapsed(tasks[0], now)) }}
 			</span>
 		</button>
@@ -26,10 +26,10 @@
 					<span
 						class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
 					/>
-					<span class="truncate">{{
+					<span class="min-w-0 truncate">{{
 						$t('desktop.statusBar.activeCount', { count: tasks.length })
 					}}</span>
-					<span class="font-mono font-semibold text-emerald-500">
+					<span class="shrink-0 font-mono font-semibold text-emerald-500">
 						{{ formatElapsed(totalElapsed(tasks, now)) }}
 					</span>
 				</button>

@@ -33,7 +33,7 @@
 					v-if="isDesktop && $store.getters.canUseApp"
 					:tasks="shownActiveTasks"
 				/>
-				<CustomSidebar>
+				<CustomSidebar :active-tasks="shownActiveTasks">
 					<router-view v-slot="{ Component, route }">
 						<SettingsLayout v-if="route.meta.settingsLayout">
 							<component :is="Component" :key="routeViewKey(route)" />
@@ -48,10 +48,6 @@
 				:tasks="shownActiveTasks"
 			/>
 			<ActiveTasks v-else :tasks="shownActiveTasks" />
-			<ActiveTimersTop
-				v-if="isDesktop && $store.getters.canUseApp"
-				:tasks="shownActiveTasks"
-			/>
 			<DesktopTray
 				v-if="isDesktop && $store.getters.canUseApp"
 				:tasks="shownActiveTasks"
@@ -118,7 +114,6 @@
 		getWorkspaces,
 	} from '@/actions/tmgr/workspaces';
 	import ActiveTasks from '@/components/ActiveTasks.vue';
-	import ActiveTimersTop from '@/components/desktop/ActiveTimersTop.vue';
 	import DemoOfferHost from '@/components/desktop/DemoOfferHost.vue';
 	import DesktopAuthLinks from '@/components/desktop/DesktopAuthLinks.vue';
 	import DesktopDownloads from '@/components/desktop/DesktopDownloads.vue';
@@ -202,7 +197,6 @@
 			CustomSidebar,
 			NewForm,
 			ActiveTasks,
-			ActiveTimersTop,
 			DesktopAuthLinks,
 			DesktopDownloads,
 			DesktopHotkeys,

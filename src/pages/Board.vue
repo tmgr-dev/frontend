@@ -15,10 +15,14 @@
 					<div class="flex min-h-0 flex-1 flex-col justify-center">
 						<div class="flex h-full min-h-0 w-full flex-col overflow-x-auto">
 							<div
-								class="min-h-[56px] shrink-0 px-4 py-2 max-sm:min-h-0 md:px-6 xl-custom:hidden"
+								class="min-h-[56px] shrink-0 px-4 py-2 max-sm:min-h-0 md:px-6"
+								:class="isDesktop ? 'xl:hidden' : 'xl-custom:hidden'"
 							>
 								<div
-									class="flex flex-wrap items-center gap-3 xl-custom:flex-nowrap"
+									class="flex flex-wrap items-center gap-3"
+									:class="
+										isDesktop ? 'xl:flex-nowrap' : 'xl-custom:flex-nowrap'
+									"
 								>
 									<WorkspaceUsers
 										:users="workspaceUsersWithoutAll"
@@ -31,7 +35,10 @@
 										@removed="retryBoard"
 									/>
 
-									<div class="ml-auto flex items-center gap-2 xl-custom:hidden">
+									<div
+										class="ml-auto flex items-center gap-2"
+										:class="isDesktop ? 'xl:hidden' : 'xl-custom:hidden'"
+									>
 										<button
 											type="button"
 											class="flex h-9 w-9 items-center justify-center rounded-pill text-ink-subtle hover:bg-surface-hover hover:text-ink"
@@ -64,7 +71,8 @@
 								>
 									<div
 										data-tauri-drag-region
-										class="hidden items-center gap-3 xl-custom:flex"
+										class="hidden items-center gap-3"
+										:class="isDesktop ? 'xl:flex' : 'xl-custom:flex'"
 									>
 										<WorkspaceUsers
 											:users="workspaceUsersWithoutAll"
@@ -131,7 +139,10 @@
 								</Teleport>
 							</div>
 
-							<div class="relative xl-custom:hidden">
+							<div
+								class="relative"
+								:class="isDesktop ? 'xl:hidden' : 'xl-custom:hidden'"
+							>
 								<Transition name="bounce-right-fade">
 									<Modal
 										v-if="isFiltersModalShown"
@@ -1008,6 +1019,7 @@
 	} from '@/utils/wipLimit';
 	import { currentLocale, t } from '@/i18n';
 	import { hexToHsl, hslToHex } from '@/utils/colors';
+	import { isDesktopApp } from '@/utils/desktop';
 	import {
 		parsePriorityFilter,
 		serializePriorityFilter,
@@ -1132,6 +1144,7 @@
 			tasks: [],
 			isFiltersModalShown: false,
 			headerSlotReady: false,
+			isDesktop: isDesktopApp(),
 			hasHorizontalScroll: false,
 			isMobile: window.innerWidth <= 768,
 			statuses: null,
