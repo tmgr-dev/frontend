@@ -1,3 +1,7 @@
+## 0.9.354 — 2026-12-21
+
+- Manager Chat: clickable Decisions card pills (`c_<32hex>`) now resolve and display the human-readable card title (with full title + card ID in tooltip, cleanly falling back to the raw ID while loading or if deleted).
+
 ## 0.9.353 — 2026-12-20
 
 - Manager Chat sidebar: chats currently open in a separate pop-out window now appear dimmed with a pop-out indicator, and clicking them focuses the existing window instead of opening a duplicate in the main window (restoring normal behavior when the separate window closes).
