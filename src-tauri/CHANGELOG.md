@@ -1,3 +1,7 @@
+## 0.9.364 — 2026-12-22
+
+- Decisions: add a 1-click bulk `Still relevant? (N)` button in the queue header to check open/deferred cards older than 8 hours with bounded concurrency, live progress, completion status, and idempotency against duplicate checks.
+
 ## 0.9.363 — 2026-12-22
 
 - Decisions: add a 4-second Undo countdown before sending Decision card approvals, answers, or dismissals to Tauri IPC across Decisions (including Action cards), Manager inline Decision cards, and Tray Popover Decision cards, with per-card timers for rapid-fire safety and full state restoration on Undo.
