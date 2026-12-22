@@ -10,10 +10,39 @@
 			}}</span>
 		</div>
 		<div class="prog"><i :style="{ width: progress.percent + '%' }"></i></div>
-		<div v-if="clearIds.length > 0 && !confirmingClear" class="clear-row">
-			<button type="button" class="clear-all" @click="openConfirm">
+		<div v-if="showHeaderRow" class="clear-row">
+			<button
+				v-if="clearIds.length > 0 && !confirmingClear"
+				type="button"
+				class="clear-all"
+				@click="openConfirm"
+			>
 				{{ $t('decisions.queue.clearAll') }}
 			</button>
+			<button
+				v-if="
+					bulkCheck.status === 'running' ||
+					(bulkCheck.status === 'idle' && staleCount > 0)
+				"
+				type="button"
+				class="bulk-still-relevant"
+				data-bulk-still-relevant
+				:disabled="bulkCheck.status === 'running'"
+				:title="$t('decisions.queue.bulkStillRelevantTitle')"
+				@click="$emit('bulk-still-relevant')"
+			>
+				{{ bulkStillRelevantLabel }}
+			</button>
+			<span
+				v-else-if="bulkCheck.status === 'done'"
+				class="bulk-still-relevant-status"
+				:class="{ error: bulkCheck.failed > 0 }"
+				data-bulk-still-relevant-status
+				role="status"
+				aria-live="polite"
+			>
+				{{ bulkStillRelevantDoneLabel }}
+			</span>
 		</div>
 		<div
 			v-if="clearIds.length > 0 && confirmingClear"
@@ -282,6 +311,7 @@
 		type QueueSort,
 		type SortKey,
 	} from '../sort';
+	import { IDLE_BULK_CHECK, type BulkCheckState } from '../staleCheck';
 	import type { CardView } from '../types';
 
 	export default defineComponent({
@@ -311,6 +341,11 @@
 				>,
 				default: () => ({}),
 			},
+			staleCount: { type: Number, default: 0 },
+			bulkCheck: {
+				type: Object as PropType<BulkCheckState>,
+				default: () => IDLE_BULK_CHECK,
+			},
 		},
 		emits: [
 			'select',
@@ -322,6 +357,7 @@
 			'clear-all',
 			'confirming',
 			'undo',
+			'bulk-still-relevant',
 		],
 		data() {
 			return {
@@ -332,6 +368,35 @@
 			};
 		},
 		computed: {
+			showHeaderRow(): boolean {
+				return (
+					(this.clearIds.length > 0 && !this.confirmingClear) ||
+					this.staleCount > 0 ||
+					this.bulkCheck.status !== 'idle'
+				);
+			},
+			bulkStillRelevantLabel(): string {
+				if (this.bulkCheck.status === 'running') {
+					return this.$t('decisions.queue.bulkStillRelevantProgress', {
+						done: this.bulkCheck.completed,
+						total: this.bulkCheck.total,
+					});
+				}
+				return this.$t('decisions.queue.bulkStillRelevant', {
+					n: this.staleCount,
+				});
+			},
+			bulkStillRelevantDoneLabel(): string {
+				if (this.bulkCheck.failed > 0) {
+					return this.$t('decisions.queue.bulkStillRelevantPartial', {
+						succeeded: this.bulkCheck.succeeded,
+						failed: this.bulkCheck.failed,
+					});
+				}
+				return this.$t('decisions.queue.bulkStillRelevantDone', {
+					n: this.bulkCheck.succeeded,
+				});
+			},
 			filtering(): boolean {
 				return filterActive(this.filter);
 			},

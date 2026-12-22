@@ -145,6 +145,10 @@ kbd {
 	font-weight: 500;
 }
 .clear-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
 	padding: 0 8px 6px;
 }
 .clear-all {
@@ -158,6 +162,35 @@ kbd {
 .clear-all:hover {
 	color: var(--fg-muted);
 	text-decoration: underline;
+}
+.bulk-still-relevant {
+	margin-left: auto;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg-hover, var(--bg-active));
+	padding: 2px 7px;
+	color: var(--fg-muted);
+	font-size: 11px;
+	line-height: 1.4;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.bulk-still-relevant:hover:not(:disabled) {
+	color: var(--fg);
+	border-color: var(--fg-faint);
+}
+.bulk-still-relevant:disabled {
+	opacity: 0.7;
+	cursor: default;
+}
+.bulk-still-relevant-status {
+	margin-left: auto;
+	color: var(--fg-subtle);
+	font-size: 11px;
+	white-space: nowrap;
+}
+.bulk-still-relevant-status.error {
+	color: var(--bad, #e5534b);
 }
 .clear-confirm {
 	margin: 0 8px 8px;

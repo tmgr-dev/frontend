@@ -37,10 +37,13 @@
 				:clear-ids="clearIds"
 				:withdrawn="withdrawn"
 				:pending-map="pendingEntries"
+				:stale-count="staleCards.length"
+				:bulk-check="bulkCheck"
 				@dismiss="closeCard"
 				@clear-all="clearAll"
 				@confirming="confirmingClear = $event"
 				@undo="undoPending"
+				@bulk-still-relevant="bulkCheckStillRelevant"
 			/>
 			<ResizeHandle
 				:value="widths.queue"
@@ -206,6 +209,7 @@
 	import { readPlace, writePlace } from '@/utils/placeMemory';
 	import { defineComponent } from 'vue';
 	import {
+		STILL_RELEVANT_PROMPT,
 		answerToast,
 		buildAnswer,
 		canCheckCardStatus,
@@ -308,6 +312,13 @@
 	} from '../queue';
 	import { pruneStoredScroll } from '../scroll';
 	import { DEFAULT_SORT, SORT_STORE, parseSort, type QueueSort } from '../sort';
+	import {
+		BULK_CHECK_CONCURRENCY,
+		IDLE_BULK_CHECK,
+		runBulkStillRelevant,
+		selectStaleCards,
+		type BulkCheckState,
+	} from '../staleCheck';
 	import { createTabsSync } from '../tabsSync';
 	import {
 		parseDecisionsTabAction,
@@ -389,6 +400,8 @@
 				textDrafts: loadStoredDrafts() as TextDrafts,
 				sendingChat: [] as string[],
 				submittingCardIds: [] as string[],
+				bulkCheck: { ...IDLE_BULK_CHECK } as BulkCheckState,
+				bulkCheckTimer: 0 as number,
 				toast: { on: false, error: false, text: '' },
 				toastTimer: 0 as number,
 				unlisten: null as null | (() => void),
@@ -468,6 +481,13 @@
 			},
 			clearIds(): string[] {
 				return this.order.filter(isPending).map((card) => card.id);
+			},
+			staleCards(): CardView[] {
+				const pendingIds = new Set<string>([
+					...Object.keys(this.pendingEntries),
+					...this.submittingCardIds,
+				]);
+				return selectStaleCards(this.order, this.now, { pendingIds });
 			},
 			current(): CardView | null {
 				return (
@@ -615,6 +635,7 @@
 			window.removeEventListener('keydown', this.onKeydown);
 			window.removeEventListener('resize', this.measure);
 			window.clearTimeout(this.toastTimer);
+			window.clearTimeout(this.bulkCheckTimer);
 			window.clearTimeout(this.doomTimer);
 			window.clearTimeout(this.doomModeTimer);
 			window.clearInterval(this.clock);
@@ -1017,6 +1038,46 @@
 				this.selectedId = null;
 				await this.refresh();
 				this.ensureSelection();
+			},
+			async bulkCheckStillRelevant() {
+				if (this.bulkCheck.status === 'running') return;
+				const ids = this.staleCards.map((card) => card.id);
+				if (ids.length === 0) return;
+				window.clearTimeout(this.bulkCheckTimer);
+				this.bulkCheck = {
+					status: 'running',
+					completed: 0,
+					total: ids.length,
+					succeeded: 0,
+					failed: 0,
+				};
+				const result = await runBulkStillRelevant(
+					ids,
+					(id) =>
+						decisionsMessage(id, {
+							text: STILL_RELEVANT_PROMPT,
+							action: 'reply',
+						}),
+					{
+						concurrency: BULK_CHECK_CONCURRENCY,
+						onProgress: (progress) => {
+							this.bulkCheck = { status: 'running', ...progress };
+						},
+					},
+				);
+				this.bulkCheck = {
+					status: 'done',
+					completed: result.total,
+					total: result.total,
+					succeeded: result.succeeded,
+					failed: result.failed,
+				};
+				await this.refresh();
+				this.bulkCheckTimer = window.setTimeout(() => {
+					if (this.bulkCheck.status === 'done') {
+						this.bulkCheck = { ...IDLE_BULK_CHECK };
+					}
+				}, 4000);
 			},
 			async sendMessage(message: OutgoingMessage): Promise<boolean> {
 				const card = this.current;
