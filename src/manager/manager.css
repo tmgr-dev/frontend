@@ -4595,6 +4595,9 @@ body:has(.manager.app-shell) {
 }
 .manager .tools {
 	margin-top: 6px;
+	width: 100%;
+	max-width: min(100%, 800px);
+	min-width: 0;
 	font-size: 12px;
 	color: var(--muted);
 }
@@ -4611,6 +4614,8 @@ body:has(.manager.app-shell) {
 }
 .manager .tools ul {
 	margin: 4px 0 0;
+	max-width: 100%;
+	min-width: 0;
 	padding: 6px 8px 6px 22px;
 	border-radius: 8px;
 	background: rgba(0, 0, 0, 0.05);
@@ -5182,7 +5187,13 @@ html.dark .manager .tools ul {
 	list-style: none;
 	margin: 4px 0 0;
 	padding: 0;
+	max-width: 100%;
+	min-width: 0;
 	font-size: 12px;
+}
+.manager .call {
+	min-width: 0;
+	max-width: 100%;
 }
 .manager .live-calls {
 	padding: 0 12px 4px 28px;
@@ -5251,6 +5262,8 @@ html.dark .manager .call-out {
 }
 .manager .call-box {
 	position: relative;
+	min-width: 0;
+	max-width: 100%;
 }
 .manager .call-box .call-out {
 	max-height: 9.5em;
