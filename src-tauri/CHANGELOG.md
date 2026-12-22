@@ -1,3 +1,7 @@
+## 0.9.362 — 2026-12-22
+
+- Manager Chat: constrain the `Tools used` block (`.tools`, `.calls`, `.call`, `.call-box`) to the message column width (`min(100%, 800px)`) so long tool summaries truncate cleanly instead of overflowing past the chat edge.
+
 ## 0.9.361 — 2026-12-21
 
 - Decisions: enable similar-card deduplication by default (`force_new: true` / `--force-new` opts out) to stop duplicate card spam.
