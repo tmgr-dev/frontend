@@ -1,3 +1,7 @@
+## 0.9.363 — 2026-12-22
+
+- Decisions: add a 4-second Undo countdown before sending Decision card approvals, answers, or dismissals to Tauri IPC across Decisions (including Action cards), Manager inline Decision cards, and Tray Popover Decision cards, with per-card timers for rapid-fire safety and full state restoration on Undo.
+
 ## 0.9.362 — 2026-12-22
 
 - Manager Chat: constrain the `Tools used` block (`.tools`, `.calls`, `.call`, `.call-box`) to the message column width (`min(100%, 800px)`) so long tool summaries truncate cleanly instead of overflowing past the chat edge.
