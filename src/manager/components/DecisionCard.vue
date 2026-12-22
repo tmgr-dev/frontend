@@ -32,13 +32,34 @@
 				{{ $t('manager.decision.openInDecisions') }}
 			</p>
 			<template v-else>
+				<div
+					v-if="pending"
+					class="dc-pending"
+					data-pending-bar
+					role="status"
+					aria-live="polite"
+				>
+					<span>{{
+						$t('decisions.pending.sendingIn', {
+							seconds: pending.remainingSeconds,
+						})
+					}}</span>
+					<button
+						type="button"
+						class="dc-undo"
+						data-undo-btn
+						@click="undoPending"
+					>
+						{{ $t('decisions.pending.undo') }}
+					</button>
+				</div>
 				<div class="dc-opts">
 					<button
 						v-for="option in state.card.options"
 						:key="option.id"
 						type="button"
 						:class="['dc-opt', { rec: option.recommended }]"
-						:disabled="state.busy"
+						:disabled="state.busy || Boolean(pending)"
 						@click="pick(option.id)"
 					>
 						{{ option.label }}
@@ -49,9 +70,12 @@
 						v-model="free"
 						type="text"
 						:placeholder="$t('manager.decision.freePlaceholder')"
-						:disabled="state.busy"
+						:disabled="state.busy || Boolean(pending)"
 					/>
-					<button type="submit" :disabled="state.busy || !free.trim()">
+					<button
+						type="submit"
+						:disabled="state.busy || Boolean(pending) || !free.trim()"
+					>
 						{{ $t('manager.decision.send') }}
 					</button>
 				</form>
@@ -72,6 +96,12 @@
 		decisionsGet,
 		onDecisionsChanged,
 	} from '../../decisions/api';
+	import {
+		managerDecisionsPendingSend,
+		type PendingEntry,
+		type PendingManagerPayload,
+	} from '../../decisions/pendingSend';
+	import type { Answer } from '../../decisions/types';
 	import { decisionsFocusCard } from '../api';
 	import {
 		answerState,
@@ -92,9 +122,17 @@
 			);
 		},
 		data() {
-			return { free: '', unlisten: null as null | (() => void), gone: false };
+			const existing = managerDecisionsPendingSend.get(this.cardId);
+			return {
+				free: existing?.payload.freeText ?? '',
+				unlisten: null as null | (() => void),
+				gone: false,
+			};
 		},
 		computed: {
+			pending(): PendingEntry<PendingManagerPayload> | null {
+				return managerDecisionsPendingSend.get(this.cardId);
+			},
 			isPermission(): boolean {
 				return this.state.card?.kind === 'permission';
 			},
@@ -107,6 +145,13 @@
 				return card.answer
 					? answerSummary(card, card.answer)
 					: t('decisions.card.closed');
+			},
+		},
+		watch: {
+			mode(next: string) {
+				if (next === 'final') {
+					managerDecisionsPendingSend.cancel(this.cardId);
+				}
 			},
 		},
 		mounted() {
@@ -129,16 +174,32 @@
 				});
 			},
 			pick(id: string) {
-				if (this.state.card)
-					void this.submit(choiceAnswer(this.state.card, id));
+				if (!this.state.card || this.state.busy || this.pending) return;
+				const answer = choiceAnswer(this.state.card, id);
+				this.scheduleAnswer(answer);
 			},
 			sendFree() {
+				if (this.state.busy || this.pending) return;
 				const answer = this.state.card
 					? freeTextAnswer(this.state.card, this.free)
 					: null;
 				if (!answer) return;
-				this.free = '';
-				void this.submit(answer);
+				this.scheduleAnswer(answer, this.free);
+			},
+			scheduleAnswer(answer: Answer, freeText?: string) {
+				managerDecisionsPendingSend.schedule(
+					this.cardId,
+					{ answer, freeText },
+					async (payload) => {
+						await this.submit(payload.answer);
+						if (!this.state.error && payload.freeText !== undefined) {
+							this.free = '';
+						}
+					},
+				);
+			},
+			undoPending() {
+				managerDecisionsPendingSend.cancel(this.cardId);
 			},
 		},
 	});

@@ -14,6 +14,7 @@
 						type="button"
 						class="areset"
 						data-reset
+						:disabled="Boolean(pending)"
 						@click="reset(row.field)"
 					>
 						{{ $t('decisions.action.reset') }}
@@ -26,6 +27,7 @@
 					v-model="values[row.field]"
 					class="ainput"
 					rows="4"
+					:disabled="Boolean(pending)"
 					:data-field="row.field"
 				></textarea>
 				<input
@@ -33,6 +35,7 @@
 					v-model="values[row.field]"
 					class="ainput"
 					type="text"
+					:disabled="Boolean(pending)"
 					:data-field="row.field"
 				/>
 			</template>
@@ -87,7 +90,28 @@
 		</div>
 
 		<div v-if="open" class="abar">
-			<template v-if="!rejecting">
+			<div
+				v-if="pending"
+				class="pending-bar"
+				data-pending-bar
+				role="status"
+				aria-live="polite"
+			>
+				<span class="pending-bar-text">{{
+					$t('decisions.pending.sendingIn', {
+						seconds: pending.remainingSeconds,
+					})
+				}}</span>
+				<button
+					type="button"
+					class="btn pending-undo"
+					data-undo-btn
+					@click="$emit('undo')"
+				>
+					{{ $t('decisions.pending.undo') }}
+				</button>
+			</div>
+			<template v-else-if="!rejecting">
 				<button type="button" class="btn pri" data-approve @click="approve">
 					{{ $t('decisions.action.approve') }}
 				</button>
@@ -141,6 +165,7 @@
 		type RunStatus,
 	} from '../actionPanel';
 	import { isHttpUrl } from '../format';
+	import type { PendingDecisionPayload, PendingEntry } from '../pendingSend';
 	import type { ActionCommit, CardAction, CardView } from '../types';
 
 	interface Row {
@@ -164,15 +189,23 @@
 		name: 'ActionPanel',
 		props: {
 			card: { type: Object as PropType<CardView>, required: true },
+			pending: {
+				type: Object as PropType<PendingEntry<PendingDecisionPayload> | null>,
+				default: null,
+			},
 		},
-		emits: ['answer', 'open-link'],
+		emits: ['answer', 'open-link', 'undo'],
 		data() {
 			const action = this.card.action as CardAction;
+			const pendingDraft = this.pending?.payload.draft;
 			const values: Record<string, string> = {};
 			for (const field of action.editable) {
-				values[field] = fieldValue(action, field);
+				values[field] =
+					pendingDraft?.action?.edit?.[field] ?? fieldValue(action, field);
 			}
-			return { values, rejecting: false, reason: '' };
+			const rejecting = pendingDraft?.choice === 'reject';
+			const reason = rejecting ? (pendingDraft?.note ?? '') : '';
+			return { values, rejecting, reason };
 		},
 		computed: {
 			action(): CardAction {
@@ -223,9 +256,11 @@
 				this.values[field] = fieldValue(this.action, field);
 			},
 			approve() {
+				if (this.pending) return;
 				this.$emit('answer', approveDraft(this.action, this.values));
 			},
 			reject() {
+				if (this.pending) return;
 				const draft = rejectDraft(this.reason);
 				if (draft) this.$emit('answer', draft);
 			},

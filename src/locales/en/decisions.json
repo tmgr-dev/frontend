@@ -323,5 +323,9 @@
 		"high": "High",
 		"medium": "Medium",
 		"low": "Low"
+	},
+	"pending": {
+		"sendingIn": "Sending in {seconds}s…",
+		"undo": "Undo"
 	}
 }

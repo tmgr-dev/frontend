@@ -27,6 +27,7 @@ const ALLOWED = [
 	/^@\/i18n(\/|$)/,
 	/^@\/assets\//,
 	/^@\/decisions\/api$/,
+	/^@\/decisions\/pendingSend$/,
 	/^@\/decisions\/types$/,
 ];
 

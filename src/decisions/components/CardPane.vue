@@ -128,8 +128,10 @@
 			v-if="card.action"
 			:key="card.id + ':' + card.updated_ms"
 			:card="card"
+			:pending="pending"
 			@answer="$emit('answer', $event)"
 			@open-link="openLink"
+			@undo="$emit('undo')"
 		/>
 
 		<div v-if="delivery" class="notice">{{ delivery }}</div>
@@ -159,6 +161,27 @@
 		</div>
 
 		<template v-else-if="!card.action">
+			<div
+				v-if="pending"
+				class="pending-bar"
+				data-pending-bar
+				role="status"
+				aria-live="polite"
+			>
+				<span class="pending-bar-text">{{
+					$t('decisions.pending.sendingIn', {
+						seconds: pending.remainingSeconds,
+					})
+				}}</span>
+				<button
+					type="button"
+					class="btn pending-undo"
+					data-undo-btn
+					@click="$emit('undo')"
+				>
+					{{ $t('decisions.pending.undo') }}
+				</button>
+			</div>
 			<div v-if="card.question" class="q">{{ card.question }}</div>
 
 			<div v-if="mode === 'dismiss-only'" class="notice">
@@ -167,6 +190,7 @@
 					<button
 						type="button"
 						class="btn"
+						:disabled="Boolean(pending) || submitting"
 						@click="$emit('answer', { dismissed: true })"
 					>
 						{{ $t('decisions.card.dismiss') }} <kbd>X</kbd>
@@ -185,6 +209,7 @@
 						:class="{ on: multiMode }"
 						data-multi-toggle
 						:aria-pressed="multiMode"
+						:disabled="Boolean(pending) || submitting"
 						@click="toggleMultiMode"
 					>
 						{{
@@ -206,9 +231,11 @@
 								? isMultiSelected(option.id)
 								: option.id === selected,
 							'opt-multi': multiMode,
+							'opt-disabled': Boolean(pending),
 						}"
 						:role="multiMode ? 'checkbox' : 'button'"
 						:aria-checked="multiMode ? isMultiSelected(option.id) : undefined"
+						:aria-disabled="pending ? 'true' : undefined"
 						tabindex="0"
 						@click="onOptionClick(index, $event)"
 						@keydown.enter.self.prevent="
@@ -235,6 +262,7 @@
 							v-if="!multiMode"
 							type="button"
 							class="add"
+							:disabled="Boolean(pending)"
 							:title="$t('decisions.card.addNoteTitle')"
 							@click.stop="pick(index, true)"
 						>
@@ -250,6 +278,7 @@
 							class="multi-note-input"
 							:data-multi-note="option.id"
 							:value="multiNotes[option.id] ?? ''"
+							:disabled="Boolean(pending)"
 							:placeholder="$t('decisions.card.multiNotePlaceholder')"
 							@input="
 								setMultiNote(
@@ -265,6 +294,7 @@
 							ref="note"
 							v-model="note"
 							data-input="note"
+							:disabled="Boolean(pending)"
 							:placeholder="
 								$t('decisions.card.notePlaceholder', { label: option.label })
 							"
@@ -281,7 +311,9 @@
 						type="button"
 						class="btn pri"
 						data-multi-submit
-						:disabled="multiSelected.length === 0 || submitting"
+						:disabled="
+							multiSelected.length === 0 || submitting || Boolean(pending)
+						"
 						@click="submitMulti"
 					>
 						{{ $t('decisions.card.multiSubmit', { n: multiSelected.length }) }}
@@ -299,6 +331,7 @@
 					class="free"
 					rows="1"
 					data-input="free"
+					:disabled="Boolean(pending)"
 					:placeholder="
 						card.options.length
 							? $t('decisions.card.freeWithOptions')
@@ -345,30 +378,31 @@
 		listenHint,
 		listenLabel,
 		listenState,
-		unpickedLabel,
 		reopenedNotice,
+		unpickedLabel,
 		type CardMode,
 		type ListenState,
 	} from '../answer';
+	import { decisionsMessage, managerFocusRoom } from '../api';
+	import { copyClick, renderWithCopy } from '../copy';
 	import {
 		isHttpUrl,
 		kindLabel,
-		priorityLabel,
 		linkLabel,
 		linkSections,
 		messageFullLabel,
+		priorityLabel,
 		recommendedOption,
 		sourceLabel,
 		updatedLabel,
 	} from '../format';
 	import { isSubmitKey } from '../keys';
-	import { copyClick, renderWithCopy } from '../copy';
 	import { clickedHttpLink } from '../markdown';
-	import { decisionsMessage, managerFocusRoom } from '../api';
-	import CopyButton from './CopyButton.vue';
+	import type { PendingDecisionPayload, PendingEntry } from '../pendingSend';
 	import { reconcileSelection } from '../selection';
-	import ActionPanel from './ActionPanel.vue';
 	import type { AnswerChoice, CardOption, CardView } from '../types';
+	import ActionPanel from './ActionPanel.vue';
+	import CopyButton from './CopyButton.vue';
 
 	const PICK_DELAY_MS = 180;
 	const FREE_MAX_HEIGHT = 240;
@@ -385,26 +419,39 @@
 			noteForDraft: { type: String, default: '' },
 			unsentText: { type: String, default: '' },
 			submitting: { type: Boolean, default: false },
+			pending: {
+				type: Object as PropType<PendingEntry<PendingDecisionPayload> | null>,
+				default: null,
+			},
 		},
-		emits: ['answer', 'open-link', 'update:draft', 'status-checked'],
+		emits: ['answer', 'open-link', 'update:draft', 'status-checked', 'undo'],
 		data() {
 			const recommended = recommendedOption(this.card);
+			const pendingDraft = this.pending?.payload.draft;
+			const pendingChoices = pendingDraft?.choices ?? [];
+			const multiMode = pendingChoices.length > 0;
+			const multiSelected = pendingChoices.map((c) => c.id);
+			const multiNotes: Record<string, string> = {};
+			for (const c of pendingChoices) {
+				if (c.note) multiNotes[c.id] = c.note;
+			}
+			const initialSelected =
+				pendingDraft?.choice || this.noteForDraft || recommended?.id || null;
 			return {
 				chatError: '',
 				checkStatusState: 'idle' as 'idle' | 'sending' | 'sent',
 				checkStatusError: '',
 				FACT_GLYPH: { ok: '✓', bad: '✗', wait: '◷' },
-				selected: (this.noteForDraft || recommended?.id || null) as
-					string | null,
+				selected: initialSelected as string | null,
 				noteFor: (this.noteForDraft || null) as string | null,
 				note: this.noteDraft,
 				freeText: this.freeDraft,
 				pickTimer: 0 as number,
 				selectionCleared: false,
-				picked: false,
-				multiMode: false,
-				multiSelected: [] as string[],
-				multiNotes: {} as Record<string, string>,
+				picked: Boolean(pendingDraft?.choice),
+				multiMode,
+				multiSelected,
+				multiNotes,
 			};
 		},
 		computed: {
@@ -422,6 +469,7 @@
 					this.multiMode &&
 					this.multiSelected.length > 0 &&
 					!this.submitting &&
+					!this.pending &&
 					this.mode === 'answer' &&
 					!this.card.action
 				);
@@ -600,7 +648,7 @@
 				return this.multiSelected.includes(optionId);
 			},
 			toggleMultiMode() {
-				if (!this.canMultiSelect || this.submitting) return;
+				if (!this.canMultiSelect || this.submitting || this.pending) return;
 				window.clearTimeout(this.pickTimer);
 				this.noteFor = null;
 				this.note = '';
@@ -611,7 +659,12 @@
 				}
 			},
 			toggleMultiOption(optionId: string) {
-				if (this.mode !== 'answer' || this.card.action || this.submitting)
+				if (
+					this.mode !== 'answer' ||
+					this.card.action ||
+					this.submitting ||
+					this.pending
+				)
 					return;
 				this.selectionCleared = false;
 				if (this.multiSelected.includes(optionId)) {
@@ -689,7 +742,13 @@
 			},
 			onOptionClick(index: number, event: MouseEvent) {
 				const option = this.card.options[index];
-				if (!option || this.mode !== 'answer' || this.card.action) return;
+				if (
+					!option ||
+					this.mode !== 'answer' ||
+					this.card.action ||
+					this.pending
+				)
+					return;
 				if (
 					this.canMultiSelect &&
 					(this.multiMode || event.metaKey || event.ctrlKey)
@@ -707,7 +766,13 @@
 			},
 			pick(index: number, withNote: boolean) {
 				const option = this.card.options[index];
-				if (!option || this.mode !== 'answer' || this.card.action) return;
+				if (
+					!option ||
+					this.mode !== 'answer' ||
+					this.card.action ||
+					this.pending
+				)
+					return;
 				if (this.multiMode && this.canMultiSelect) {
 					if (withNote) {
 						if (!this.isMultiSelected(option.id)) {
@@ -748,6 +813,7 @@
 				);
 			},
 			onNoteKey(event: KeyboardEvent, optionId: string) {
+				if (this.pending) return;
 				if (event.key === 'Escape') {
 					this.noteFor = null;
 					this.note = '';
@@ -760,6 +826,7 @@
 			},
 			onFreeKey(event: KeyboardEvent) {
 				if (isSubmitKey(event)) {
+					if (this.pending) return;
 					if (this.multiMode && this.multiSelected.length > 0) {
 						event.preventDefault();
 						this.submitMulti();

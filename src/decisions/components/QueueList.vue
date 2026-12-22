@@ -115,7 +115,7 @@
 			}}
 		</div>
 		<template v-for="group in groups" :key="group.key">
-			<div v-if="group.pinned" class="group pin" :data-pinned="group.pinned">
+			<div v-if="group.pinned" class="pin group" :data-pinned="group.pinned">
 				{{
 					group.pinned === 'top'
 						? $t('decisions.queue.pinnedTop')
@@ -169,8 +169,27 @@
 						></span>
 					</div>
 					<span class="t">{{ card.title }}</span>
+					<div
+						v-if="pendingMap[card.id]"
+						class="item-pending"
+						data-queue-pending
+					>
+						<span>{{
+							$t('decisions.pending.sendingIn', {
+								seconds: pendingMap[card.id].remainingSeconds,
+							})
+						}}</span>
+						<button
+							type="button"
+							class="item-pending-undo"
+							data-queue-undo
+							@click.stop="$emit('undo', card.id)"
+						>
+							{{ $t('decisions.pending.undo') }}
+						</button>
+					</div>
 				</button>
-				<span v-if="!isDone(card)" class="move">
+				<span v-if="!isDone(card) && !pendingMap[card.id]" class="move">
 					<button
 						type="button"
 						data-move="top"
@@ -201,7 +220,7 @@
 					</button>
 				</span>
 				<button
-					v-if="!isDone(card)"
+					v-if="!isDone(card) && !pendingMap[card.id]"
 					type="button"
 					class="close"
 					:aria-label="$t('decisions.queue.closeCard')"
@@ -215,7 +234,7 @@
 		<template v-if="withdrawn.length > 0">
 			<button
 				type="button"
-				class="group wd-head"
+				class="wd-head group"
 				:aria-expanded="withdrawnOpen"
 				data-withdrawn-toggle
 				@click="withdrawnOpen = !withdrawnOpen"
@@ -245,6 +264,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { kindLabel, priorityLabel } from '../format';
+	import type { PendingDecisionPayload, PendingEntry } from '../pendingSend';
 	import {
 		emptyFilter,
 		filterActive,
@@ -285,6 +305,12 @@
 				type: Object as PropType<FilterOptions | null>,
 				default: null,
 			},
+			pendingMap: {
+				type: Object as PropType<
+					Record<string, PendingEntry<PendingDecisionPayload>>
+				>,
+				default: () => ({}),
+			},
 		},
 		emits: [
 			'select',
@@ -295,6 +321,7 @@
 			'update:sort',
 			'clear-all',
 			'confirming',
+			'undo',
 		],
 		data() {
 			return {

@@ -5,7 +5,28 @@
 			<span class="age">{{ age }}</span>
 		</div>
 		<div class="q">{{ question }}</div>
-		<div v-if="answerable" class="opts">
+		<div
+			v-if="pending"
+			class="dec-pending"
+			data-pending-bar
+			role="status"
+			aria-live="polite"
+		>
+			<span>{{
+				$t('decisions.pending.sendingIn', {
+					seconds: pending.remainingSeconds,
+				})
+			}}</span>
+			<button
+				type="button"
+				class="dec-undo"
+				data-undo-btn
+				@click="$emit('undo', card.id)"
+			>
+				{{ $t('decisions.pending.undo') }}
+			</button>
+		</div>
+		<div v-else-if="answerable" class="opts">
 			<button
 				v-for="option in options"
 				:key="option.id"
@@ -31,15 +52,23 @@
 </template>
 
 <script lang="ts">
-	import { defineComponent, type PropType } from 'vue';
+	import type {
+		PendingEntry,
+		PendingPopoverPayload,
+	} from '@/decisions/pendingSend';
 	import type { CardView } from '@/decisions/types';
+	import { defineComponent, type PropType } from 'vue';
 	import { ageText, isAnswerable, orderOptions } from '../model';
 
 	export default defineComponent({
-		emits: ['toggle', 'answer'],
+		emits: ['toggle', 'answer', 'undo'],
 		props: {
 			card: { type: Object as PropType<CardView>, required: true },
 			expanded: { type: Boolean, required: true },
+			pending: {
+				type: Object as PropType<PendingEntry<PendingPopoverPayload> | null>,
+				default: null,
+			},
 		},
 		computed: {
 			question(): string {

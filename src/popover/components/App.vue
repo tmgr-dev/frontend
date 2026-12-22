@@ -153,8 +153,10 @@
 						:key="card.id"
 						:card="card"
 						:expanded="card.id === expandedId"
+						:pending="pendingById[card.id] ?? null"
 						@toggle="expandDecision"
 						@answer="answer(card, $event)"
+						@undo="undoAnswer"
 					/>
 					<button type="button" class="row" data-nav @click="run('decisions')">
 						<span class="t">{{ openDecisionsLabel }}</span>
@@ -360,6 +362,11 @@
 		decisionsList,
 		onDecisionsChanged,
 	} from '@/decisions/api';
+	import {
+		popoverDecisionsPendingSend,
+		type PendingEntry,
+		type PendingPopoverPayload,
+	} from '@/decisions/pendingSend';
 	import type { Answer, CardView } from '@/decisions/types';
 	import { defineComponent } from 'vue';
 	import {
@@ -462,6 +469,9 @@
 			pending(): CardView[] {
 				return pendingDecisions(this.decisions);
 			},
+			pendingById(): Record<string, PendingEntry<PendingPopoverPayload>> {
+				return popoverDecisionsPendingSend.entries;
+			},
 			expandedId(): string | null {
 				const open = this.shownDecisions.find(
 					(c) => c.id === this.openDecisionId,
@@ -548,6 +558,12 @@
 				if (!this.model?.decisionsAvailable) return;
 				try {
 					this.decisions = await decisionsList();
+					popoverDecisionsPendingSend.pruneClosed((id) => {
+						const card = this.decisions.find((c) => c.id === id);
+						return Boolean(
+							card && (card.state === 'open' || card.state === 'deferred'),
+						);
+					});
 				} catch {
 					this.decisions = [];
 				}
@@ -580,7 +596,8 @@
 					})
 					.catch(() => undefined);
 			},
-			async answer(card: CardView, choice: string) {
+			answer(card: CardView, choice: string) {
+				if (popoverDecisionsPendingSend.has(card.id)) return;
 				const answer: Answer = {
 					choice,
 					line_comments: [],
@@ -588,8 +605,19 @@
 					dismissed: false,
 					seen_ms: card.updated_ms ?? card.created_ms,
 				};
-				await decisionsAnswer(card.id, answer).catch(() => undefined);
-				await this.refreshDecisions();
+				popoverDecisionsPendingSend.schedule(
+					card.id,
+					{ card, choice, answer },
+					async (payload) => {
+						await decisionsAnswer(payload.card.id, payload.answer).catch(
+							() => undefined,
+						);
+						await this.refreshDecisions();
+					},
+				);
+			},
+			undoAnswer(cardId: string) {
+				popoverDecisionsPendingSend.cancel(cardId);
 			},
 			expandDecision(id: string) {
 				this.openDecisionId = id;

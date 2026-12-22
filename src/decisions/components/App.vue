@@ -36,9 +36,11 @@
 				@select="select"
 				:clear-ids="clearIds"
 				:withdrawn="withdrawn"
+				:pending-map="pendingEntries"
 				@dismiss="closeCard"
 				@clear-all="clearAll"
 				@confirming="confirmingClear = $event"
+				@undo="undoPending"
 			/>
 			<ResizeHandle
 				:value="widths.queue"
@@ -69,8 +71,10 @@
 						:unsent-text="unsentDraft"
 						:position="position"
 						:total="order.length"
-						:submitting="submittingCardId === current.id"
+						:submitting="submittingCardIds.includes(current.id)"
+						:pending="currentPending"
 						@answer="submit"
+						@undo="undoPending(current.id)"
 						@update:draft="setTextDraft($event.field, $event.value)"
 						@open-link="openLink"
 						@status-checked="refreshCard(current.id)"
@@ -197,10 +201,10 @@
 <script lang="ts">
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { dockedScreenTitle } from '@/components/desktop/rail/railState';
-	import { isEmbedded } from '@/utils/embedded';
 	import { onLocaleChange, t, te } from '@/i18n';
-	import { defineComponent } from 'vue';
+	import { isEmbedded } from '@/utils/embedded';
 	import { readPlace, writePlace } from '@/utils/placeMemory';
+	import { defineComponent } from 'vue';
 	import {
 		answerToast,
 		buildAnswer,
@@ -238,9 +242,9 @@
 		clearCardDrafts,
 		loadStoredDrafts,
 		pruneDrafts,
-		unsentText,
 		saveDrafts,
 		setDraft,
+		unsentText,
 		type DraftField,
 		type TextDrafts,
 	} from '../drafts';
@@ -267,23 +271,7 @@
 	import { isHttpUrl, kindLabel, recommendedOption } from '../format';
 	import { burst, flyOut } from '../fx';
 	import { resolveKey } from '../keys';
-	import {
-		applyFilter,
-		buildQueue,
-		emptyFilter,
-		filterActive,
-		filterCards,
-		filterOptions,
-		flattenQueue,
-		isPending,
-		nextCardId,
-		queueProgress,
-		selectionAfterFilter,
-		stepCardId,
-		keepsDraft,
-		visibleCards,
-		withdrawnCards,
-	} from '../queue';
+	import { DECISIONS_PLACE_KEY, parseLastPlace } from '../lastPlace';
 	import {
 		QUEUE_DEFAULT,
 		QUEUE_MIN,
@@ -296,10 +284,31 @@
 		type ColumnId,
 		type Layout,
 	} from '../layout';
+	import {
+		decisionsPendingSend,
+		type PendingDecisionPayload,
+		type PendingEntry,
+	} from '../pendingSend';
+	import {
+		applyFilter,
+		buildQueue,
+		emptyFilter,
+		filterActive,
+		filterCards,
+		filterOptions,
+		flattenQueue,
+		isPending,
+		keepsDraft,
+		nextCardId,
+		queueProgress,
+		selectionAfterFilter,
+		stepCardId,
+		visibleCards,
+		withdrawnCards,
+	} from '../queue';
 	import { pruneStoredScroll } from '../scroll';
-	import { createTabsSync } from '../tabsSync';
-	import { DECISIONS_PLACE_KEY, parseLastPlace } from '../lastPlace';
 	import { DEFAULT_SORT, SORT_STORE, parseSort, type QueueSort } from '../sort';
+	import { createTabsSync } from '../tabsSync';
 	import {
 		parseDecisionsTabAction,
 		type DecisionsTab,
@@ -379,7 +388,7 @@
 				drafts: {} as Record<string, LineComment[]>,
 				textDrafts: loadStoredDrafts() as TextDrafts,
 				sendingChat: [] as string[],
-				submittingCardId: null as string | null,
+				submittingCardIds: [] as string[],
 				toast: { on: false, error: false, text: '' },
 				toastTimer: 0 as number,
 				unlisten: null as null | (() => void),
@@ -466,6 +475,12 @@
 					this.withdrawn.find((card) => card.id === this.selectedId) ??
 					null
 				);
+			},
+			pendingEntries(): Record<string, PendingEntry<PendingDecisionPayload>> {
+				return decisionsPendingSend.entries;
+			},
+			currentPending(): PendingEntry<PendingDecisionPayload> | null {
+				return this.current ? decisionsPendingSend.get(this.current.id) : null;
 			},
 			position(): number {
 				return this.order.findIndex((card) => card.id === this.selectedId) + 1;
@@ -672,6 +687,10 @@
 				try {
 					this.cards = await decisionsList();
 					this.loadFailed = false;
+					decisionsPendingSend.pruneClosed((id) => {
+						const card = this.cards.find((c) => c.id === id);
+						return Boolean(card && !isFinal(card));
+					});
 					const nowMs = Date.now();
 					const openIds = new Set(
 						this.cards.filter((c) => keepsDraft(c, nowMs)).map((c) => c.id),
@@ -872,17 +891,37 @@
 					)?.focus?.();
 				});
 			},
-			async submit(draft: AnswerDraft) {
+			submit(draft: AnswerDraft) {
 				const card = this.current;
-				if (!card || this.submittingCardId === card.id) return;
-				this.submittingCardId = card.id;
+				if (
+					!card ||
+					this.submittingCardIds.includes(card.id) ||
+					decisionsPendingSend.has(card.id)
+				) {
+					return;
+				}
 				const answer = buildAnswer({
 					...draft,
 					lineComments: this.drafts[card.id] ?? [],
 				});
 				answer.seen_ms = card.updated_ms ?? card.created_ms;
-				const pane =
-					(this.$refs.cardPane as { $el?: Element } | undefined)?.$el ?? null;
+				decisionsPendingSend.schedule(
+					card.id,
+					{ card, draft, answer },
+					(payload) => void this.commitAnswer(payload),
+				);
+			},
+			undoPending(id: string) {
+				decisionsPendingSend.cancel(id);
+			},
+			async commitAnswer({ card, draft, answer }: PendingDecisionPayload) {
+				if (this.submittingCardIds.includes(card.id)) return;
+				this.submittingCardIds.push(card.id);
+				const wasSelected = this.selectedId === card.id;
+				const pane = wasSelected
+					? ((this.$refs.cardPane as { $el?: Element } | undefined)?.$el ??
+						null)
+					: null;
 				const solved =
 					!draft.deferred &&
 					!draft.dismissed &&
@@ -910,13 +949,15 @@
 						this.textDrafts = clearCardDrafts(this.textDrafts, card.id);
 					}
 					this.showToast(answerToast(card, answer));
-					this.selectedId = following;
+					if (this.selectedId === card.id) {
+						this.selectedId = following;
+					}
 					await this.refresh();
 					this.ensureSelection();
 				} finally {
-					if (this.submittingCardId === card.id) {
-						this.submittingCardId = null;
-					}
+					this.submittingCardIds = this.submittingCardIds.filter(
+						(id) => id !== card.id,
+					);
 				}
 			},
 			async moveCard(id: string, position: 'top' | 'bottom' | 'auto') {
@@ -936,30 +977,27 @@
 						?.scrollIntoView({ block: 'nearest' });
 				});
 			},
-			async closeCard(id: string) {
+			closeCard(id: string) {
 				const card = this.cards.find((c) => c.id === id);
-				if (!card) return;
-				const answer = buildAnswer({ dismissed: true });
-				try {
-					await decisionsAnswer(id, answer);
-				} catch (error) {
-					this.showToast(
-						t('decisions.toast.answerFailed', { error: String(error) }),
-						true,
-					);
+				if (
+					!card ||
+					this.submittingCardIds.includes(id) ||
+					decisionsPendingSend.has(id)
+				) {
 					return;
 				}
-				const following = nextCardId(this.order, id);
-				if (!this.resolvedHere.includes(id)) this.resolvedHere.push(id);
-				delete this.drafts[id];
-				this.textDrafts = clearCardDrafts(this.textDrafts, id);
-				this.showToast(answerToast(card, answer));
-				if (this.selectedId === id) this.selectedId = following;
-				await this.refresh();
-				this.ensureSelection();
+				const draft: AnswerDraft = { dismissed: true };
+				const answer = buildAnswer(draft);
+				answer.seen_ms = card.updated_ms ?? card.created_ms;
+				decisionsPendingSend.schedule(
+					id,
+					{ card, draft, answer },
+					(payload) => void this.commitAnswer(payload),
+				);
 			},
 			async clearAll(ids: string[]) {
 				if (ids.length === 0) return;
+				for (const id of ids) decisionsPendingSend.cancel(id);
 				let cleared = 0;
 				try {
 					cleared = await decisionsDismissAll(ids);
@@ -1063,8 +1101,8 @@
 				const action = resolveKey(event, {
 					optionCount: card?.options.length ?? 0,
 					hasRecommended: card ? recommendedOption(card) !== null : false,
-					canAnswer: mode === 'answer' && !card?.action,
-					canDismiss: mode !== 'final',
+					canAnswer: mode === 'answer' && !card?.action && !this.currentPending,
+					canDismiss: mode !== 'final' && !this.currentPending,
 					canMove: !!card && this.order.includes(card) && isPending(card),
 					canSubmitMulti: Boolean(pane?.canSubmitMulti),
 					canCheckStatus: card ? canCheckCardStatus(card) : false,
