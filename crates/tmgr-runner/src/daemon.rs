@@ -343,7 +343,7 @@ impl RunnerConfig {
             self_exe,
             quiet_ms: t0::quiet_ms_from_env(),
             version,
-            max_sessions: 16,
+            max_sessions: 64,
             relay: None,
             pin_check: None,
         })
@@ -6429,12 +6429,15 @@ impl Runner {
         }
         {
             let sessions = lock(&self.sessions);
-            let replaced = restore_from
-                .and_then(|old| sessions.get(old))
-                .is_some_and(|s| s.is_exited());
-            let agents = sessions.values().filter(|s| !s.is_shell()).count();
-            if agents - usize::from(replaced) >= self.cfg.max_sessions {
-                return Err(api(ErrorCode::Limit, "too many sessions"));
+            let active_agents = sessions
+                .values()
+                .filter(|s| !s.is_shell() && !s.is_exited())
+                .count();
+            if active_agents >= self.cfg.max_sessions {
+                return Err(api(
+                    ErrorCode::Limit,
+                    format!("too many active sessions (limit {})", self.cfg.max_sessions),
+                ));
             }
             if bundle.is_some() && sessions.values().any(|s| s.identity_unknown()) {
                 return Err(api(
@@ -13019,7 +13022,8 @@ mod tests {
             task: None,
         };
         if let Err(e) = rt.create(req) {
-            assert_ne!(e.msg, "too many sessions");
+            assert_ne!(e.code, ErrorCode::Limit);
+            assert_ne!(e.msg, "too many active sessions (limit 2)");
         }
         lock(&rt.sessions).retain(|_, s| s.is_shell());
         for n in 0..2 {
@@ -13046,7 +13050,64 @@ mod tests {
             env_pass: Vec::new(),
             task: None,
         };
-        assert_eq!(rt.create(req).unwrap_err().msg, "too many sessions");
+        let err = rt.create(req).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Limit);
+        assert_eq!(err.msg, "too many active sessions (limit 2)");
+    }
+
+    #[test]
+    fn exited_sessions_do_not_count_toward_max_sessions() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 2);
+        let work = tempfile::tempdir().unwrap();
+        let make_req = || CreateReq {
+            argv: vec!["/bin/sh".into()],
+            cwd: work.path().display().to_string(),
+            name: None,
+            profile: None,
+            cols: 80,
+            rows: 24,
+            env_pass: Vec::new(),
+            task: None,
+        };
+
+        for n in 0..5 {
+            let id = format!(
+                "s_exit{}",
+                char::from(b"abcdefghijklmnopqrstuvwxyz234567"[n])
+                    .to_string()
+                    .repeat(6)
+            );
+            let (s, _rx) = add_session(&rt, t.path(), &id, false, None);
+            lock(&s.inner).fixed = Some(exit_state());
+        }
+
+        if let Err(e) = rt.create(make_req()) {
+            assert_ne!(e.code, ErrorCode::Limit);
+        }
+        lock(&rt.sessions).retain(|_, s| s.is_exited());
+
+        let extra = RunExtra::default();
+        if let Err(e) = rt.create_with(
+            make_req(),
+            (None, None, None),
+            (None, &extra),
+            Some("s_exitaaaaaa"),
+        ) {
+            assert_ne!(e.code, ErrorCode::Limit);
+        }
+        lock(&rt.sessions).retain(|_, s| s.is_exited());
+
+        add_session(&rt, t.path(), "s_liveaaaaaa", false, None);
+        if let Err(e) = rt.create(make_req()) {
+            assert_ne!(e.code, ErrorCode::Limit);
+        }
+        lock(&rt.sessions).retain(|id, s| s.is_exited() || id == "s_liveaaaaaa");
+
+        add_session(&rt, t.path(), "s_livebbbbbb", false, None);
+        let err = rt.create(make_req()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Limit);
+        assert_eq!(err.msg, "too many active sessions (limit 2)");
     }
 
     #[test]
