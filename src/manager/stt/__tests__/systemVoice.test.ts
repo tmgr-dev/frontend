@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import * as desktop from '../../../utils/desktop';
 import { parseCustomPhrases } from '../commandRouter';
 import {
 	bootSystemVoice,
@@ -7,6 +8,7 @@ import {
 	defaultSystemVoiceSettings,
 	pushSystemVoiceSettings,
 	sanitizeSystemVoiceSettings,
+	setSystemVoiceInAppActive,
 	systemVoice,
 } from '../systemVoice';
 import { sttSettings } from '../talkMode';
@@ -206,5 +208,31 @@ describe('pushSystemVoiceSettings and bootSystemVoice', () => {
 	it('does nothing outside the desktop app', async () => {
 		await expect(bootSystemVoice()).resolves.toBeUndefined();
 		expect(mockedInvoke).not.toHaveBeenCalled();
+	});
+
+	it('setSystemVoiceInAppActive is a no-op outside macOS desktop and invokes on macOS desktop', async () => {
+		await expect(setSystemVoiceInAppActive(true)).resolves.toBeUndefined();
+		expect(mockedInvoke).not.toHaveBeenCalled();
+
+		const deskSpy = jest.spyOn(desktop, 'isDesktopApp').mockReturnValue(true);
+		const platSpy = jest
+			.spyOn(desktop, 'desktopPlatform')
+			.mockReturnValue('macos');
+		try {
+			mockedInvoke.mockResolvedValue(undefined);
+			await setSystemVoiceInAppActive(true);
+			expect(mockedInvoke).toHaveBeenCalledWith(
+				'system_voice_set_in_app_voice_active',
+				{ active: true },
+			);
+			await setSystemVoiceInAppActive(false);
+			expect(mockedInvoke).toHaveBeenCalledWith(
+				'system_voice_set_in_app_voice_active',
+				{ active: false },
+			);
+		} finally {
+			deskSpy.mockRestore();
+			platSpy.mockRestore();
+		}
 	});
 });

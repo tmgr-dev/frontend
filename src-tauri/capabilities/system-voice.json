@@ -10,6 +10,7 @@
 		"allow-system-voice-request-permission",
 		"allow-system-voice-input-devices",
 		"allow-system-voice-stats",
-		"allow-system-voice-history-clear"
+		"allow-system-voice-history-clear",
+		"allow-system-voice-set-in-app-voice-active"
 	]
 }

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -33,6 +34,7 @@ pub struct Inner {
   settings: Arc<Mutex<SystemVoiceSettings>>,
   shared: Arc<Shared>,
   last_paste: Arc<Mutex<Option<LastPaste>>>,
+  in_app_voice_active: Arc<AtomicBool>,
   hook: Arc<OnceLock<Hook>>,
   hotkey: Mutex<HotkeyReg>,
   tx: OnceLock<Sender<HotkeyEvent>>,
@@ -56,6 +58,7 @@ impl Default for SystemVoiceState {
       settings: Arc::new(Mutex::new(SystemVoiceSettings::default())),
       shared: Arc::new(Shared::new(notify)),
       last_paste: Arc::new(Mutex::new(None)),
+      in_app_voice_active: Arc::new(AtomicBool::new(false)),
       hook,
       hotkey: Mutex::new(HotkeyReg::default()),
       tx: OnceLock::new(),
@@ -159,6 +162,10 @@ pub fn input_devices() -> Vec<String> {
   capture::input_device_names()
 }
 
+pub fn set_in_app_voice_active<R: Runtime>(app: &AppHandle<R>, active: bool) {
+  inner(app).in_app_voice_active.store(active, Ordering::SeqCst);
+}
+
 fn set_paused<R: Runtime>(app: &AppHandle<R>, paused: bool) {
   let inner = inner(app);
   inner.shared.apply(|m| if paused { m.pause() } else { m.resume() });
@@ -180,7 +187,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     settings: inner.settings.clone(),
     shared: inner.shared.clone(),
     last_paste: inner.last_paste.clone(),
-    services: RealServices(app.clone()),
+    services: RealServices::new(app.clone(), inner.in_app_voice_active.clone()),
     audio: RealAudio::new(app.clone()),
     stt: LocalStt(app.clone()),
     media: RealMediaPause::default(),
