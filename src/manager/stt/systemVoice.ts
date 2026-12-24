@@ -50,6 +50,9 @@ export interface SystemVoiceSettings {
 	selfCorrectionEnabled: boolean;
 	translateTargetLang: string;
 	customModePrompts: Partial<Record<WritingMode, string>>;
+	actionEnabled: boolean;
+	actionHotkey: string;
+	actionDefaultPage: string;
 }
 
 export interface SystemVoiceSnapshot extends SystemVoiceSettings {
@@ -69,6 +72,8 @@ export interface SystemVoiceStatus {
 	accessibility: boolean;
 	hotkeyOk: boolean;
 	hotkeyError: string | null;
+	actionHotkeyOk?: boolean;
+	actionHotkeyError?: string | null;
 	lastError: string | null;
 	lastCommand: string | null;
 	engineReady: boolean;
@@ -76,11 +81,21 @@ export interface SystemVoiceStatus {
 }
 
 export const SYSTEM_VOICE_STATE_EVENT = 'manager://system-voice-state';
+export const SYSTEM_VOICE_ACTION_REQUEST_EVENT =
+	'system-voice://action-request';
 export const SYSTEM_VOICE_WIZARD_COMPLETED_KEY =
 	'tmgr.systemVoice.wizardCompleted.v1';
 
+export interface SystemVoiceActionRequest {
+	id: string;
+	transcript: string;
+	defaultPage: string;
+}
+
 const STORAGE_KEY = 'tmgr.systemVoice.v1';
 const DEFAULT_HOTKEY = 'Control+Shift+Space';
+export const DEFAULT_ACTION_HOTKEY = 'Control+Shift+A';
+export const DEFAULT_ACTION_PAGE = 'Quick Notes';
 const HOTKEY_PATTERN = /^[A-Za-z0-9]+(\+[A-Za-z0-9]+)*$/;
 const MAX_HOTKEY_LENGTH = 64;
 const MAX_ALIASES_LENGTH = 4_000;
@@ -128,6 +143,9 @@ export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	selfCorrectionEnabled: true,
 	translateTargetLang: '',
 	customModePrompts: {},
+	actionEnabled: false,
+	actionHotkey: DEFAULT_ACTION_HOTKEY,
+	actionDefaultPage: DEFAULT_ACTION_PAGE,
 });
 
 const isBoolean = (value: unknown): value is boolean =>
@@ -319,6 +337,15 @@ export const sanitizeSystemVoiceSettings = (
 			src.customModePrompts,
 			base.customModePrompts,
 		),
+		actionEnabled: isBoolean(src.actionEnabled)
+			? src.actionEnabled
+			: base.actionEnabled,
+		actionHotkey: sanitizeHotkey(src.actionHotkey, base.actionHotkey),
+		actionDefaultPage:
+			typeof src.actionDefaultPage === 'string' &&
+			src.actionDefaultPage.trim() !== ''
+				? src.actionDefaultPage.trim().slice(0, MAX_FIELD_LENGTH)
+				: base.actionDefaultPage,
 	};
 };
 
@@ -402,6 +429,20 @@ export const subscribeSystemVoiceState = (
 	listen<SystemVoiceStatus>(SYSTEM_VOICE_STATE_EVENT, (event) =>
 		handler(event.payload),
 	);
+
+export const subscribeSystemVoiceActionRequests = (
+	handler: (request: SystemVoiceActionRequest) => void,
+): Promise<UnlistenFn> =>
+	listen<SystemVoiceActionRequest>(SYSTEM_VOICE_ACTION_REQUEST_EVENT, (event) =>
+		handler(event.payload),
+	);
+
+export const reportSystemVoiceActionResult = (
+	id: string,
+	ok: boolean,
+	message: string,
+): Promise<void> =>
+	invoke<void>('system_voice_action_result', { id, ok, message });
 
 export const bootSystemVoice = async (): Promise<void> => {
 	if (!isDesktopApp() || desktopPlatform() !== 'macos') return;

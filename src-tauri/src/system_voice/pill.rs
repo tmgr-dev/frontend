@@ -15,6 +15,8 @@ const MARGIN_BOTTOM: i32 = 48;
 #[cfg(target_os = "macos")]
 const DONE_HIDE_MS: u64 = 700;
 #[cfg(target_os = "macos")]
+const DONE_ACTION_HIDE_MS: u64 = 1_600;
+#[cfg(target_os = "macos")]
 const ERROR_HIDE_MS: u64 = 1_200;
 
 pub type Rect = (i32, i32, i32, i32);
@@ -64,7 +66,10 @@ mod macos {
   use tauri::utils::config::BackgroundThrottlingPolicy;
   use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-  use super::{pill_position, PillPayload, PillPhase, Rect, DONE_HIDE_MS, ERROR_HIDE_MS, LABEL, LEVEL_EVENT, PILL_EVENT, PILL_HEIGHT, PILL_WIDTH};
+  use super::{
+    pill_position, PillPayload, PillPhase, Rect, DONE_ACTION_HIDE_MS, DONE_HIDE_MS, ERROR_HIDE_MS, LABEL, LEVEL_EVENT, PILL_EVENT,
+    PILL_HEIGHT, PILL_WIDTH,
+  };
 
   const FLOATING_WINDOW_LEVEL: isize = 25;
 
@@ -155,6 +160,7 @@ mod macos {
       .try_state::<PillState>()
       .map(|s| s.generation.fetch_add(1, Ordering::SeqCst) + 1)
       .unwrap_or(0);
+    let has_message = message.as_deref().is_some_and(|m| !m.trim().is_empty());
     let payload = PillPayload {
       phase: phase.code(),
       locale: crate::native_i18n::current().tag(),
@@ -166,7 +172,15 @@ mod macos {
       PillPhase::Listening | PillPhase::Transcribing => show_non_activating(app),
       PillPhase::Done | PillPhase::Error => {
         show_non_activating(app);
-        let delay = if phase == PillPhase::Done { DONE_HIDE_MS } else { ERROR_HIDE_MS };
+        let delay = if phase == PillPhase::Done {
+          if has_message {
+            DONE_ACTION_HIDE_MS
+          } else {
+            DONE_HIDE_MS
+          }
+        } else {
+          ERROR_HIDE_MS
+        };
         let handle = app.clone();
         std::thread::spawn(move || {
           std::thread::sleep(Duration::from_millis(delay));

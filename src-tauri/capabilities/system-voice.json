@@ -12,6 +12,7 @@
 		"allow-system-voice-stats",
 		"allow-system-voice-history-clear",
 		"allow-system-voice-set-in-app-voice-active",
-		"allow-system-voice-retry-last"
+		"allow-system-voice-retry-last",
+		"allow-system-voice-action-result"
 	]
 }

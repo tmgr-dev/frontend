@@ -10,8 +10,8 @@ use super::hotkey::{self, HotkeyEvent};
 use super::insert;
 use super::media_pause::RealMediaPause;
 use super::pill;
-use super::pipeline::{FailedAudioCache, LastPaste, Timing, Worker, UNDO_WINDOW_MS};
-use super::real::{now_ms, LocalStt, RealAudio, RealPill, RealServices};
+use super::pipeline::{ActionOutcome, FailedAudioCache, LastPaste, Timing, Worker, UNDO_WINDOW_MS};
+use super::real::{now_ms, LocalStt, PendingActionSlot, RealAudio, RealPill, RealServices};
 use super::state::{Machine, Shared, VoiceState};
 use super::types::SystemVoiceSettings;
 use super::{capture, permission, settings, SystemVoiceStatus, STATE_EVENT};
@@ -36,8 +36,10 @@ pub struct Inner {
   last_paste: Arc<Mutex<Option<LastPaste>>>,
   failed_audio: Arc<FailedAudioCache>,
   in_app_voice_active: Arc<AtomicBool>,
+  pending_action: PendingActionSlot,
   hook: Arc<OnceLock<Hook>>,
   hotkey: Mutex<HotkeyReg>,
+  action_hotkey: Mutex<HotkeyReg>,
   tx: OnceLock<Sender<HotkeyEvent>>,
   tray: Mutex<Option<TrayUpdate>>,
 }
@@ -61,8 +63,10 @@ impl Default for SystemVoiceState {
       last_paste: Arc::new(Mutex::new(None)),
       failed_audio: Arc::new(FailedAudioCache::default()),
       in_app_voice_active: Arc::new(AtomicBool::new(false)),
+      pending_action: Arc::new(Mutex::new(None)),
       hook,
       hotkey: Mutex::new(HotkeyReg::default()),
+      action_hotkey: Mutex::new(HotkeyReg::default()),
       tx: OnceLock::new(),
       tray: Mutex::new(None),
     }))
@@ -82,6 +86,7 @@ pub fn status<R: Runtime>(app: &AppHandle<R>) -> SystemVoiceStatus {
   let (state, last_error, last_command) =
     inner.shared.with(|m| (m.state(), m.last_error().map(str::to_owned), m.last_command().map(str::to_owned)));
   let reg = lock(&inner.hotkey);
+  let action_reg = lock(&inner.action_hotkey);
   SystemVoiceStatus {
     supported: true,
     state: state.code(),
@@ -89,6 +94,8 @@ pub fn status<R: Runtime>(app: &AppHandle<R>) -> SystemVoiceStatus {
     accessibility: insert::accessibility_trusted(),
     hotkey_ok: reg.shortcut.is_some(),
     hotkey_error: reg.error.clone(),
+    action_hotkey_ok: action_reg.shortcut.is_some(),
+    action_hotkey_error: action_reg.error.clone(),
     last_error,
     last_command,
     engine_ready: stt::local_engine_ready(app),
@@ -103,7 +110,7 @@ fn label(status: &SystemVoiceStatus) -> String {
     "executing" => "System voice: working".to_owned(),
     "paused" => "System voice: paused".to_owned(),
     "error" => format!("System voice: {}", crate::tray::truncate(status.last_error.as_deref().unwrap_or("error"), 60)),
-    _ if status.hotkey_ok => "System voice: ready".to_owned(),
+    _ if status.hotkey_ok || status.action_hotkey_ok => "System voice: ready".to_owned(),
     _ => "System voice: off".to_owned(),
   }
 }
@@ -120,17 +127,36 @@ fn reconcile<R: Runtime>(app: &AppHandle<R>, inner: &Inner) {
   let current = lock(&inner.settings).clone();
   let paused = inner.shared.state() == VoiceState::Paused;
   let mut reg = lock(&inner.hotkey);
+  let mut action_reg = lock(&inner.action_hotkey);
   if let Some(old) = reg.shortcut.take() {
     hotkey::unregister(app, old);
   }
+  if let Some(old) = action_reg.shortcut.take() {
+    hotkey::unregister(app, old);
+  }
   reg.error = None;
-  if !current.enabled || paused {
+  action_reg.error = None;
+  if paused {
     return;
   }
   let Some(tx) = inner.tx.get() else { return };
-  match hotkey::validate(&current.hotkey).and_then(|shortcut| hotkey::register(app, shortcut, tx.clone()).map(|()| shortcut)) {
-    Ok(shortcut) => reg.shortcut = Some(shortcut),
-    Err(error) => reg.error = Some(error),
+  if current.enabled {
+    match hotkey::validate(&current.hotkey).and_then(|shortcut| hotkey::register(app, shortcut, tx.clone()).map(|()| shortcut)) {
+      Ok(shortcut) => reg.shortcut = Some(shortcut),
+      Err(error) => reg.error = Some(error),
+    }
+  }
+  if current.action_enabled {
+    if current.enabled && hotkey::hotkeys_collide(&current.hotkey, &current.action_hotkey) {
+      action_reg.error = Some("Action hotkey conflicts with the dictation hotkey".to_owned());
+    } else {
+      match hotkey::validate(&current.action_hotkey)
+        .and_then(|shortcut| hotkey::register_with(app, shortcut, tx.clone(), HotkeyEvent::ActionPressed, HotkeyEvent::ActionReleased).map(|()| shortcut))
+      {
+        Ok(shortcut) => action_reg.shortcut = Some(shortcut),
+        Err(error) => action_reg.error = Some(error),
+      }
+    }
   }
 }
 
@@ -143,17 +169,33 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>, input: SystemVoiceSettings) -> Resu
   let validated = settings::validate(input)?;
   let inner = inner(app);
   settings::save(app, &validated)?;
-  let enabled = validated.enabled;
+  let any_enabled = validated.enabled || validated.action_enabled;
   *lock(&inner.settings) = validated;
-  if !enabled {
+  if !any_enabled {
     inner.shared.apply(Machine::clear_error);
   }
   reconcile(app, &inner);
-  if enabled {
+  if any_enabled {
     preload(app);
   }
   publish(app);
   Ok(status(app))
+}
+
+pub fn action_result<R: Runtime>(app: &AppHandle<R>, id: &str, ok: bool, message: &str) -> Result<(), String> {
+  let inner = inner(app);
+  let sender = {
+    let mut slot = lock(&inner.pending_action);
+    if slot.as_ref().is_some_and(|(pending_id, _)| pending_id == id) {
+      slot.take().map(|(_, tx)| tx)
+    } else {
+      None
+    }
+  };
+  if let Some(tx) = sender {
+    let _ = tx.send(ActionOutcome { ok, message: message.to_owned() });
+  }
+  Ok(())
 }
 
 pub fn request_permission<R: Runtime>(app: &AppHandle<R>, kind: &str) -> Result<(), String> {
@@ -201,7 +243,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     shared: inner.shared.clone(),
     last_paste: inner.last_paste.clone(),
     failed_audio: inner.failed_audio.clone(),
-    services: RealServices::new(app.clone(), inner.in_app_voice_active.clone(), tx),
+    services: RealServices::new(app.clone(), inner.in_app_voice_active.clone(), tx, inner.pending_action.clone()),
     audio: RealAudio::new(app.clone()),
     stt: LocalStt::new(app.clone()),
     media: RealMediaPause::default(),
@@ -210,10 +252,10 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
   };
   std::thread::spawn(move || worker.run(rx));
   let loaded = settings::load(app);
-  let enabled = loaded.enabled;
+  let any_enabled = loaded.enabled || loaded.action_enabled;
   *lock(&inner.settings) = loaded;
   reconcile(app, &inner);
-  if enabled {
+  if any_enabled {
     preload(app);
   }
 }

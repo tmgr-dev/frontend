@@ -322,14 +322,11 @@ const splitOpener = (tokens: Token[]) => {
 	return null;
 };
 
-export const parsePromiseUtterance = (
-	text: string,
+const extractSchedule = (
+	rest: Token[],
+	lang: 'ru' | 'en',
 	now: Date,
 ): PromiseRoutine | null => {
-	const opener = splitOpener(tokenize(text));
-	if (!opener) return null;
-	const { lang, rest } = opener;
-
 	let when: Match | null = null;
 	let whenAt = -1;
 	for (let i = 0; i < rest.length; i++) {
@@ -351,4 +348,24 @@ export const parsePromiseUtterance = (
 	const date = `${pad(due.getFullYear(), 4)}-${pad(due.getMonth() + 1)}-${pad(due.getDate())}`;
 	const time = `${pad(due.getHours())}:${pad(due.getMinutes())}`;
 	return { title, date, time, dueAtIso: `${date}T${time}:00` };
+};
+
+export const parsePromiseUtterance = (
+	text: string,
+	now: Date,
+): PromiseRoutine | null => {
+	const opener = splitOpener(tokenize(text));
+	if (!opener) return null;
+	return extractSchedule(opener.rest, opener.lang, now);
+};
+
+export const parseRoutineSchedule = (
+	text: string,
+	now: Date,
+	langHint?: 'ru' | 'en',
+): PromiseRoutine | null => {
+	const tokens = tokenize(text);
+	if (!tokens.length) return null;
+	const lang = langHint ?? (/[а-яё]/i.test(text) ? 'ru' : 'en');
+	return extractSchedule(tokens, lang, now);
 };

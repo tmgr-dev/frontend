@@ -149,6 +149,75 @@
 			</div>
 		</div>
 
+		<div class="svc-action-section">
+			<p class="svc-label">{{ $t('manager.systemVoice.actionTitle') }}</p>
+			<p class="hint">{{ $t('manager.systemVoice.actionIntro') }}</p>
+
+			<label class="vt-row">
+				<input
+					class="svc-action-enabled"
+					type="checkbox"
+					:checked="systemVoice.settings.actionEnabled"
+					:disabled="!micGranted && !systemVoice.settings.actionEnabled"
+					@change="onFlag('actionEnabled', $event)"
+				/>
+				<span>{{ $t('manager.systemVoice.actionEnable') }}</span>
+			</label>
+			<p v-if="!micGranted && !systemVoice.settings.actionEnabled" class="hint">
+				{{ $t('manager.systemVoice.actionEnableLocked') }}
+			</p>
+
+			<label class="vt-row svc-hotkey-row">
+				<span>{{ $t('manager.systemVoice.actionHotkey') }}</span>
+				<input
+					class="svc-action-hotkey"
+					type="text"
+					readonly
+					:value="systemVoice.settings.actionHotkey"
+					:placeholder="$t('manager.systemVoice.hotkeyCapture')"
+					@keydown="onActionHotkeyKey"
+				/>
+			</label>
+			<p
+				v-if="actionHotkeyProblem"
+				class="hint svc-action-hotkey-problem"
+				role="alert"
+			>
+				{{
+					$t(
+						actionHotkeyProblem === 'collision'
+							? 'manager.systemVoice.actionHotkeyCollision'
+							: actionHotkeyProblem === 'reserved'
+								? 'manager.systemVoice.hotkeyReserved'
+								: 'manager.systemVoice.hotkeyNeedsModifier',
+					)
+				}}
+			</p>
+			<p
+				v-if="status && status.actionHotkeyError"
+				class="mgr-error"
+				role="alert"
+			>
+				{{
+					$t('manager.systemVoice.hotkeyError', {
+						error: status.actionHotkeyError,
+					})
+				}}
+			</p>
+
+			<label class="vt-row svc-default-page-row">
+				<span>{{ $t('manager.systemVoice.actionDefaultPage') }}</span>
+				<input
+					class="svc-action-default-page"
+					type="text"
+					:value="systemVoice.settings.actionDefaultPage"
+					:placeholder="$t('manager.systemVoice.actionDefaultPagePlaceholder')"
+					@change="onActionDefaultPage"
+				/>
+			</label>
+			<p class="hint">{{ $t('manager.systemVoice.actionExamplesHint') }}</p>
+		</div>
+
 		<label class="vt-row">
 			<input
 				class="svc-switch"
@@ -329,6 +398,7 @@
 
 	type FlagKey =
 		| 'enabled'
+		| 'actionEnabled'
 		| 'switchCommandEnabled'
 		| 'sendCommandEnabled'
 		| 'cues'
@@ -347,6 +417,8 @@
 				devices: [] as string[],
 				saveError: null as string | null,
 				hotkeyProblem: null as 'needs-modifier' | 'reserved' | null,
+				actionHotkeyProblem: null as
+					'needs-modifier' | 'reserved' | 'collision' | null,
 				accessibilityPolls: null as number | null,
 				pollTimer: null as ReturnType<typeof setInterval> | null,
 				unlisten: null as (() => void) | null,
@@ -461,6 +533,31 @@
 				if (problem) return;
 				void this.save({ hotkey: accelerator });
 			},
+			onActionHotkeyKey(event: KeyboardEvent): void {
+				const accelerator = eventToAccelerator(event);
+				if (!accelerator) return;
+				event.preventDefault();
+				const problem = validateAccelerator(accelerator);
+				if (problem) {
+					this.actionHotkeyProblem = problem;
+					return;
+				}
+				if (
+					accelerator.toLowerCase() ===
+					this.systemVoice.settings.hotkey.trim().toLowerCase()
+				) {
+					this.actionHotkeyProblem = 'collision';
+					return;
+				}
+				this.actionHotkeyProblem = null;
+				void this.save({ actionHotkey: accelerator });
+			},
+			onActionDefaultPage(event: Event): void {
+				const value = (event.target as HTMLInputElement).value.trim();
+				void this.save({
+					actionDefaultPage: value || 'Quick Notes',
+				});
+			},
 			onTriggerMode(mode: TriggerMode): void {
 				if (this.systemVoice.settings.triggerMode === mode) return;
 				void this.save({ triggerMode: mode });
@@ -557,6 +654,20 @@
 	.svc-label {
 		font-weight: 600;
 		margin: 8px 0 4px;
+	}
+	.svc-action-section {
+		margin: 12px 0;
+		padding: 10px 12px;
+		border-radius: 8px;
+		border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+		background: var(--bg-soft, rgba(255, 255, 255, 0.03));
+	}
+	.svc-action-section .svc-label {
+		margin-top: 0;
+	}
+	.svc-default-page-row input {
+		flex: 1;
+		min-width: 140px;
 	}
 	.svc-check {
 		margin-left: auto;

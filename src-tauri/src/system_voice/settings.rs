@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, Runtime};
 
-use super::types::SystemVoiceSettings;
+use super::types::{SystemVoiceSettings, DEFAULT_ACTION_PAGE};
 
 const FILE_NAME: &str = "system-voice.json";
 const MAX_ALIASES_CHARS: usize = 4_000;
@@ -24,6 +24,17 @@ pub fn validate(input: SystemVoiceSettings) -> Result<SystemVoiceSettings, Strin
   let mut s = input;
   s.hotkey = s.hotkey.trim().to_owned();
   s.translate_target_lang = s.translate_target_lang.trim().to_owned();
+  s.action_hotkey = s.action_hotkey.trim().to_owned();
+  s.action_default_page = s.action_default_page.trim().to_owned();
+  if s.action_default_page.is_empty() {
+    s.action_default_page = DEFAULT_ACTION_PAGE.to_owned();
+  }
+  if s.action_hotkey.chars().count() > MAX_FIELD_CHARS {
+    return Err("the action hotkey is too long".to_owned());
+  }
+  if s.action_default_page.chars().count() > MAX_FIELD_CHARS {
+    return Err(format!("the default notes page is limited to {MAX_FIELD_CHARS} characters"));
+  }
   if s.aliases.chars().count() > MAX_ALIASES_CHARS {
     return Err(format!("aliases are limited to {MAX_ALIASES_CHARS} characters"));
   }
@@ -193,8 +204,22 @@ mod tests {
     assert!(validate(long).is_err());
     let many = SystemVoiceSettings { send_phrases: vec!["x".into(); MAX_PHRASES + 1], ..SystemVoiceSettings::default() };
     assert!(validate(many).is_err());
-    let trimmed = validate(SystemVoiceSettings { hotkey: "  Control+Shift+Space ".into(), ..SystemVoiceSettings::default() }).unwrap();
+    let trimmed = validate(SystemVoiceSettings {
+      hotkey: "  Control+Shift+Space ".into(),
+      action_hotkey: "  Control+Shift+A  ".into(),
+      action_default_page: "   ".into(),
+      ..SystemVoiceSettings::default()
+    })
+    .unwrap();
     assert_eq!(trimmed.hotkey, "Control+Shift+Space");
+    assert_eq!(trimmed.action_hotkey, "Control+Shift+A");
+    assert_eq!(trimmed.action_default_page, DEFAULT_ACTION_PAGE);
+
+    let long_page = SystemVoiceSettings {
+      action_default_page: "x".repeat(MAX_FIELD_CHARS + 1),
+      ..SystemVoiceSettings::default()
+    };
+    assert!(validate(long_page).is_err());
 
     let many_snippets = SystemVoiceSettings {
       snippets: vec![VoiceSnippet { trigger: "a".into(), content: "b".into() }; MAX_SNIPPETS + 1],
@@ -213,5 +238,16 @@ mod tests {
       ..SystemVoiceSettings::default()
     };
     assert!(validate(long_prompt).is_err());
+  }
+
+  #[test]
+  fn legacy_settings_file_gets_default_action_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE_NAME);
+    std::fs::write(&file, br#"{"enabled":true}"#).unwrap();
+    let loaded = load_from(&file);
+    assert!(!loaded.action_enabled);
+    assert_eq!(loaded.action_hotkey, crate::system_voice::types::DEFAULT_ACTION_HOTKEY);
+    assert_eq!(loaded.action_default_page, DEFAULT_ACTION_PAGE);
   }
 }

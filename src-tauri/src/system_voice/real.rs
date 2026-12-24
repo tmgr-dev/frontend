@@ -1,25 +1,29 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Emitter, Runtime};
 
 use super::appmatch::{self, AppEntry, MatchOutcome};
 use super::capture::{LevelCallback, Recording};
 use super::hotkey::{self, HotkeyEvent};
 use super::insert::{self, FrontApp, InsertError};
 use super::pill::{self, PillPhase};
-use super::pipeline::{local_engine_only, Audio, Cue, Pill, Services, Stt, SttOutput, Take};
+use super::pipeline::{local_engine_only, ActionOutcome, Audio, Cue, Pill, Services, Stt, SttOutput, Take};
 use super::router::{self, RouteOptions, Routed};
 use super::stats::{self, DictationEventInput, StatsStore};
 use super::types::DictEntry;
+use super::{ActionRequestPayload, ACTION_REQUEST_EVENT};
 use crate::manager::stt::{self, cloud};
 
 const POST_PROCESS_TIMEOUT_MS: u64 = 8_000;
 const ACTIVATE_WAIT: Duration = Duration::from_millis(250);
 const ACTIVATE_POLL: Duration = Duration::from_millis(20);
 const LAYOUT_LANG_TIMEOUT: Duration = Duration::from_millis(50);
+const ACTION_TIMEOUT_SECS: u64 = 15;
+
+pub type PendingActionSlot = Arc<Mutex<Option<(String, Sender<ActionOutcome>)>>>;
 
 struct SessionHotkeysGuard<R: Runtime> {
   app: AppHandle<R>,
@@ -43,11 +47,17 @@ pub struct RealServices<R: Runtime> {
   app: AppHandle<R>,
   in_app_voice_active: Arc<AtomicBool>,
   tx: Sender<HotkeyEvent>,
+  pending_action: PendingActionSlot,
 }
 
 impl<R: Runtime> RealServices<R> {
-  pub fn new(app: AppHandle<R>, in_app_voice_active: Arc<AtomicBool>, tx: Sender<HotkeyEvent>) -> Self {
-    Self { app, in_app_voice_active, tx }
+  pub fn new(
+    app: AppHandle<R>,
+    in_app_voice_active: Arc<AtomicBool>,
+    tx: Sender<HotkeyEvent>,
+    pending_action: PendingActionSlot,
+  ) -> Self {
+    Self { app, in_app_voice_active, tx, pending_action }
   }
 }
 
@@ -163,6 +173,32 @@ impl<R: Runtime> Services for RealServices<R> {
       .and_then(|store| store.record(event));
     if let Err(error) = result {
       log::warn!("[system-voice] failed to record dictation stats: {error}");
+    }
+  }
+
+  fn dispatch_action(&self, payload: &ActionRequestPayload) -> Result<ActionOutcome, String> {
+    let (tx, rx) = channel();
+    {
+      let mut slot = self.pending_action.lock().unwrap_or_else(|e| e.into_inner());
+      *slot = Some((payload.id.clone(), tx));
+    }
+    if let Err(err) = self.app.emit_to("main", ACTION_REQUEST_EVENT, payload) {
+      let mut slot = self.pending_action.lock().unwrap_or_else(|e| e.into_inner());
+      if slot.as_ref().is_some_and(|(id, _)| id == &payload.id) {
+        *slot = None;
+      }
+      return Err(format!("Failed to send voice action: {err}"));
+    }
+    match rx.recv_timeout(Duration::from_secs(ACTION_TIMEOUT_SECS)) {
+      Ok(outcome) => Ok(outcome),
+      Err(RecvTimeoutError::Timeout) => {
+        let mut slot = self.pending_action.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|(id, _)| id == &payload.id) {
+          *slot = None;
+        }
+        Err("Voice action timed out".to_owned())
+      }
+      Err(RecvTimeoutError::Disconnected) => Err("Voice action cancelled".to_owned()),
     }
   }
 }

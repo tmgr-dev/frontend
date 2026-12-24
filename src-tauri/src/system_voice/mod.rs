@@ -42,6 +42,17 @@ pub use types::SystemVoiceSettings;
 
 #[cfg(target_os = "macos")]
 const STATE_EVENT: &str = "manager://system-voice-state";
+#[cfg(target_os = "macos")]
+pub const ACTION_REQUEST_EVENT: &str = "system-voice://action-request";
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionRequestPayload {
+  pub id: String,
+  pub transcript: String,
+  pub default_page: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +63,8 @@ pub struct SystemVoiceStatus {
   pub accessibility: bool,
   pub hotkey_ok: bool,
   pub hotkey_error: Option<String>,
+  pub action_hotkey_ok: bool,
+  pub action_hotkey_error: Option<String>,
   pub last_error: Option<String>,
   pub last_command: Option<String>,
   pub engine_ready: bool,
@@ -68,6 +81,8 @@ impl SystemVoiceStatus {
       accessibility: false,
       hotkey_ok: false,
       hotkey_error: None,
+      action_hotkey_ok: false,
+      action_hotkey_error: None,
       last_error: None,
       last_command: None,
       engine_ready: false,
@@ -91,7 +106,7 @@ pub struct SystemVoiceState {
 pub fn setup<R: Runtime>(_app: &AppHandle<R>) {}
 
 #[cfg(target_os = "macos")]
-use runtime::{apply, input_devices, request_permission, retry_last, set_in_app_voice_active, status};
+use runtime::{action_result, apply, input_devices, request_permission, retry_last, set_in_app_voice_active, status};
 
 #[tauri::command]
 pub async fn system_voice_apply<R: Runtime>(app: AppHandle<R>, settings: SystemVoiceSettings) -> Result<SystemVoiceStatus, String> {
@@ -170,5 +185,23 @@ pub async fn system_voice_retry_last<R: Runtime>(app: AppHandle<R>) -> Result<Sy
   {
     let _ = app;
     Ok(SystemVoiceStatus::unsupported())
+  }
+}
+
+#[tauri::command]
+pub async fn system_voice_action_result<R: Runtime>(
+  app: AppHandle<R>,
+  id: String,
+  ok: bool,
+  message: String,
+) -> Result<(), String> {
+  #[cfg(target_os = "macos")]
+  return tauri::async_runtime::spawn_blocking(move || action_result(&app, &id, ok, &message))
+    .await
+    .map_err(|e| e.to_string())?;
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = (app, id, ok, message);
+    Ok(())
   }
 }

@@ -681,6 +681,7 @@ pub fn run() {
       system_voice::system_voice_history_clear,
       system_voice::system_voice_set_in_app_voice_active,
       system_voice::system_voice_retry_last,
+      system_voice::system_voice_action_result,
       manager::stt::llm_runtime::manager_llm_catalog,
       manager::stt::llm_runtime::manager_llm_download,
       manager::stt::llm_runtime::manager_llm_cancel_download,

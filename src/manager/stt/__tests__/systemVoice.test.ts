@@ -7,6 +7,7 @@ import {
 	canEnableSystemVoice,
 	defaultSystemVoiceSettings,
 	pushSystemVoiceSettings,
+	reportSystemVoiceActionResult,
 	retryLastSystemVoice,
 	sanitizeSystemVoiceSettings,
 	setSystemVoiceInAppActive,
@@ -46,6 +47,9 @@ describe('system voice settings defaults', () => {
 			selfCorrectionEnabled: true,
 			translateTargetLang: '',
 			customModePrompts: {},
+			actionEnabled: false,
+			actionHotkey: 'Control+Shift+A',
+			actionDefaultPage: 'Quick Notes',
 		});
 	});
 
@@ -90,6 +94,9 @@ describe('sanitizeSystemVoiceSettings', () => {
 			selfCorrectionEnabled: false,
 			translateTargetLang: 'en',
 			customModePrompts: { chat: 'Keep it brief.' },
+			actionEnabled: false,
+			actionHotkey: 'Control+Shift+A',
+			actionDefaultPage: 'Quick Notes',
 		});
 		expect(out).toEqual({
 			enabled: true,
@@ -120,6 +127,9 @@ describe('sanitizeSystemVoiceSettings', () => {
 			selfCorrectionEnabled: false,
 			translateTargetLang: 'en',
 			customModePrompts: { chat: 'Keep it brief.' },
+			actionEnabled: false,
+			actionHotkey: 'Control+Shift+A',
+			actionDefaultPage: 'Quick Notes',
 		});
 	});
 
@@ -306,5 +316,37 @@ describe('pushSystemVoiceSettings and bootSystemVoice', () => {
 			deskSpy.mockRestore();
 			platSpy.mockRestore();
 		}
+	});
+
+	it('reports voice action outcomes to system_voice_action_result', async () => {
+		mockedInvoke.mockResolvedValue(undefined);
+		await reportSystemVoiceActionResult(
+			'action-1-100',
+			true,
+			'Task created: Buy milk',
+		);
+		expect(mockedInvoke).toHaveBeenCalledWith('system_voice_action_result', {
+			id: 'action-1-100',
+			ok: true,
+			message: 'Task created: Buy milk',
+		});
+	});
+
+	it('sanitizes action hotkey and default notes page', () => {
+		const clean = sanitizeSystemVoiceSettings({
+			actionEnabled: true,
+			actionHotkey: 'Command+Shift+A',
+			actionDefaultPage: '  Inbox Notes  ',
+		});
+		expect(clean.actionEnabled).toBe(true);
+		expect(clean.actionHotkey).toBe('Command+Shift+A');
+		expect(clean.actionDefaultPage).toBe('Inbox Notes');
+
+		const fallback = sanitizeSystemVoiceSettings({
+			actionHotkey: 'bad hotkey!!',
+			actionDefaultPage: '   ',
+		});
+		expect(fallback.actionHotkey).toBe('Control+Shift+A');
+		expect(fallback.actionDefaultPage).toBe('Quick Notes');
 	});
 });
