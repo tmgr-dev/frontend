@@ -292,6 +292,17 @@ export const requestSystemVoicePermission = (
 export const listSystemVoiceInputDevices = (): Promise<string[]> =>
 	invoke<string[]>('system_voice_input_devices');
 
+export const setSystemVoiceInAppActive = async (
+	active: boolean,
+): Promise<void> => {
+	if (!isDesktopApp() || desktopPlatform() !== 'macos') return;
+	try {
+		await invoke<void>('system_voice_set_in_app_voice_active', { active });
+	} catch {
+		return;
+	}
+};
+
 export const subscribeSystemVoiceState = (
 	handler: (status: SystemVoiceStatus) => void,
 ): Promise<UnlistenFn> =>

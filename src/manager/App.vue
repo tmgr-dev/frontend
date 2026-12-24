@@ -1063,6 +1063,7 @@
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
 	import { isPttRelease, matchesPttHotkey } from './stt/pttHotkey';
+	import { setSystemVoiceInAppActive } from './stt/systemVoice';
 	import { sttModels, sttSettings, talkMode } from './stt/talkMode';
 	import { useTrustStore } from './trustStore';
 	import { externalVoice } from './tts/externalVoice';
@@ -1200,6 +1201,14 @@
 					p === 'connected' ||
 					p === 'reconnecting' ||
 					p === 'ending'
+				);
+			},
+			inAppVoiceActive(): boolean {
+				return (
+					this.talk.active ||
+					this.talk.pttActive ||
+					this.talk.walkActive ||
+					this.voiceCallLive
 				);
 			},
 			historyResetAt(): number {
@@ -1630,6 +1639,9 @@
 					this.touchManulActivity();
 				}
 			},
+			inAppVoiceActive(next: boolean) {
+				void setSystemVoiceInAppActive(next);
+			},
 			manulActiveWorkingCount(next: number, prev: number) {
 				if (next !== prev) {
 					this.touchManulActivity();
@@ -1867,6 +1879,7 @@
 			this.unlistenWindowFocus?.();
 			talkMode.stop();
 			void this.voiceCall.dispose();
+			void setSystemVoiceInAppActive(false);
 			window.removeEventListener('keydown', this.onGlobalKey);
 			window.removeEventListener('dragover', this.preventWindowFileDrop);
 			window.removeEventListener('drop', this.preventWindowFileDrop);

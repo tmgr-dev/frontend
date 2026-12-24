@@ -382,6 +382,7 @@ const APP_COMMANDS: &[&str] = &[
   "system_voice_input_devices",
   "system_voice_stats",
   "system_voice_history_clear",
+  "system_voice_set_in_app_voice_active",
   "manager_llm_catalog",
   "manager_llm_download",
   "manager_llm_cancel_download",

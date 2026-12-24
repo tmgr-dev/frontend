@@ -15,6 +15,7 @@ use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
 use super::stats::{count_words, now_epoch_ms, DictationEventInput};
 use super::types::{DictEntry, SystemVoiceSettings, TriggerMode};
 
+#[cfg(test)]
 pub const OWN_BUNDLE_ID: &str = "dev.tmgr.desktop";
 pub const MIN_SPEECH_MS: u32 = 250;
 pub const UNDO_WINDOW_MS: u64 = 10_000;
@@ -128,6 +129,9 @@ pub trait Services: Send + Sync {
   fn selected_text(&self) -> Option<String>;
   fn post_process(&self, system_prompt: &str, user_prompt: &str) -> Result<Option<String>, String>;
   fn now(&self) -> u64;
+  fn in_app_voice_active(&self) -> bool {
+    false
+  }
   fn record_dictation(&self, _event: &DictationEventInput) {}
 }
 
@@ -393,7 +397,7 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
     if !settings.enabled {
       return;
     }
-    if self.services.frontmost().is_some_and(|f| f.bundle_id == OWN_BUNDLE_ID) {
+    if self.services.in_app_voice_active() {
       return;
     }
     if !self.shared.apply(Machine::listen) {
@@ -499,6 +503,7 @@ mod tests {
     front_bundle: Mutex<String>,
     front_name: Mutex<String>,
     front_url: Mutex<Option<String>>,
+    in_app_voice: std::sync::atomic::AtomicBool,
     selected: Mutex<Option<String>>,
     llm_reply: Mutex<Option<String>>,
     llm_prompts: Mutex<Vec<(String, String)>>,
@@ -518,6 +523,7 @@ mod tests {
         front_bundle: Mutex::new("com.example.app".to_owned()),
         front_name: Mutex::new("Example".to_owned()),
         front_url: Mutex::new(None),
+        in_app_voice: std::sync::atomic::AtomicBool::new(false),
         selected: Mutex::new(None),
         llm_reply: Mutex::new(None),
         llm_prompts: Mutex::new(vec![]),
@@ -585,6 +591,9 @@ mod tests {
     }
     fn now(&self) -> u64 {
       self.clock.load(Ordering::SeqCst)
+    }
+    fn in_app_voice_active(&self) -> bool {
+      self.in_app_voice.load(Ordering::SeqCst)
     }
     fn record_dictation(&self, event: &DictationEventInput) {
       self.recorded.lock().unwrap().push(event.clone());
@@ -939,7 +948,7 @@ mod tests {
   }
 
   #[test]
-  fn presses_are_ignored_when_disabled_or_paused_or_tmgr_is_in_front() {
+  fn presses_are_ignored_when_disabled_or_paused_or_in_app_voice_active() {
     let rig_disabled = rig(Routed::Send, 5_000);
     rig_disabled.settings.lock().unwrap().enabled = false;
     drive(&rig_disabled, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
@@ -951,11 +960,31 @@ mod tests {
     assert!(rig_paused.log.lock().unwrap().is_empty());
     assert_eq!(rig_paused.shared.state(), VoiceState::Paused);
 
-    let rig_own = rig(Routed::Send, 5_000);
-    rig_own.fake.front_pid.store(1, Ordering::SeqCst);
-    drive(&rig_own, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
-    assert!(rig_own.log.lock().unwrap().is_empty());
-    assert_eq!(rig_own.shared.state(), VoiceState::Idle);
+    let rig_in_app = rig(Routed::Send, 5_000);
+    rig_in_app.fake.in_app_voice.store(true, Ordering::SeqCst);
+    drive(&rig_in_app, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
+    assert!(rig_in_app.log.lock().unwrap().is_empty());
+    assert_eq!(rig_in_app.shared.state(), VoiceState::Idle);
+  }
+
+  #[test]
+  fn dictation_works_inside_tmgr_when_in_app_voice_is_inactive() {
+    let rig = rig(Routed::Dictate("hello tmgr".into()), 5_000);
+    rig.fake.front_pid.store(1, Ordering::SeqCst);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    let fake = rig.fake.clone();
+    let releaser = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(50));
+      fake.clock.fetch_add(800, Ordering::SeqCst);
+      tx.send(HotkeyEvent::Released).unwrap();
+    });
+    rig.worker.run(rx);
+    releaser.join().unwrap();
+    assert_eq!(rig.fake.frontmost().unwrap().bundle_id, OWN_BUNDLE_ID);
+    assert_eq!(rig.fake.calls(), vec!["paste hello tmgr"]);
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert_eq!(rig.last_paste.lock().unwrap().as_ref().map(|p| p.pid), Some(1));
   }
 
   #[test]

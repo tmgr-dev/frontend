@@ -85,7 +85,7 @@ pub struct SystemVoiceState {
 pub fn setup<R: Runtime>(_app: &AppHandle<R>) {}
 
 #[cfg(target_os = "macos")]
-use runtime::{apply, input_devices, request_permission, status};
+use runtime::{apply, input_devices, request_permission, set_in_app_voice_active, status};
 
 #[tauri::command]
 pub async fn system_voice_apply<R: Runtime>(app: AppHandle<R>, settings: SystemVoiceSettings) -> Result<SystemVoiceStatus, String> {
@@ -140,4 +140,18 @@ pub async fn system_voice_history_clear<R: Runtime>(app: AppHandle<R>) -> Result
   tauri::async_runtime::spawn_blocking(move || stats::clear_for_app(&app))
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn system_voice_set_in_app_voice_active<R: Runtime>(app: AppHandle<R>, active: bool) -> Result<(), String> {
+  #[cfg(target_os = "macos")]
+  {
+    set_in_app_voice_active(&app, active);
+    Ok(())
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = (app, active);
+    Ok(())
+  }
 }

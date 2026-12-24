@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -20,7 +21,16 @@ pub fn now_ms() -> u64 {
   START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-pub struct RealServices<R: Runtime>(pub AppHandle<R>);
+pub struct RealServices<R: Runtime> {
+  app: AppHandle<R>,
+  in_app_voice_active: Arc<AtomicBool>,
+}
+
+impl<R: Runtime> RealServices<R> {
+  pub fn new(app: AppHandle<R>, in_app_voice_active: Arc<AtomicBool>) -> Self {
+    Self { app, in_app_voice_active }
+  }
+}
 
 impl<R: Runtime> Services for RealServices<R> {
   fn route(&self, utterance: &str, opts: &RouteOptions) -> Routed {
@@ -64,12 +74,12 @@ impl<R: Runtime> Services for RealServices<R> {
   }
 
   fn post_process(&self, system_prompt: &str, user_prompt: &str) -> Result<Option<String>, String> {
-    let settings = cloud::load_settings(&self.0)?;
+    let settings = cloud::load_settings(&self.app)?;
     if !settings.llm.enabled {
       return Ok(None);
     }
     let reply = tauri::async_runtime::block_on(stt::manager_stt_llm_chat(
-      self.0.clone(),
+      self.app.clone(),
       system_prompt.to_owned(),
       user_prompt.to_owned(),
       Some(POST_PROCESS_TIMEOUT_MS),
@@ -86,8 +96,12 @@ impl<R: Runtime> Services for RealServices<R> {
     now_ms()
   }
 
+  fn in_app_voice_active(&self) -> bool {
+    self.in_app_voice_active.load(Ordering::SeqCst)
+  }
+
   fn record_dictation(&self, event: &DictationEventInput) {
-    let result = stats::stats_db_path(&self.0)
+    let result = stats::stats_db_path(&self.app)
       .and_then(|path| StatsStore::open(&path))
       .and_then(|store| store.record(event));
     if let Err(error) = result {
