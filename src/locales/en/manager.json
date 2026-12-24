@@ -1718,7 +1718,21 @@
 				}
 			},
 			"selectedRewriteTitle": "Rewrite selected text by voice",
-			"selectedRewriteHint": "Select text in any app → hold the hotkey → say \"translate / shorten / make formal\" to rewrite it in place (uses Voice LLM)."
+			"selectedRewriteHint": "Select text in any app → hold the hotkey → say \"translate / shorten / make formal\" to rewrite it in place (uses Voice LLM).",
+			"sync": {
+				"title": "Cross-Mac sync & backup",
+				"hint": "Syncs your dictionary, replacements, snippets, writing modes, and translation preferences across Macs via your TMGR account (device-specific mic and hotkey stay local).",
+				"syncNow": "Sync now",
+				"syncing": "Syncing…",
+				"synced": "Voice preferences synced.",
+				"offline": "Sign in to your TMGR account to sync across Macs, or use JSON export/import.",
+				"failed": "Sync failed: {error}",
+				"exportJson": "Export JSON",
+				"importJson": "Import JSON",
+				"exported": "Exported portable voice settings to JSON.",
+				"imported": "Imported voice settings from JSON.",
+				"importFailed": "Could not import JSON: {error}"
+			}
 		},
 		"wizard": {
 			"openButton": "Setup guide",

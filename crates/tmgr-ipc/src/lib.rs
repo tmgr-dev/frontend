@@ -30,6 +30,8 @@ pub mod peer;
 pub mod secret;
 #[cfg(unix)]
 pub mod server;
+#[cfg(unix)]
+pub mod stt;
 
 #[cfg(unix)]
 pub(crate) fn euid() -> u32 {

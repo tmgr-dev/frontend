@@ -187,6 +187,8 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::cmd::secret::SecretCommand,
     },
+    /// Transcribe an audio or video file locally (via TMGR Desktop STT or TMGR_STT_URL)
+    Transcribe(crate::cmd::transcribe::TranscribeArgs),
     /// Send a push notification to your phone
     Notify(NotifyArgs),
     /// Raise a phone alarm (push, then a voice call), or check one
