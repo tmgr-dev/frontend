@@ -15,6 +15,12 @@ describe('system voice pill state helpers', () => {
 		expect(pillLabel('transcribing', 'ru')).toBe('Расшифровываю…');
 		expect(pillLabel('done', 'en')).toBe('Inserted');
 		expect(pillLabel('done', 'ru')).toBe('Вставлено');
+		expect(pillLabel('done', 'en', 'Task created: Buy milk')).toBe(
+			'Task created: Buy milk',
+		);
+		expect(pillLabel('done', 'ru', 'Записано в «Идеи»')).toBe(
+			'Записано в «Идеи»',
+		);
 		expect(pillLabel('error', 'en')).toBe('Cancelled');
 		expect(pillLabel('error', 'ru')).toBe('Отменено');
 		expect(pillLabel('error', 'en', 'No focused app')).toBe('No focused app');

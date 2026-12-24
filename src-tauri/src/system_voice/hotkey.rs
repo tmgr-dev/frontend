@@ -8,6 +8,8 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 pub enum HotkeyEvent {
   Pressed,
   Released,
+  ActionPressed,
+  ActionReleased,
 }
 
 const RESERVED: &[(Modifiers, Code)] = &[
@@ -44,17 +46,34 @@ pub fn validate(accelerator: &str) -> Result<Shortcut, String> {
   Ok(shortcut)
 }
 
-pub fn register<R: Runtime>(app: &AppHandle<R>, shortcut: Shortcut, tx: Sender<HotkeyEvent>) -> Result<(), String> {
+pub fn hotkeys_collide(first: &str, second: &str) -> bool {
+  match (Shortcut::from_str(first.trim()), Shortcut::from_str(second.trim())) {
+    (Ok(a), Ok(b)) => a == b,
+    _ => false,
+  }
+}
+
+pub fn register_with<R: Runtime>(
+  app: &AppHandle<R>,
+  shortcut: Shortcut,
+  tx: Sender<HotkeyEvent>,
+  pressed: HotkeyEvent,
+  released: HotkeyEvent,
+) -> Result<(), String> {
   app
     .global_shortcut()
     .on_shortcut(shortcut, move |_, _, event| {
       let kind = match event.state() {
-        ShortcutState::Pressed => HotkeyEvent::Pressed,
-        ShortcutState::Released => HotkeyEvent::Released,
+        ShortcutState::Pressed => pressed,
+        ShortcutState::Released => released,
       };
       let _ = tx.send(kind);
     })
     .map_err(|e| format!("Hotkey unavailable: {e}"))
+}
+
+pub fn register<R: Runtime>(app: &AppHandle<R>, shortcut: Shortcut, tx: Sender<HotkeyEvent>) -> Result<(), String> {
+  register_with(app, shortcut, tx, HotkeyEvent::Pressed, HotkeyEvent::Released)
 }
 
 pub fn unregister<R: Runtime>(app: &AppHandle<R>, shortcut: Shortcut) {
@@ -106,5 +125,21 @@ mod tests {
   #[test]
   fn the_default_hotkey_is_valid() {
     assert!(validate(super::super::types::DEFAULT_HOTKEY).is_ok());
+  }
+
+  #[test]
+  fn the_default_action_hotkey_is_valid_and_distinct() {
+    let default_action = super::super::types::DEFAULT_ACTION_HOTKEY;
+    let default_dictation = super::super::types::DEFAULT_HOTKEY;
+    assert!(validate(default_action).is_ok(), "{default_action}");
+    assert!(!hotkeys_collide(default_dictation, default_action));
+  }
+
+  #[test]
+  fn detects_hotkey_collisions_across_aliases_and_whitespace() {
+    assert!(hotkeys_collide("Control+Shift+A", "  Control+Shift+A  "));
+    assert!(hotkeys_collide("Control+Shift+A", "Ctrl+Shift+KeyA"));
+    assert!(!hotkeys_collide("Control+Shift+Space", "Control+Shift+A"));
+    assert!(!hotkeys_collide("invalid", "invalid"));
   }
 }

@@ -60,7 +60,12 @@
 	import { Button } from '@/components/ui/button';
 	import { toast } from '@/components/ui/toast';
 	import { t } from '@/i18n';
-	import { bootSystemVoice } from '@/manager/stt/systemVoice';
+	import {
+		bootSystemVoice,
+		reportSystemVoiceActionResult,
+		subscribeSystemVoiceActionRequests,
+	} from '@/manager/stt/systemVoice';
+	import { executeVoiceAction } from '@/manager/stt/voiceActionRouter';
 	import $axios from '@/plugins/axios';
 	import { pluginsReady } from '@/pluginSystem/app';
 	import { storageIdOf } from '@/pluginSystem/host';
@@ -70,6 +75,7 @@
 	import store from '@/store';
 	import { deadlineGuard, toAppLink } from '@/utils/appLinks';
 	import {
+		desktopPlatform,
 		pluginWindowsUnavailable,
 		supportsPluginWindows,
 	} from '@/utils/desktop';
@@ -156,6 +162,7 @@
 			let unlistenDeepLink = null;
 			let unlistenAppLink = null;
 			let unlistenChatLink = null;
+			let unlistenVoiceAction = null;
 			let unmounted = false;
 			const pendingConfirm = ref(null);
 
@@ -440,6 +447,30 @@
 
 			onMounted(async () => {
 				void bootSystemVoice();
+				if (desktopPlatform() === 'macos') {
+					unlistenVoiceAction = await subscribeSystemVoiceActionRequests(
+						async (req) => {
+							try {
+								const result = await executeVoiceAction(
+									req.transcript,
+									req.defaultPage,
+								);
+								await reportSystemVoiceActionResult(
+									req.id,
+									result.ok,
+									result.message,
+								);
+							} catch (err) {
+								const msg =
+									err instanceof Error ? err.message : 'Voice action failed';
+								await reportSystemVoiceActionResult(req.id, false, msg).catch(
+									() => {},
+								);
+							}
+						},
+					).catch(() => null);
+					if (unmounted) unlistenVoiceAction?.();
+				}
 				await register(shortcutConfig.value);
 				const deepLink = await import('@tauri-apps/plugin-deep-link');
 				unlistenDeepLink = await deepLink.onOpenUrl(openLinks);
@@ -472,6 +503,7 @@
 				unlistenDeepLink?.();
 				unlistenAppLink?.();
 				unlistenChatLink?.();
+				unlistenVoiceAction?.();
 				if (registered.length) {
 					const shortcuts = await import('@tauri-apps/plugin-global-shortcut');
 					await shortcuts.unregister(registered).catch(() => {});

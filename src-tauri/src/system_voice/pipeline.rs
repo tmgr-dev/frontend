@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,6 +17,15 @@ use super::snippets;
 use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
 use super::stats::{count_words, now_epoch_ms, DictationEventInput};
 use super::types::{DictEntry, SystemVoiceSettings, TriggerMode};
+use super::ActionRequestPayload;
+
+static ACTION_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionOutcome {
+  pub ok: bool,
+  pub message: String,
+}
 
 #[cfg(test)]
 pub const OWN_BUNDLE_ID: &str = "dev.tmgr.desktop";
@@ -135,6 +145,9 @@ pub trait Services: Send + Sync {
     false
   }
   fn record_dictation(&self, _event: &DictationEventInput) {}
+  fn dispatch_action(&self, _payload: &ActionRequestPayload) -> Result<ActionOutcome, String> {
+    Err("Voice actions are unavailable".to_owned())
+  }
 }
 
 pub trait Take {
@@ -394,9 +407,16 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
   pub fn run(&self, rx: Receiver<HotkeyEvent>) {
     let mut limiter = RateLimiter::default();
     while let Ok(event) = rx.recv() {
-      if event == HotkeyEvent::Pressed {
-        self.session(&rx, &mut limiter);
-        while rx.try_recv().is_ok() {}
+      match event {
+        HotkeyEvent::Pressed => {
+          self.session(&rx, &mut limiter);
+          while rx.try_recv().is_ok() {}
+        }
+        HotkeyEvent::ActionPressed => {
+          self.action_session(&rx, &mut limiter);
+          while rx.try_recv().is_ok() {}
+        }
+        HotkeyEvent::Released | HotkeyEvent::ActionReleased => {}
       }
     }
   }
@@ -501,6 +521,118 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
       Err(reason) => self.fail(reason, &settings),
     }
   }
+
+  fn action_session(&self, rx: &Receiver<HotkeyEvent>, limiter: &mut RateLimiter) {
+    let settings = self.settings();
+    if !settings.action_enabled {
+      return;
+    }
+    if !self.shared.apply(Machine::listen) {
+      return;
+    }
+    let _media_guard = MediaResumeGuard {
+      media: &self.media,
+      should_resume: settings.pause_media_during_dictation && self.media.pause_if_playing(),
+    };
+    let take = match self.audio.start(&settings.input_device_name) {
+      Ok(take) => take,
+      Err(e) => return self.fail(format!("Microphone unavailable: {e}"), &settings),
+    };
+    self.pill.show(PillPhase::Listening, None);
+    if settings.cues {
+      self.audio.cue(Cue::Start);
+    }
+    let pressed_at = self.services.now();
+    let deadline = Instant::now() + self.timing.cap;
+    let stop_event = match settings.trigger_mode {
+      TriggerMode::Hold => HotkeyEvent::ActionReleased,
+      TriggerMode::Toggle => HotkeyEvent::ActionPressed,
+    };
+    loop {
+      match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(ev) if ev == stop_event => break,
+        Ok(_) => {}
+        Err(RecvTimeoutError::Timeout) => {
+          take.cancel();
+          return self.fail(format!("Recording exceeded {} s and was cancelled", self.timing.cap.as_secs()), &settings);
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+          take.cancel();
+          self.pill.show(PillPhase::Hidden, None);
+          return;
+        }
+      }
+    }
+    if settings.trigger_mode == TriggerMode::Hold
+      && self.services.now().saturating_sub(pressed_at) < self.timing.min_hold_ms
+    {
+      take.cancel();
+      self.shared.apply(|m| m.finish(None));
+      self.pill.show(PillPhase::Hidden, None);
+      return;
+    }
+    std::thread::sleep(self.timing.tail);
+    let samples = take.finish();
+    if settings.cues {
+      self.audio.cue(Cue::Stop);
+    }
+    if speech_ms(&samples) < MIN_SPEECH_MS {
+      self.shared.apply(|m| m.finish(None));
+      self.pill.show(PillPhase::Hidden, None);
+      return;
+    }
+    if !self.shared.apply(Machine::transcribe) {
+      self.pill.show(PillPhase::Hidden, None);
+      return;
+    }
+    self.pill.show(PillPhase::Transcribing, None);
+    let stt_prompt = dictionary::build_stt_prompt(&settings.dictionary_terms);
+    let stt_out = match self.stt.transcribe(samples, stt_prompt.as_deref()) {
+      Ok(out) => out,
+      Err(reason) => return self.fail(reason, &settings),
+    };
+    let text = self.services.apply_dictionary(&stt_out.text, &settings.dictionary);
+    let text = dictionary::apply_replacements(&text, &settings.replacements);
+    let transcript = self.services.sanitize(&text);
+    if transcript.is_empty() {
+      self.shared.apply(|m| m.finish(None));
+      self.pill.show(PillPhase::Hidden, None);
+      return;
+    }
+    if !limiter.allow(self.services.now()) {
+      return self.fail(format!("Rate limit reached: at most {RATE_LIMIT} voice commands per minute"), &settings);
+    }
+    if !self.shared.apply(Machine::execute) {
+      self.pill.show(PillPhase::Hidden, None);
+      return;
+    }
+    let id = format!("action-{}-{}", ACTION_SEQ.fetch_add(1, Ordering::Relaxed), self.services.now());
+    let payload = ActionRequestPayload {
+      id,
+      transcript: transcript.clone(),
+      default_page: settings.action_default_page.clone(),
+    };
+    match self.services.dispatch_action(&payload) {
+      Ok(outcome) if outcome.ok => {
+        let msg = if outcome.message.trim().is_empty() {
+          transcript
+        } else {
+          outcome.message
+        };
+        self.shared.apply(|m| m.finish(Some(msg.clone())));
+        self.pill.show(PillPhase::Done, Some(msg));
+      }
+      Ok(outcome) => {
+        let reason = if outcome.message.trim().is_empty() {
+          "Action failed".to_owned()
+        } else {
+          outcome.message
+        };
+        self.fail(reason, &settings);
+      }
+      Err(reason) => self.fail(reason, &settings),
+    }
+  }
 }
 
 #[cfg(test)]
@@ -532,6 +664,8 @@ mod tests {
     calls: Mutex<Vec<String>>,
     recorded: Mutex<Vec<DictationEventInput>>,
     paste_result: Mutex<Result<(), InsertError>>,
+    dispatched_actions: Mutex<Vec<ActionRequestPayload>>,
+    action_reply: Mutex<Result<ActionOutcome, String>>,
   }
 
   impl Fake {
@@ -552,6 +686,8 @@ mod tests {
         calls: Mutex::new(vec![]),
         recorded: Mutex::new(vec![]),
         paste_result: Mutex::new(Ok(())),
+        dispatched_actions: Mutex::new(vec![]),
+        action_reply: Mutex::new(Ok(ActionOutcome { ok: true, message: "Task created: hi".into() })),
       })
     }
     fn calls(&self) -> Vec<String> {
@@ -618,6 +754,10 @@ mod tests {
     }
     fn record_dictation(&self, event: &DictationEventInput) {
       self.recorded.lock().unwrap().push(event.clone());
+    }
+    fn dispatch_action(&self, payload: &ActionRequestPayload) -> Result<ActionOutcome, String> {
+      self.dispatched_actions.lock().unwrap().push(payload.clone());
+      self.action_reply.lock().unwrap().clone()
     }
   }
 
@@ -814,11 +954,13 @@ mod tests {
 
   struct FakePill {
     phases: Arc<Mutex<Vec<PillPhase>>>,
+    messages: Arc<Mutex<Vec<Option<String>>>>,
   }
 
   impl Pill for Arc<FakePill> {
-    fn show(&self, phase: PillPhase, _message: Option<String>) {
+    fn show(&self, phase: PillPhase, message: Option<String>) {
       self.phases.lock().unwrap().push(phase);
+      self.messages.lock().unwrap().push(message);
     }
   }
 
@@ -828,6 +970,7 @@ mod tests {
     media: Arc<FakeMedia>,
     media_log: Arc<Mutex<Vec<String>>>,
     pill_phases: Arc<Mutex<Vec<PillPhase>>>,
+    pill_messages: Arc<Mutex<Vec<Option<String>>>>,
     shared: Arc<Shared>,
     settings: Arc<Mutex<SystemVoiceSettings>>,
     last_paste: Arc<Mutex<Option<LastPaste>>>,
@@ -855,7 +998,8 @@ mod tests {
     let media_log = Arc::new(Mutex::new(vec![]));
     let media = Arc::new(FakeMedia { was_playing: std::sync::atomic::AtomicBool::new(false), log: media_log.clone() });
     let pill_phases = Arc::new(Mutex::new(vec![]));
-    let pill = Arc::new(FakePill { phases: pill_phases.clone() });
+    let pill_messages = Arc::new(Mutex::new(vec![]));
+    let pill = Arc::new(FakePill { phases: pill_phases.clone(), messages: pill_messages.clone() });
     let shared = Arc::new(Shared::new(Box::new(|| {})));
     let settings = Arc::new(Mutex::new(settings(true)));
     let last_paste = Arc::new(Mutex::new(None));
@@ -870,7 +1014,7 @@ mod tests {
       pill,
       timing: Timing { cap: Duration::from_millis(cap_ms), tail: Duration::ZERO, min_hold_ms: 250 },
     };
-    Rig { fake, log, media, media_log, pill_phases, shared, settings, last_paste, worker }
+    Rig { fake, log, media, media_log, pill_phases, pill_messages, shared, settings, last_paste, worker }
   }
 
   fn drive(rig: &Rig, events: &[HotkeyEvent]) {
@@ -1212,5 +1356,62 @@ mod tests {
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].0.contains("Use super casual tone."));
     assert!(prompts[0].0.contains("Translate the dictated text naturally into English."));
+  }
+
+  #[test]
+  fn action_hotkey_dispatches_transcript_and_shows_pill_message() {
+    let rig = rig(Routed::Dictate("ignored".into()), 5_000);
+    {
+      let mut s = rig.settings.lock().unwrap();
+      s.enabled = false;
+      s.action_enabled = true;
+      s.action_default_page = "Inbox Notes".into();
+    }
+    *rig.fake.action_reply.lock().unwrap() = Ok(ActionOutcome {
+      ok: true,
+      message: "Task created: Buy milk".into(),
+    });
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::ActionPressed).unwrap();
+    let fake = rig.fake.clone();
+    let releaser = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(50));
+      fake.clock.fetch_add(600, Ordering::SeqCst);
+      tx.send(HotkeyEvent::ActionReleased).unwrap();
+    });
+    rig.worker.run(rx);
+    releaser.join().unwrap();
+
+    let dispatched = rig.fake.dispatched_actions.lock().unwrap();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].transcript, "hi");
+    assert_eq!(dispatched[0].default_page, "Inbox Notes");
+    assert!(dispatched[0].id.starts_with("action-"));
+    assert_eq!(*rig.pill_phases.lock().unwrap(), vec![PillPhase::Listening, PillPhase::Transcribing, PillPhase::Done]);
+    assert_eq!(rig.pill_messages.lock().unwrap().last().cloned().flatten().as_deref(), Some("Task created: Buy milk"));
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert_eq!(rig.shared.with(|m| m.last_command().map(str::to_owned)).as_deref(), Some("Task created: Buy milk"));
+  }
+
+  #[test]
+  fn action_hotkey_ignored_when_disabled_and_reports_errors() {
+    let rig = rig(Routed::Dictate("ignored".into()), 5_000);
+    rig.settings.lock().unwrap().action_enabled = false;
+    drive(&rig, &[HotkeyEvent::ActionPressed, HotkeyEvent::ActionReleased]);
+    assert!(rig.fake.dispatched_actions.lock().unwrap().is_empty());
+
+    {
+      let mut s = rig.settings.lock().unwrap();
+      s.action_enabled = true;
+      s.trigger_mode = TriggerMode::Toggle;
+    }
+    *rig.fake.action_reply.lock().unwrap() = Ok(ActionOutcome {
+      ok: false,
+      message: "Page not found".into(),
+    });
+    drive(&rig, &[HotkeyEvent::ActionPressed, HotkeyEvent::ActionReleased, HotkeyEvent::ActionPressed]);
+    assert_eq!(rig.shared.state(), VoiceState::Error);
+    assert_eq!(rig.shared.with(|m| m.last_error().map(str::to_owned)).as_deref(), Some("Page not found"));
+    assert_eq!(rig.pill_phases.lock().unwrap().last().copied(), Some(PillPhase::Error));
   }
 }

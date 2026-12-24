@@ -64,6 +64,18 @@ fn default_true() -> bool {
   true
 }
 
+pub const DEFAULT_HOTKEY: &str = "Control+Shift+Space";
+pub const DEFAULT_ACTION_HOTKEY: &str = "Control+Shift+A";
+pub const DEFAULT_ACTION_PAGE: &str = "Quick Notes";
+
+fn default_action_hotkey() -> String {
+  DEFAULT_ACTION_HOTKEY.to_owned()
+}
+
+fn default_action_page() -> String {
+  DEFAULT_ACTION_PAGE.to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SystemVoiceSettings {
@@ -92,9 +104,12 @@ pub struct SystemVoiceSettings {
   pub self_correction_enabled: bool,
   pub translate_target_lang: String,
   pub custom_mode_prompts: HashMap<String, String>,
+  pub action_enabled: bool,
+  #[serde(default = "default_action_hotkey")]
+  pub action_hotkey: String,
+  #[serde(default = "default_action_page")]
+  pub action_default_page: String,
 }
-
-pub const DEFAULT_HOTKEY: &str = "Control+Shift+Space";
 
 impl Default for SystemVoiceSettings {
   fn default() -> Self {
@@ -121,6 +136,9 @@ impl Default for SystemVoiceSettings {
       self_correction_enabled: true,
       translate_target_lang: String::new(),
       custom_mode_prompts: HashMap::new(),
+      action_enabled: false,
+      action_hotkey: DEFAULT_ACTION_HOTKEY.to_owned(),
+      action_default_page: DEFAULT_ACTION_PAGE.to_owned(),
     }
   }
 }

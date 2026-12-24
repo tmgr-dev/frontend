@@ -158,7 +158,8 @@ probes!(
   system_voice_input_devices,
   system_voice_stats,
   system_voice_history_clear,
-  system_voice_set_in_app_voice_active
+  system_voice_set_in_app_voice_active,
+  system_voice_action_result
 );
 
 fn build_app() -> tauri::App<tauri::test::MockRuntime> {
@@ -1123,7 +1124,7 @@ fn system_voice_commands_are_allowed_for_main_and_manager_only() {
     .filter_map(|l| l.strip_suffix("\","))
     .filter(|c| c.starts_with("system_voice_"))
     .collect();
-  assert_eq!(commands.len(), 7, "{commands:?}");
+  assert_eq!(commands.len(), 8, "{commands:?}");
   for cmd in commands {
     assert!(child_call("main", cmd).is_ok(), "{cmd} on main child");
     assert!(child_call("manager", cmd).is_ok(), "{cmd} on manager child");

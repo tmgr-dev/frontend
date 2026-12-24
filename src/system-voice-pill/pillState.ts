@@ -28,8 +28,11 @@ export const pillLabel = (
 			return ru ? 'Слушаю…' : 'Listening…';
 		case 'transcribing':
 			return ru ? 'Расшифровываю…' : 'Transcribing…';
-		case 'done':
+		case 'done': {
+			const trimmed = message?.trim();
+			if (trimmed) return trimmed;
 			return ru ? 'Вставлено' : 'Inserted';
+		}
 		case 'error': {
 			const trimmed = message?.trim();
 			if (trimmed) return trimmed;
