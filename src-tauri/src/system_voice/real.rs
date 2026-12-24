@@ -55,6 +55,10 @@ impl<R: Runtime> Services for RealServices<R> {
     insert::frontmost()
   }
 
+  fn active_url(&self, front: &FrontApp) -> Option<String> {
+    insert::active_browser_url(front)
+  }
+
   fn selected_text(&self) -> Option<String> {
     insert::selected_text()
   }

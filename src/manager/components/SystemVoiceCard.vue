@@ -113,6 +113,42 @@
 			{{ $t('manager.systemVoice.hotkeyError', { error: status.hotkeyError }) }}
 		</p>
 
+		<div class="vt-row svc-trigger-row">
+			<span>{{ $t('manager.systemVoice.triggerMode') }}</span>
+			<div
+				class="svc-segmented svc-trigger-mode"
+				role="radiogroup"
+				:aria-label="$t('manager.systemVoice.triggerMode')"
+			>
+				<button
+					type="button"
+					role="radio"
+					data-mode="hold"
+					:aria-checked="systemVoice.settings.triggerMode === 'hold'"
+					:class="[
+						'svc-seg-btn',
+						{ active: systemVoice.settings.triggerMode === 'hold' },
+					]"
+					@click="onTriggerMode('hold')"
+				>
+					{{ $t('manager.systemVoice.triggerModeHold') }}
+				</button>
+				<button
+					type="button"
+					role="radio"
+					data-mode="toggle"
+					:aria-checked="systemVoice.settings.triggerMode === 'toggle'"
+					:class="[
+						'svc-seg-btn',
+						{ active: systemVoice.settings.triggerMode === 'toggle' },
+					]"
+					@click="onTriggerMode('toggle')"
+				>
+					{{ $t('manager.systemVoice.triggerModeToggle') }}
+				</button>
+			</div>
+		</div>
+
 		<label class="vt-row">
 			<input
 				class="svc-switch"
@@ -235,6 +271,7 @@
 		type SystemVoicePermission,
 		type SystemVoiceSettings,
 		type SystemVoiceStatus,
+		type TriggerMode,
 	} from '../stt/systemVoice';
 	import { sttModels } from '../stt/talkMode';
 	import SystemVoiceWizard from './SystemVoiceWizard.vue';
@@ -382,6 +419,10 @@
 				if (problem) return;
 				void this.save({ hotkey: accelerator });
 			},
+			onTriggerMode(mode: TriggerMode): void {
+				if (this.systemVoice.settings.triggerMode === mode) return;
+				void this.save({ triggerMode: mode });
+			},
 			onAliases(event: Event): void {
 				void this.save({
 					aliases: (event.target as HTMLTextAreaElement).value,
@@ -480,5 +521,30 @@
 	.svc-blocked {
 		width: 100%;
 		font-family: var(--mono, ui-monospace, monospace);
+	}
+	.svc-trigger-row {
+		justify-content: space-between;
+	}
+	.svc-segmented {
+		display: inline-flex;
+		border-radius: 7px;
+		border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+		overflow: hidden;
+		background: var(--bg-soft, rgba(255, 255, 255, 0.04));
+	}
+	.svc-seg-btn {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font-size: 12px;
+		padding: 4px 10px;
+		cursor: pointer;
+		opacity: 0.78;
+	}
+	.svc-seg-btn.active {
+		background: var(--accent, #3b82f6);
+		color: #fff;
+		opacity: 1;
+		font-weight: 600;
 	}
 </style>

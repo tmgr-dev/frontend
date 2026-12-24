@@ -14,6 +14,8 @@ export interface ReplacementRule {
 
 export type WritingMode = 'default' | 'chat' | 'code' | 'formal';
 
+export type TriggerMode = 'hold' | 'toggle';
+
 export interface AppModeOverride {
 	app: string;
 	mode: WritingMode;
@@ -22,6 +24,7 @@ export interface AppModeOverride {
 export interface SystemVoiceSettings {
 	enabled: boolean;
 	hotkey: string;
+	triggerMode: TriggerMode;
 	sendCommandEnabled: boolean;
 	switchCommandEnabled: boolean;
 	aliases: string;
@@ -79,10 +82,12 @@ const WRITING_MODES: ReadonlySet<WritingMode> = new Set([
 	'code',
 	'formal',
 ]);
+const TRIGGER_MODES: ReadonlySet<TriggerMode> = new Set(['hold', 'toggle']);
 
 export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	enabled: false,
 	hotkey: DEFAULT_HOTKEY,
+	triggerMode: 'hold',
 	sendCommandEnabled: false,
 	switchCommandEnabled: true,
 	aliases: '',
@@ -102,6 +107,9 @@ const isBoolean = (value: unknown): value is boolean =>
 
 const isWritingMode = (value: unknown): value is WritingMode =>
 	typeof value === 'string' && WRITING_MODES.has(value as WritingMode);
+
+const isTriggerMode = (value: unknown): value is TriggerMode =>
+	typeof value === 'string' && TRIGGER_MODES.has(value as TriggerMode);
 
 const sanitizeHotkey = (value: unknown, fallback: string): string => {
 	if (typeof value !== 'string') return fallback;
@@ -186,6 +194,9 @@ export const sanitizeSystemVoiceSettings = (
 	return {
 		enabled: isBoolean(src.enabled) ? src.enabled : base.enabled,
 		hotkey: sanitizeHotkey(src.hotkey, base.hotkey),
+		triggerMode: isTriggerMode(src.triggerMode)
+			? src.triggerMode
+			: base.triggerMode,
 		sendCommandEnabled: isBoolean(src.sendCommandEnabled)
 			? src.sendCommandEnabled
 			: base.sendCommandEnabled,

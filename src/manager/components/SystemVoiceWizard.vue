@@ -318,6 +318,44 @@
 				}}
 			</p>
 
+			<div class="svw-field">
+				<span class="svw-field-label">{{
+					$t('manager.systemVoice.triggerMode')
+				}}</span>
+				<div
+					class="svw-segmented svw-trigger-mode"
+					role="radiogroup"
+					:aria-label="$t('manager.systemVoice.triggerMode')"
+				>
+					<button
+						type="button"
+						role="radio"
+						data-mode="hold"
+						:aria-checked="systemVoice.settings.triggerMode === 'hold'"
+						:class="[
+							'svw-seg-btn',
+							{ active: systemVoice.settings.triggerMode === 'hold' },
+						]"
+						@click="onTriggerMode('hold')"
+					>
+						{{ $t('manager.systemVoice.triggerModeHold') }}
+					</button>
+					<button
+						type="button"
+						role="radio"
+						data-mode="toggle"
+						:aria-checked="systemVoice.settings.triggerMode === 'toggle'"
+						:class="[
+							'svw-seg-btn',
+							{ active: systemVoice.settings.triggerMode === 'toggle' },
+						]"
+						@click="onTriggerMode('toggle')"
+					>
+						{{ $t('manager.systemVoice.triggerModeToggle') }}
+					</button>
+				</div>
+			</div>
+
 			<label class="vt-row svw-pause-row">
 				<input
 					class="svw-pause-media"
@@ -338,9 +376,14 @@
 			<div class="svw-instruction-row">
 				<p class="svw-instruction">
 					{{
-						$t('manager.systemVoice.wizard.step4.instruction', {
-							hotkey: systemVoice.settings.hotkey,
-						})
+						$t(
+							systemVoice.settings.triggerMode === 'toggle'
+								? 'manager.systemVoice.wizard.step4.instructionToggle'
+								: 'manager.systemVoice.wizard.step4.instruction',
+							{
+								hotkey: systemVoice.settings.hotkey,
+							},
+						)
 					}}
 				</p>
 				<span
@@ -444,6 +487,7 @@
 		type SystemVoiceSettings,
 		type SystemVoiceState,
 		type SystemVoiceStatus,
+		type TriggerMode,
 	} from '../stt/systemVoice';
 	import {
 		sttDenoiser,
@@ -678,6 +722,10 @@
 				this.hotkeyProblem = problem;
 				if (problem) return;
 				void this.save({ hotkey: accelerator });
+			},
+			onTriggerMode(mode: TriggerMode): void {
+				if (this.systemVoice.settings.triggerMode === mode) return;
+				void this.save({ triggerMode: mode });
 			},
 			finish(): void {
 				try {
@@ -974,5 +1022,28 @@
 		align-items: center;
 		gap: 8px;
 		margin-left: auto;
+	}
+	.svw-segmented {
+		display: inline-flex;
+		align-self: flex-start;
+		border-radius: 7px;
+		border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+		overflow: hidden;
+		background: var(--bg-soft, rgba(255, 255, 255, 0.04));
+	}
+	.svw-seg-btn {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font-size: 12px;
+		padding: 5px 12px;
+		cursor: pointer;
+		opacity: 0.78;
+	}
+	.svw-seg-btn.active {
+		background: var(--accent, #3b82f6);
+		color: #fff;
+		opacity: 1;
+		font-weight: 600;
 	}
 </style>

@@ -86,7 +86,7 @@ pub fn save<R: Runtime>(app: &AppHandle<R>, settings: &SystemVoiceSettings) -> R
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::system_voice::types::{AppModeOverride, DictEntry, ReplacementRule, WritingMode};
+  use crate::system_voice::types::{AppModeOverride, DictEntry, ReplacementRule, TriggerMode, WritingMode};
 
   #[test]
   fn the_full_snapshot_round_trips_through_the_file() {
@@ -95,6 +95,7 @@ mod tests {
     let settings = SystemVoiceSettings {
       enabled: true,
       hotkey: "Command+Shift+K".into(),
+      trigger_mode: TriggerMode::Toggle,
       send_command_enabled: true,
       aliases: "telegram = телеграм".into(),
       blocked_apps: vec!["com.1password.1password".into()],
@@ -129,6 +130,7 @@ mod tests {
     let loaded = load_from(&file);
     assert!(loaded.enabled);
     assert!(loaded.pause_media_during_dictation);
+    assert_eq!(loaded.trigger_mode, TriggerMode::Hold);
 
     let disabled = SystemVoiceSettings { pause_media_during_dictation: false, ..SystemVoiceSettings::default() };
     save_to(&file, &disabled).unwrap();

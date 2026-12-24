@@ -16,6 +16,14 @@ pub struct ReplacementRule {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum TriggerMode {
+  #[default]
+  Hold,
+  Toggle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum WritingMode {
   #[default]
   Default,
@@ -40,6 +48,7 @@ fn default_true() -> bool {
 pub struct SystemVoiceSettings {
   pub enabled: bool,
   pub hotkey: String,
+  pub trigger_mode: TriggerMode,
   pub send_command_enabled: bool,
   pub switch_command_enabled: bool,
   pub aliases: String,
@@ -64,6 +73,7 @@ impl Default for SystemVoiceSettings {
     Self {
       enabled: false,
       hotkey: DEFAULT_HOTKEY.to_owned(),
+      trigger_mode: TriggerMode::Hold,
       send_command_enabled: false,
       switch_command_enabled: true,
       aliases: String::new(),

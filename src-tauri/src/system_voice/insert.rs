@@ -194,7 +194,8 @@ pub(crate) fn undo_with(
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-  accessibility_trusted, frontmost, paste_text, press_enter, request_accessibility, selected_text, undo_paste, v_key_code,
+  accessibility_trusted, active_browser_url, frontmost, paste_text, press_enter, request_accessibility, selected_text, undo_paste,
+  v_key_code,
 };
 
 #[cfg(test)]

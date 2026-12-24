@@ -13,7 +13,7 @@ use super::pill::PillPhase;
 use super::router::{RouteOptions, Routed};
 use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
 use super::stats::{count_words, now_epoch_ms, DictationEventInput};
-use super::types::{DictEntry, SystemVoiceSettings};
+use super::types::{DictEntry, SystemVoiceSettings, TriggerMode};
 
 pub const OWN_BUNDLE_ID: &str = "dev.tmgr.desktop";
 pub const MIN_SPEECH_MS: u32 = 250;
@@ -122,6 +122,9 @@ pub trait Services: Send + Sync {
   fn paste(&self, text: &str, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
   fn enter(&self, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
   fn frontmost(&self) -> Option<FrontApp>;
+  fn active_url(&self, _front: &FrontApp) -> Option<String> {
+    None
+  }
   fn selected_text(&self) -> Option<String>;
   fn post_process(&self, system_prompt: &str, user_prompt: &str) -> Result<Option<String>, String>;
   fn now(&self) -> u64;
@@ -209,6 +212,11 @@ pub fn process(
     return Ok(Outcome::Skipped);
   }
   let initial_front = svc.frontmost().filter(|f| f.pid == release_pid);
+  let active_url = if settings.auto_modes_enabled {
+    initial_front.as_ref().and_then(|f| svc.active_url(f))
+  } else {
+    None
+  };
   let selected = if settings.selected_text_rewrite_enabled && initial_front.is_some() {
     svc.selected_text().filter(|s| !s.trim().is_empty())
   } else {
@@ -269,7 +277,13 @@ pub fn process(
         .as_ref()
         .map(|f| (f.bundle_id.as_str(), f.app_name.as_str()))
         .unwrap_or(("", ""));
-      let mode = modes::resolve_mode(bundle_id, app_name, settings.auto_modes_enabled, &settings.app_mode_overrides);
+      let mode = modes::resolve_mode(
+        bundle_id,
+        app_name,
+        active_url.as_deref(),
+        settings.auto_modes_enabled,
+        &settings.app_mode_overrides,
+      );
       let final_text = if let Some(ref sel) = selected.filter(|_| looks_like_rewrite_instruction(&clean)) {
         let sys = modes::build_rewrite_system_prompt(mode, &settings.dictionary_terms);
         let usr = modes::build_rewrite_user_prompt(sel, &clean);
@@ -399,10 +413,14 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
     }
     let pressed_at = self.services.now();
     let deadline = Instant::now() + self.timing.cap;
+    let stop_event = match settings.trigger_mode {
+      TriggerMode::Hold => HotkeyEvent::Released,
+      TriggerMode::Toggle => HotkeyEvent::Pressed,
+    };
     loop {
       match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(HotkeyEvent::Released) => break,
-        Ok(HotkeyEvent::Pressed) => {}
+        Ok(ev) if ev == stop_event => break,
+        Ok(_) => {}
         Err(RecvTimeoutError::Timeout) => {
           take.cancel();
           return self.fail(format!("Recording exceeded {} s and was cancelled", self.timing.cap.as_secs()), &settings);
@@ -414,7 +432,9 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
         }
       }
     }
-    if self.services.now().saturating_sub(pressed_at) < self.timing.min_hold_ms {
+    if settings.trigger_mode == TriggerMode::Hold
+      && self.services.now().saturating_sub(pressed_at) < self.timing.min_hold_ms
+    {
       take.cancel();
       self.shared.apply(|m| m.finish(None));
       self.pill.show(PillPhase::Hidden, None);
@@ -478,6 +498,7 @@ mod tests {
     front_pid: AtomicU64,
     front_bundle: Mutex<String>,
     front_name: Mutex<String>,
+    front_url: Mutex<Option<String>>,
     selected: Mutex<Option<String>>,
     llm_reply: Mutex<Option<String>>,
     llm_prompts: Mutex<Vec<(String, String)>>,
@@ -496,6 +517,7 @@ mod tests {
         front_pid: AtomicU64::new(100),
         front_bundle: Mutex::new("com.example.app".to_owned()),
         front_name: Mutex::new("Example".to_owned()),
+        front_url: Mutex::new(None),
         selected: Mutex::new(None),
         llm_reply: Mutex::new(None),
         llm_prompts: Mutex::new(vec![]),
@@ -550,6 +572,9 @@ mod tests {
       };
       let app_name = self.front_name.lock().unwrap().clone();
       Some(FrontApp { pid, bundle_id, app_name })
+    }
+    fn active_url(&self, _: &FrontApp) -> Option<String> {
+      self.front_url.lock().unwrap().clone()
     }
     fn selected_text(&self) -> Option<String> {
       self.selected.lock().unwrap().clone()
@@ -858,6 +883,39 @@ mod tests {
     assert!(rig.fake.calls().is_empty());
     assert_eq!(rig.shared.state(), VoiceState::Idle);
     assert!(rig.log.lock().unwrap().contains(&"cancel".to_owned()));
+  }
+
+  #[test]
+  fn toggle_mode_starts_on_first_tap_and_stops_on_second_tap() {
+    let rig = rig(Routed::Dictate("hands free".into()), 5_000);
+    rig.settings.lock().unwrap().trigger_mode = TriggerMode::Toggle;
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    tx.send(HotkeyEvent::Released).unwrap();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    tx.send(HotkeyEvent::Released).unwrap();
+    drop(tx);
+    rig.worker.run(rx);
+    assert_eq!(rig.fake.calls(), vec!["paste hands free"]);
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert_eq!(rig.shared.with(|m| m.last_command().map(str::to_owned)), Some("hands free".into()));
+    assert_eq!(rig.last_paste.lock().unwrap().as_ref().map(|p| p.pid), Some(100));
+    assert_eq!(*rig.log.lock().unwrap(), vec!["Start", "finish", "Stop"]);
+  }
+
+  #[test]
+  fn browser_url_mode_is_passed_into_llm_post_processing() {
+    let fake = Fake::new(Routed::Dictate("fix bug in pull request".into()));
+    *fake.front_bundle.lock().unwrap() = "com.google.Chrome".into();
+    *fake.front_name.lock().unwrap() = "Google Chrome".into();
+    *fake.front_url.lock().unwrap() = Some("https://github.com/tmgr-dev/frontend/pull/1".into());
+    *fake.llm_reply.lock().unwrap() = Some("Fix bug in pull request".into());
+    let s = SystemVoiceSettings { auto_modes_enabled: true, ..settings(false) };
+    let out = run(&fake, &s, speech(), &stt("fix bug in pull request"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(out, Outcome::Done { command: "Fix bug in pull request".into(), pasted_pid: Some(100) });
+    let prompts = fake.llm_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].0.contains("Mode: Code / Terminal"));
   }
 
   #[test]

@@ -103,7 +103,85 @@ const FORMAL_APP_NAMES: &[&str] = &[
   "mimestream",
 ];
 
-pub fn detect_mode(bundle_id: &str, app_name: &str) -> WritingMode {
+const FORMAL_URL_DOMAINS: &[&str] = &[
+  "mail.google.com",
+  "outlook.live.com",
+  "outlook.office.com",
+  "atlassian.net",
+  "jira.",
+  "linear.app",
+  "notion.so",
+  "docs.google.com",
+];
+
+const CODE_URL_DOMAINS: &[&str] = &[
+  "github.com",
+  "gitlab.com",
+  "bitbucket.org",
+  "stackoverflow.com",
+  "localhost",
+  "127.0.0.1",
+];
+
+const CHAT_URL_DOMAINS: &[&str] = &[
+  "web.telegram.org",
+  "app.slack.com",
+  "discord.com",
+  "web.whatsapp.com",
+  "messenger.com",
+  "x.com",
+  "twitter.com",
+];
+
+pub fn extract_url_host(raw: &str) -> Option<String> {
+  let trimmed = raw.trim();
+  let rest = trimmed
+    .strip_prefix("https://")
+    .or_else(|| trimmed.strip_prefix("http://"))?;
+  let authority = rest.split(['/', '?', '#']).next()?;
+  let host_port = authority.rsplit('@').next()?;
+  let host = if host_port.starts_with('[') {
+    host_port
+      .strip_prefix('[')?
+      .split(']')
+      .next()?
+  } else {
+    host_port.split(':').next()?
+  };
+  let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+  if normalized.is_empty() || normalized.chars().any(char::is_whitespace) {
+    return None;
+  }
+  Some(normalized)
+}
+
+fn host_matches_rule(host: &str, rule: &str) -> bool {
+  if rule.ends_with('.') {
+    host.starts_with(rule) || host.contains(&format!(".{rule}"))
+  } else {
+    host == rule || host.ends_with(&format!(".{rule}"))
+  }
+}
+
+fn detect_url_mode(active_url: Option<&str>) -> Option<WritingMode> {
+  let host = active_url.and_then(extract_url_host)?;
+  if FORMAL_URL_DOMAINS.iter().any(|rule| host_matches_rule(&host, rule)) {
+    return Some(WritingMode::Formal);
+  }
+  if CODE_URL_DOMAINS.iter().any(|rule| host_matches_rule(&host, rule)) {
+    return Some(WritingMode::Code);
+  }
+  if CHAT_URL_DOMAINS.iter().any(|rule| host_matches_rule(&host, rule)) {
+    return Some(WritingMode::Chat);
+  }
+  None
+}
+
+pub fn detect_mode(bundle_id: &str, app_name: &str, active_url: Option<&str>) -> WritingMode {
+  if let Some(mode) = detect_url_mode(active_url) {
+    return mode;
+  }
+
   let bid = bundle_id.trim().to_lowercase();
   if !bid.is_empty() {
     if CHAT_BUNDLE_IDS.contains(&bid.as_str()) {
@@ -136,6 +214,7 @@ pub fn detect_mode(bundle_id: &str, app_name: &str) -> WritingMode {
 pub fn resolve_mode(
   bundle_id: &str,
   app_name: &str,
+  active_url: Option<&str>,
   auto_enabled: bool,
   overrides: &[AppModeOverride],
 ) -> WritingMode {
@@ -144,16 +223,25 @@ pub fn resolve_mode(
   }
   let bid = bundle_id.trim().to_lowercase();
   let name = app_name.trim().to_lowercase();
+  let url_host = active_url.and_then(extract_url_host);
+  let url_lower = active_url.map(|u| u.trim().to_ascii_lowercase());
   for ov in overrides {
     let target = ov.app.trim().to_lowercase();
     if target.is_empty() {
       continue;
     }
-    if (!bid.is_empty() && bid == target) || (!name.is_empty() && name == target) {
+    let app_matched = (!bid.is_empty() && bid == target) || (!name.is_empty() && name == target);
+    let url_matched = url_host
+      .as_deref()
+      .is_some_and(|h| host_matches_rule(h, &target))
+      || url_lower
+        .as_deref()
+        .is_some_and(|u| !u.is_empty() && u.contains(&target));
+    if app_matched || url_matched {
       return ov.mode;
     }
   }
-  detect_mode(bundle_id, app_name)
+  detect_mode(bundle_id, app_name, active_url)
 }
 
 pub fn mode_instruction(mode: WritingMode) -> &'static str {
@@ -211,44 +299,113 @@ mod tests {
 
   #[test]
   fn detects_chat_code_formal_and_unknown_by_bundle_id() {
-    assert_eq!(detect_mode("ru.keepcoder.Telegram", ""), WritingMode::Chat);
-    assert_eq!(detect_mode("com.tinyspeck.slackmacgap", ""), WritingMode::Chat);
-    assert_eq!(detect_mode("com.hnc.Discord", ""), WritingMode::Chat);
-    assert_eq!(detect_mode("com.todesktop.230313mzl4w4u92", ""), WritingMode::Code);
-    assert_eq!(detect_mode("com.microsoft.VSCode", ""), WritingMode::Code);
-    assert_eq!(detect_mode("com.mitchellh.ghostty", ""), WritingMode::Code);
-    assert_eq!(detect_mode("com.jetbrains.intellij", ""), WritingMode::Code);
-    assert_eq!(detect_mode("com.apple.mail", ""), WritingMode::Formal);
-    assert_eq!(detect_mode("notion.id", ""), WritingMode::Formal);
-    assert_eq!(detect_mode("com.linear", ""), WritingMode::Formal);
-    assert_eq!(detect_mode("com.example.UnknownApp", ""), WritingMode::Default);
+    assert_eq!(detect_mode("ru.keepcoder.Telegram", "", None), WritingMode::Chat);
+    assert_eq!(detect_mode("com.tinyspeck.slackmacgap", "", None), WritingMode::Chat);
+    assert_eq!(detect_mode("com.hnc.Discord", "", None), WritingMode::Chat);
+    assert_eq!(detect_mode("com.todesktop.230313mzl4w4u92", "", None), WritingMode::Code);
+    assert_eq!(detect_mode("com.microsoft.VSCode", "", None), WritingMode::Code);
+    assert_eq!(detect_mode("com.mitchellh.ghostty", "", None), WritingMode::Code);
+    assert_eq!(detect_mode("com.jetbrains.intellij", "", None), WritingMode::Code);
+    assert_eq!(detect_mode("com.apple.mail", "", None), WritingMode::Formal);
+    assert_eq!(detect_mode("notion.id", "", None), WritingMode::Formal);
+    assert_eq!(detect_mode("com.linear", "", None), WritingMode::Formal);
+    assert_eq!(detect_mode("com.example.UnknownApp", "", None), WritingMode::Default);
   }
 
   #[test]
   fn falls_back_to_app_name_when_bundle_id_unknown() {
-    assert_eq!(detect_mode("", "Telegram"), WritingMode::Chat);
-    assert_eq!(detect_mode("com.unknown", "Cursor"), WritingMode::Code);
-    assert_eq!(detect_mode("", "Mail"), WritingMode::Formal);
-    assert_eq!(detect_mode("", "Почта"), WritingMode::Formal);
-    assert_eq!(detect_mode("", "Random App"), WritingMode::Default);
+    assert_eq!(detect_mode("", "Telegram", None), WritingMode::Chat);
+    assert_eq!(detect_mode("com.unknown", "Cursor", None), WritingMode::Code);
+    assert_eq!(detect_mode("", "Mail", None), WritingMode::Formal);
+    assert_eq!(detect_mode("", "Почта", None), WritingMode::Formal);
+    assert_eq!(detect_mode("", "Random App", None), WritingMode::Default);
   }
 
   #[test]
-  fn resolve_mode_respects_auto_flag_and_user_overrides() {
-    let overrides = vec![
-      AppModeOverride { app: "ru.keepcoder.Telegram".into(), mode: WritingMode::Formal },
-      AppModeOverride { app: "Safari".into(), mode: WritingMode::Chat },
-    ];
+  fn detects_browser_url_domains_for_formal_code_and_chat() {
     assert_eq!(
-      resolve_mode("ru.keepcoder.Telegram", "Telegram", true, &overrides),
+      detect_mode("com.google.Chrome", "Google Chrome", Some("https://mail.google.com/mail/u/0/#inbox")),
       WritingMode::Formal
     );
     assert_eq!(
-      resolve_mode("com.apple.Safari", "Safari", true, &overrides),
+      detect_mode("com.apple.Safari", "Safari", Some("https://acme.atlassian.net/browse/TMGR-42")),
+      WritingMode::Formal
+    );
+    assert_eq!(
+      detect_mode("company.thebrowser.Browser", "Arc", Some("https://jira.internal.corp/issues")),
+      WritingMode::Formal
+    );
+    assert_eq!(
+      detect_mode("com.google.Chrome", "Google Chrome", Some("https://docs.google.com/document/d/1")),
+      WritingMode::Formal
+    );
+    assert_eq!(
+      detect_mode("com.google.Chrome", "Google Chrome", Some("https://github.com/tmgr-dev/frontend/pulls")),
+      WritingMode::Code
+    );
+    assert_eq!(
+      detect_mode("com.google.Chrome", "Google Chrome", Some("http://localhost:5173/settings")),
+      WritingMode::Code
+    );
+    assert_eq!(
+      detect_mode("com.google.Chrome", "Google Chrome", Some("http://127.0.0.1:8080/api")),
+      WritingMode::Code
+    );
+    assert_eq!(
+      detect_mode("com.google.Chrome", "Google Chrome", Some("https://web.telegram.org/k/")),
       WritingMode::Chat
     );
     assert_eq!(
-      resolve_mode("ru.keepcoder.Telegram", "Telegram", false, &overrides),
+      detect_mode("com.google.Chrome", "Google Chrome", Some("https://app.slack.com/client/T1/C1")),
+      WritingMode::Chat
+    );
+    assert_eq!(
+      detect_mode("com.google.Chrome", "Google Chrome", Some("https://x.com/home")),
+      WritingMode::Chat
+    );
+  }
+
+  #[test]
+  fn malformed_or_empty_urls_fall_back_to_app_or_default() {
+    for bad in ["", "   ", "not a url", "about:blank", "chrome://settings", "file:///tmp/a.txt"] {
+      assert_eq!(detect_mode("com.google.Chrome", "Google Chrome", Some(bad)), WritingMode::Default);
+      assert_eq!(detect_mode("ru.keepcoder.Telegram", "Telegram", Some(bad)), WritingMode::Chat);
+    }
+  }
+
+  #[test]
+  fn resolve_mode_respects_auto_flag_and_user_overrides_including_domains() {
+    let overrides = vec![
+      AppModeOverride { app: "ru.keepcoder.Telegram".into(), mode: WritingMode::Formal },
+      AppModeOverride { app: "jira.example.com".into(), mode: WritingMode::Chat },
+      AppModeOverride { app: "Safari".into(), mode: WritingMode::Chat },
+    ];
+    assert_eq!(
+      resolve_mode("ru.keepcoder.Telegram", "Telegram", None, true, &overrides),
+      WritingMode::Formal
+    );
+    assert_eq!(
+      resolve_mode("com.apple.Safari", "Safari", None, true, &overrides),
+      WritingMode::Chat
+    );
+    assert_eq!(
+      resolve_mode(
+        "com.google.Chrome",
+        "Google Chrome",
+        Some("https://jira.example.com/browse/OPS-1"),
+        true,
+        &overrides,
+      ),
+      WritingMode::Chat
+    );
+    assert_eq!(
+      resolve_mode(
+        "com.google.Chrome",
+        "Google Chrome",
+        Some("https://github.com/tmgr-dev/frontend"),
+        false,
+        &overrides,
+      ),
       WritingMode::Default
     );
   }

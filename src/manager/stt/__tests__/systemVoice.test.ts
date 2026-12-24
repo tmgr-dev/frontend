@@ -22,6 +22,7 @@ describe('system voice settings defaults', () => {
 		expect(defaultSystemVoiceSettings()).toEqual({
 			enabled: false,
 			hotkey: 'Control+Shift+Space',
+			triggerMode: 'hold',
 			sendCommandEnabled: false,
 			switchCommandEnabled: true,
 			aliases: '',
@@ -52,6 +53,7 @@ describe('sanitizeSystemVoiceSettings', () => {
 		const out = sanitizeSystemVoiceSettings({
 			enabled: true,
 			hotkey: 'Command+Alt+K',
+			triggerMode: 'toggle',
 			sendCommandEnabled: true,
 			switchCommandEnabled: false,
 			aliases: 'Telegram = телеграм',
@@ -68,6 +70,7 @@ describe('sanitizeSystemVoiceSettings', () => {
 		expect(out).toEqual({
 			enabled: true,
 			hotkey: 'Command+Alt+K',
+			triggerMode: 'toggle',
 			sendCommandEnabled: true,
 			switchCommandEnabled: false,
 			aliases: 'Telegram = телеграм',
@@ -86,6 +89,7 @@ describe('sanitizeSystemVoiceSettings', () => {
 	it('falls back per field on wrong types', () => {
 		const out = sanitizeSystemVoiceSettings({
 			enabled: 'yes',
+			triggerMode: 'invalid',
 			sendCommandEnabled: 1,
 			switchCommandEnabled: null,
 			cues: 'no',

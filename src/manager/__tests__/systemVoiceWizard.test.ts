@@ -401,7 +401,47 @@ describe('SystemVoiceWizard.vue', () => {
 		pauseBox.dispatchEvent(new Event('change'));
 		await flush();
 		expect(systemVoice.settings.pauseMediaDuringDictation).toBe(false);
+
+		const toggleBtn = root.querySelector(
+			'.svw-trigger-mode [data-mode="toggle"]',
+		) as HTMLButtonElement;
+		toggleBtn.click();
+		await flush();
+		expect(systemVoice.settings.triggerMode).toBe('toggle');
+		expect(invoke).toHaveBeenCalledWith(
+			'system_voice_apply',
+			expect.objectContaining({
+				settings: expect.objectContaining({ triggerMode: 'toggle' }),
+			}),
+		);
 		unmount();
+	});
+
+	it('updates Step 4 prompt dynamically for toggle mode and persists trigger mode in SystemVoiceCard', async () => {
+		systemVoice.update({
+			enabled: true,
+			hotkey: 'Control+Shift+L',
+			triggerMode: 'toggle',
+		});
+		const { root, unmount } = await mountWizard({
+			locale: 'en',
+			status: makeStatus(),
+		});
+		(root.querySelector('[data-step="4"]') as HTMLButtonElement).click();
+		await flush();
+		expect(root.querySelector('.svw-instruction')?.textContent).toContain(
+			'Tap Control+Shift+L to start',
+		);
+		unmount();
+
+		const card = await mountCard('en');
+		const holdBtn = card.root.querySelector(
+			'.svc-trigger-mode [data-mode="hold"]',
+		) as HTMLButtonElement;
+		holdBtn.click();
+		await flush();
+		expect(systemVoice.settings.triggerMode).toBe('hold');
+		card.unmount();
 	});
 
 	it('runs Step 4 live sandbox, tracks live state, detects dictated text, and marks completed on Finish', async () => {

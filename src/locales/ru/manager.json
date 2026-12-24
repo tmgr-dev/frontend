@@ -647,6 +647,9 @@
 		"hotkeyNeedsModifier": "Добавьте клавишу-модификатор: Control, Option, Shift или Command.",
 		"hotkeyReserved": "Это сочетание зарезервировано macOS или TMGR.",
 		"hotkeyError": "Не удалось зарегистрировать горячую клавишу: {error}",
+		"triggerMode": "Режим активации",
+		"triggerModeHold": "Удерживать",
+		"triggerModeToggle": "Нажать старт/стоп",
 		"switchApps": "Переключать приложения голосом («переключись на Telegram»)",
 		"sendCommand": "Нажимать Enter голосом",
 		"sendCommandHint": "Реагирует только на точные слова «send», «enter» или «отправить», сказанные отдельно. По умолчанию выключено.",
@@ -685,7 +688,7 @@
 			"replacementFromPlaceholder": "Что сказали",
 			"replacementToPlaceholder": "На что заменить",
 			"autoModesTitle": "Контекстные режимы по приложению",
-			"autoModesHint": "Автоматически подбирает стиль обработки Voice LLM под активное приложение.",
+			"autoModesHint": "Автоматически подбирает стиль обработки Voice LLM под активное приложение или URL вкладки браузера (например, gmail.com, github.com, web.telegram.org).",
 			"modes": {
 				"chat": {
 					"name": "Чат",
@@ -757,6 +760,7 @@
 				"title": "Попробуй прямо сейчас!",
 				"subtitle": "Проверь диктовку прямо здесь, прежде чем использовать в других приложениях.",
 				"instruction": "Зажми {hotkey}, скажи пару слов и отпусти",
+				"instructionToggle": "Нажми {hotkey} для старта, скажи пару слов и нажми {hotkey} снова для остановки",
 				"sandboxPlaceholder": "Надиктованный текст появится здесь…",
 				"notEnabledHint": "Системный голос сейчас выключен.",
 				"enableNow": "Включить",

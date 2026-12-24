@@ -10,6 +10,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
 use objc2_foundation::{NSArray, NSData, NSString};
 use std::ffi::c_void;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -25,6 +27,8 @@ const MODIFIER_MASK: u64 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000 | 0x0010_0000
 const PLAIN_TEXT: &str = "public.utf8-plain-text";
 const TRANSIENT: &str = "org.nspasteboard.TransientType";
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
+const BROWSER_URL_TIMEOUT: Duration = Duration::from_millis(200);
+const BROWSER_URL_POLL: Duration = Duration::from_millis(10);
 
 type AxError = i32;
 
@@ -81,6 +85,77 @@ pub fn frontmost() -> Option<FrontApp> {
     bundle_id: app.bundleIdentifier().map(|b| b.to_string()).unwrap_or_default(),
     app_name: app.localizedName().map(|n| n.to_string()).unwrap_or_default(),
   })
+}
+
+fn browser_applescript(bundle_id: &str, app_name: &str) -> Option<&'static str> {
+  let bid = bundle_id.trim().to_ascii_lowercase();
+  let name = app_name.trim().to_ascii_lowercase();
+  if bid == "com.apple.safari" || name == "safari" {
+    return Some(r#"tell application "Safari" to get URL of front document"#);
+  }
+  if bid == "com.google.chrome" || name == "google chrome" {
+    return Some(r#"tell application "Google Chrome" to get URL of active tab of front window"#);
+  }
+  if bid == "company.thebrowser.browser" || name == "arc" {
+    return Some(r#"tell application "Arc" to get URL of active tab of front window"#);
+  }
+  if bid == "com.brave.browser" || name == "brave browser" {
+    return Some(r#"tell application "Brave Browser" to get URL of active tab of front window"#);
+  }
+  if bid == "com.microsoft.edgemac" || name == "microsoft edge" {
+    return Some(r#"tell application "Microsoft Edge" to get URL of active tab of front window"#);
+  }
+  if bid == "org.chromium.chromium" || name == "chromium" {
+    return Some(r#"tell application "Chromium" to get URL of active tab of front window"#);
+  }
+  if bid == "com.operasoftware.opera" || name == "opera" {
+    return Some(r#"tell application "Opera" to get URL of active tab of front window"#);
+  }
+  if bid == "com.vivaldi.vivaldi" || name == "vivaldi" {
+    return Some(r#"tell application "Vivaldi" to get URL of active tab of front window"#);
+  }
+  if bid == "company.thebrowser.dia" || name == "dia" {
+    return Some(r#"tell application "Dia" to get URL of active tab of front window"#);
+  }
+  None
+}
+
+pub fn active_browser_url(front: &FrontApp) -> Option<String> {
+  let script = browser_applescript(&front.bundle_id, &front.app_name)?;
+  let mut child = Command::new("/usr/bin/osascript")
+    .args(["-e", script])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()
+    .ok()?;
+  let deadline = Instant::now() + BROWSER_URL_TIMEOUT;
+  loop {
+    match child.try_wait() {
+      Ok(Some(status)) => {
+        if !status.success() {
+          return None;
+        }
+        let mut out = String::new();
+        child.stdout.take()?.read_to_string(&mut out).ok()?;
+        let trimmed = out.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+      }
+      Ok(None) => {
+        if Instant::now() >= deadline {
+          let _ = child.kill();
+          let _ = child.wait();
+          return None;
+        }
+        std::thread::sleep(BROWSER_URL_POLL);
+      }
+      Err(_) => {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+      }
+    }
+  }
 }
 
 fn ax_string(element: CFTypeRef, attribute: &str) -> Option<String> {

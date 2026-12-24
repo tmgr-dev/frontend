@@ -1621,6 +1621,9 @@
 		"hotkeyNeedsModifier": "Add a modifier key: Control, Option, Shift or Command.",
 		"hotkeyReserved": "This combination is reserved by macOS or TMGR.",
 		"hotkeyError": "The hotkey could not be registered: {error}",
+		"triggerMode": "Trigger mode",
+		"triggerModeHold": "Hold to talk",
+		"triggerModeToggle": "Tap to toggle",
 		"switchApps": "Switch apps by voice (\"switch to Telegram\")",
 		"sendCommand": "Press Enter by voice",
 		"sendCommandHint": "Reacts only to the exact words \"send\", \"enter\" or \"отправить\" said alone. Off by default.",
@@ -1659,7 +1662,7 @@
 			"replacementFromPlaceholder": "Spoken phrase",
 			"replacementToPlaceholder": "Replacement text",
 			"autoModesTitle": "Context-aware app modes",
-			"autoModesHint": "Automatically adjusts Voice LLM cleanup style based on the active app.",
+			"autoModesHint": "Automatically adjusts Voice LLM cleanup style based on the active app or browser tab URL (e.g. gmail.com, github.com, web.telegram.org).",
 			"modes": {
 				"chat": {
 					"name": "Chat",
@@ -1731,6 +1734,7 @@
 				"title": "Try it now!",
 				"subtitle": "Test dictation right here before using it in other apps.",
 				"instruction": "Hold {hotkey}, say a few words, and release",
+				"instructionToggle": "Tap {hotkey} to start, say a few words, and tap {hotkey} again to stop",
 				"sandboxPlaceholder": "Your dictated text will appear here…",
 				"notEnabledHint": "System voice is currently off.",
 				"enableNow": "Enable now",
