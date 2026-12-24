@@ -1,3 +1,9 @@
+## 0.9.366 — 2026-12-24
+
+- System-Wide Voice inside TMGR Desktop: allow the global dictation hotkey to work inside TMGR Desktop itself (Manager Chat composer, task forms, comments, search inputs) while automatically suppressing it whenever an in-app voice session (Hands-Free Talk, in-app PTT, Walk Mode, or Voice Call) is active (#1398).
+- System-Wide Voice Toggle Mode & Browser URL-Aware App Modes: support tap-to-toggle trigger mode alongside hold-to-talk and detect active browser URLs for automatic Formal/Code/Chat style selection.
+- System-Wide Voice Setup Wizard: 4-step guided onboarding and collapsible sections in Voice settings.
+
 ## 0.9.365 — 2026-12-24
 
 - System-Wide Voice on macOS: dictate into any app (Telegram, Cursor, Jira, Mail, browsers) with a global hotkey, clipboard backup/restore, and voice app switching (#1181).
