@@ -896,21 +896,22 @@ fn a_resume_works_when_the_runner_is_full() {
     h.start();
     let first = h.started();
     h.stop(&first.id);
-    for n in 0..15 {
+    for n in 0..63 {
         let mut req = h.raw_req(&["/bin/sleep", "600"]);
         req.name = Some(format!("sleeper-{n}"));
         h.client().create(req).unwrap();
     }
-    assert_eq!(h.client().list().unwrap().len(), 16);
+    assert_eq!(h.client().list().unwrap().len(), 64);
+    let r = h.client().resume(&first.id, 80, 24).unwrap();
+    assert!(r.resumed);
+    assert_eq!(h.client().list().unwrap().len(), 64);
     let err = h
         .client()
         .create(h.raw_req(&["/bin/sleep", "600"]))
         .unwrap_err()
         .to_string();
     assert!(err.starts_with("limit"), "{err}");
-    let r = h.client().resume(&first.id, 80, 24).unwrap();
-    assert!(r.resumed);
-    assert_eq!(h.client().list().unwrap().len(), 16);
+    assert!(err.contains("limit 64"), "{err}");
 }
 
 fn hold_before_spawn(h: &mut H) -> PathBuf {

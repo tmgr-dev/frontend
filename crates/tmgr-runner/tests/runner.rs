@@ -581,7 +581,7 @@ fn rejects_unauthorized_and_invalid_requests() {
     assert_eq!((now.cols, now.rows), (80, 24));
     assert_eq!(c.status().unwrap().sessions, 1);
 
-    for _ in 1..16 {
+    for _ in 1..64 {
         c.create(h.req(&["/bin/sleep", "30"])).unwrap();
     }
     assert!(err_text(c.create(h.req(&["/bin/sleep", "30"]))).contains("limit"));
