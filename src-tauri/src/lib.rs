@@ -677,6 +677,8 @@ pub fn run() {
       system_voice::system_voice_status,
       system_voice::system_voice_request_permission,
       system_voice::system_voice_input_devices,
+      system_voice::system_voice_stats,
+      system_voice::system_voice_history_clear,
       manager::stt::llm_runtime::manager_llm_catalog,
       manager::stt::llm_runtime::manager_llm_download,
       manager::stt::llm_runtime::manager_llm_cancel_download,

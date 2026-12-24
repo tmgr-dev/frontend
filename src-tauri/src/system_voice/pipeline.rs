@@ -12,6 +12,7 @@ use super::modes;
 use super::pill::PillPhase;
 use super::router::{RouteOptions, Routed};
 use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
+use super::stats::{count_words, now_epoch_ms, DictationEventInput};
 use super::types::{DictEntry, SystemVoiceSettings};
 
 pub const OWN_BUNDLE_ID: &str = "dev.tmgr.desktop";
@@ -124,6 +125,7 @@ pub trait Services: Send + Sync {
   fn selected_text(&self) -> Option<String>;
   fn post_process(&self, system_prompt: &str, user_prompt: &str) -> Result<Option<String>, String>;
   fn now(&self) -> u64;
+  fn record_dictation(&self, _event: &DictationEventInput) {}
 }
 
 pub trait Take {
@@ -136,8 +138,15 @@ pub trait Audio: Send + Sync {
   fn cue(&self, cue: Cue);
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SttOutput {
+  pub text: String,
+  pub model: Option<String>,
+  pub infer_ms: u64,
+}
+
 pub trait Stt: Send + Sync {
-  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<String, String>;
+  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String>;
 }
 
 pub trait Pill: Send + Sync {
@@ -205,9 +214,10 @@ pub fn process(
   } else {
     None
   };
+  let duration_ms = (samples.len() as u64 * 1_000) / (super::capture::TARGET_RATE as u64);
   let stt_prompt = dictionary::build_stt_prompt(&settings.dictionary_terms);
-  let heard = stt.transcribe(samples, stt_prompt.as_deref())?;
-  let text = svc.apply_dictionary(&heard, &settings.dictionary);
+  let stt_out = stt.transcribe(samples, stt_prompt.as_deref())?;
+  let text = svc.apply_dictionary(&stt_out.text, &settings.dictionary);
   let text = dictionary::apply_replacements(&text, &settings.replacements);
   let opts = RouteOptions {
     switch_enabled: settings.switch_command_enabled,
@@ -278,10 +288,29 @@ pub fn process(
           _ => clean,
         }
       };
-      if !still_front() {
+      let front_app = svc.frontmost();
+      if !front_app.as_ref().is_some_and(|f| f.pid == release_pid) {
         return Err(describe(&InsertError::FrontmostChanged));
       }
       svc.paste(&final_text, release_pid, blocked).map_err(|e| describe(&e))?;
+      let target_app = front_app.and_then(|f| {
+        if !f.app_name.trim().is_empty() {
+          Some(f.app_name)
+        } else if !f.bundle_id.trim().is_empty() {
+          Some(f.bundle_id)
+        } else {
+          None
+        }
+      });
+      svc.record_dictation(&DictationEventInput {
+        ts: now_epoch_ms(),
+        word_count: count_words(&final_text),
+        duration_ms,
+        infer_ms: stt_out.infer_ms,
+        target_app,
+        model: stt_out.model,
+        text: final_text.clone(),
+      });
       Ok(Outcome::Done { command: final_text, pasted_pid: Some(release_pid) })
     }
   }
@@ -454,6 +483,7 @@ mod tests {
     llm_prompts: Mutex<Vec<(String, String)>>,
     clock: AtomicU64,
     calls: Mutex<Vec<String>>,
+    recorded: Mutex<Vec<DictationEventInput>>,
     paste_result: Mutex<Result<(), InsertError>>,
   }
 
@@ -471,6 +501,7 @@ mod tests {
         llm_prompts: Mutex::new(vec![]),
         clock: AtomicU64::new(1_000),
         calls: Mutex::new(vec![]),
+        recorded: Mutex::new(vec![]),
         paste_result: Mutex::new(Ok(())),
       })
     }
@@ -530,6 +561,9 @@ mod tests {
     fn now(&self) -> u64 {
       self.clock.load(Ordering::SeqCst)
     }
+    fn record_dictation(&self, event: &DictationEventInput) {
+      self.recorded.lock().unwrap().push(event.clone());
+    }
   }
 
   struct FakeStt {
@@ -539,13 +573,17 @@ mod tests {
   }
 
   impl Stt for FakeStt {
-    fn transcribe(&self, _: Vec<i16>, prompt: Option<&str>) -> Result<String, String> {
+    fn transcribe(&self, _: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String> {
       *self.calls.lock().unwrap() += 1;
       *self.last_prompt.lock().unwrap() = prompt.map(str::to_owned);
       if self.text == "cloud" {
         local_engine_only("cloud")?;
       }
-      Ok(self.text.clone())
+      Ok(SttOutput {
+        text: self.text.clone(),
+        model: Some("whisper-base".into()),
+        infer_ms: 120,
+      })
     }
   }
 
@@ -578,10 +616,18 @@ mod tests {
 
   #[test]
   fn dictation_pastes_the_sanitized_text_and_reports_the_pid() {
-    let fake = Fake::new(Routed::Dictate("  hello  ".into()));
-    let out = run(&fake, &settings(false), speech(), &stt("hello"), &mut RateLimiter::default());
-    assert_eq!(out, Ok(Outcome::Done { command: "hello".into(), pasted_pid: Some(100) }));
-    assert_eq!(fake.calls(), vec!["paste hello"]);
+    let fake = Fake::new(Routed::Dictate("  hello world  ".into()));
+    let out = run(&fake, &settings(false), speech(), &stt("hello world"), &mut RateLimiter::default());
+    assert_eq!(out, Ok(Outcome::Done { command: "hello world".into(), pasted_pid: Some(100) }));
+    assert_eq!(fake.calls(), vec!["paste hello world"]);
+    let events = fake.recorded.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].word_count, 2);
+    assert_eq!(events[0].duration_ms, 1_000);
+    assert_eq!(events[0].infer_ms, 120);
+    assert_eq!(events[0].target_app.as_deref(), Some("Example"));
+    assert_eq!(events[0].model.as_deref(), Some("whisper-base"));
+    assert_eq!(events[0].text, "hello world");
   }
 
   #[test]
@@ -743,7 +789,7 @@ mod tests {
   }
 
   impl Stt for Arc<FakeStt> {
-    fn transcribe(&self, s: Vec<i16>, prompt: Option<&str>) -> Result<String, String> {
+    fn transcribe(&self, s: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String> {
       (**self).transcribe(s, prompt)
     }
   }

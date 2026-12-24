@@ -380,6 +380,8 @@ const APP_COMMANDS: &[&str] = &[
   "system_voice_status",
   "system_voice_request_permission",
   "system_voice_input_devices",
+  "system_voice_stats",
+  "system_voice_history_clear",
   "manager_llm_catalog",
   "manager_llm_download",
   "manager_llm_cancel_download",

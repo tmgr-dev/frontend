@@ -33,6 +33,7 @@
 		</VoiceSection>
 		<SystemVoiceCard />
 		<SystemVoicePowerFeatures />
+		<SystemVoiceStats />
 	</div>
 </template>
 
@@ -52,6 +53,7 @@
 	import Icon from './Icon.vue';
 	import SystemVoiceCard from './SystemVoiceCard.vue';
 	import SystemVoicePowerFeatures from './SystemVoicePowerFeatures.vue';
+	import SystemVoiceStats from './SystemVoiceStats.vue';
 	import VoiceCommandsSection from './VoiceCommandsSection.vue';
 	import VoiceLlmSection from './VoiceLlmSection.vue';
 	import VoiceReadAloudSection from './VoiceReadAloudSection.vue';
@@ -80,6 +82,7 @@
 			VoiceSection,
 			SystemVoiceCard,
 			SystemVoicePowerFeatures,
+			SystemVoiceStats,
 		},
 		data() {
 			return {

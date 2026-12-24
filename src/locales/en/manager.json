@@ -1656,5 +1656,31 @@
 			"selectedRewriteTitle": "Rewrite selected text by voice",
 			"selectedRewriteHint": "Select text in any app → hold the hotkey → say \"translate / shorten / make formal\" to rewrite it in place (uses Voice LLM)."
 		}
+	},
+	"systemVoiceStats": {
+		"title": "Dictation stats & history",
+		"periods": {
+			"today": "Today",
+			"7d": "7d",
+			"30d": "30d",
+			"all": "All"
+		},
+		"metrics": {
+			"timeSaved": "Time saved",
+			"words": "Words",
+			"avgWpm": "Avg WPM",
+			"streak": "Streak"
+		},
+		"streakDays": "{days} d",
+		"topApps": "Top apps",
+		"models": "Models",
+		"wordsCount": "{count} words",
+		"modelMeta": "{words} words · {latency}",
+		"recent": "Recent dictations",
+		"clearHistory": "Clear history",
+		"copy": "Copy",
+		"copied": "Copied",
+		"empty": "No dictations recorded in this period yet.",
+		"localOnlyNote": "Stored locally on this Mac only (up to 2,000 entries). Never uploaded."
 	}
 }

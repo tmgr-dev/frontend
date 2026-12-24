@@ -12,6 +12,7 @@ pub mod pill;
 pub mod modes;
 #[cfg(any(target_os = "macos", test))]
 pub mod router;
+pub mod stats;
 pub mod types;
 
 #[cfg(target_os = "macos")]
@@ -32,6 +33,7 @@ mod state;
 use serde::Serialize;
 use tauri::{AppHandle, Runtime};
 
+pub use stats::DictationStats;
 pub use types::SystemVoiceSettings;
 
 #[cfg(target_os = "macos")]
@@ -124,4 +126,18 @@ pub async fn system_voice_input_devices() -> Result<Vec<String>, String> {
   return tauri::async_runtime::spawn_blocking(input_devices).await.map_err(|e| e.to_string());
   #[cfg(not(target_os = "macos"))]
   Ok(Vec::new())
+}
+
+#[tauri::command]
+pub async fn system_voice_stats<R: Runtime>(app: AppHandle<R>, period: String) -> Result<DictationStats, String> {
+  tauri::async_runtime::spawn_blocking(move || stats::query_for_app(&app, &period))
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn system_voice_history_clear<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(move || stats::clear_for_app(&app))
+    .await
+    .map_err(|e| e.to_string())?
 }

@@ -8,6 +8,8 @@
 		"allow-system-voice-apply",
 		"allow-system-voice-status",
 		"allow-system-voice-request-permission",
-		"allow-system-voice-input-devices"
+		"allow-system-voice-input-devices",
+		"allow-system-voice-stats",
+		"allow-system-voice-history-clear"
 	]
 }

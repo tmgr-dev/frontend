@@ -7,8 +7,9 @@ use super::appmatch::{self, AppEntry, MatchOutcome};
 use super::capture::{LevelCallback, Recording};
 use super::insert::{self, FrontApp, InsertError};
 use super::pill::{self, PillPhase};
-use super::pipeline::{local_engine_only, Audio, Cue, Pill, Services, Stt, Take};
+use super::pipeline::{local_engine_only, Audio, Cue, Pill, Services, Stt, SttOutput, Take};
 use super::router::{self, RouteOptions, Routed};
+use super::stats::{self, DictationEventInput, StatsStore};
 use super::types::DictEntry;
 use crate::manager::stt::{self, cloud};
 
@@ -80,6 +81,15 @@ impl<R: Runtime> Services for RealServices<R> {
   fn now(&self) -> u64 {
     now_ms()
   }
+
+  fn record_dictation(&self, event: &DictationEventInput) {
+    let result = stats::stats_db_path(&self.0)
+      .and_then(|path| StatsStore::open(&path))
+      .and_then(|store| store.record(event));
+    if let Err(error) = result {
+      log::warn!("[system-voice] failed to record dictation stats: {error}");
+    }
+  }
 }
 
 struct RecordingTake(Recording);
@@ -134,16 +144,21 @@ impl<R: Runtime> Pill for RealPill<R> {
 pub struct LocalStt<R: Runtime>(pub AppHandle<R>);
 
 impl<R: Runtime> Stt for LocalStt<R> {
-  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<String, String> {
+  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String> {
     let settings = cloud::load_settings(&self.0)?;
     local_engine_only(&settings.engine)?;
-    tauri::async_runtime::block_on(stt::transcribe_samples(
+    let res = tauri::async_runtime::block_on(stt::transcribe_samples(
       self.0.clone(),
       samples,
       super::capture::TARGET_RATE,
       None,
       prompt.map(str::to_owned),
-    ))
-    .map(|r| r.text)
+    ))?;
+    let model = res.engine.strip_prefix("local:").unwrap_or(&res.engine).trim().to_owned();
+    Ok(SttOutput {
+      text: res.text,
+      model: if model.is_empty() { None } else { Some(model) },
+      infer_ms: res.duration_ms,
+    })
   }
 }
