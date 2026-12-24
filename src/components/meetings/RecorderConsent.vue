@@ -2,8 +2,6 @@
 	<div
 		class="flex flex-col gap-2 rounded-card border border-line bg-surface-sunken p-3 text-sm text-ink"
 	>
-		v-if="!acknowledged" class="flex flex-col gap-2 rounded-card border
-		border-line bg-surface-sunken p-3 text-sm text-ink" >
 		<h3 class="font-semibold">
 			{{ $t('meetings.recorder.consentTitle') }}
 		</h3>
