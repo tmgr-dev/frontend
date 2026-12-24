@@ -60,6 +60,28 @@ describe('voiceStatus', () => {
 		});
 	});
 
+	it('stt: drops Whisper prefix keys when GigaAM v4 is selected', () => {
+		const i = base();
+		i.stt.localModelId = 'gigaam';
+		i.stt.localModel = 'GigaAM v4 (Russian + IT, offline)';
+		expect(tone(i, 'stt')).toMatchObject({
+			tone: 'done',
+			key: 'readyModel',
+			params: { name: 'GigaAM v4 (Russian + IT, offline)' },
+		});
+		i.stt.modelProgress = 50;
+		expect(tone(i, 'stt')).toMatchObject({
+			tone: 'working',
+			key: 'downloadingModel',
+		});
+		i.stt.modelProgress = null;
+		i.stt.modelInstalled = false;
+		expect(tone(i, 'stt')).toMatchObject({
+			tone: 'needs',
+			key: 'downloadNeededModel',
+		});
+	});
+
 	it('stt server: url needed, blocked, configured', () => {
 		const i = base();
 		i.stt.engine = 'cloud';

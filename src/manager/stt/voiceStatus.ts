@@ -18,6 +18,7 @@ export interface VoiceStatusInput {
 	stt: {
 		engine: 'local' | 'cloud';
 		localModel: string;
+		localModelId?: string;
 		cloudUrl: string;
 		cloudModel: string;
 		cloudRemoteBlocked: boolean;
@@ -57,13 +58,20 @@ const st = (
 export const sttStatus = (i: VoiceStatusInput): SectionStatus => {
 	const s = i.stt;
 	if (s.engine === 'local') {
+		const isGigaam =
+			s.localModelId === 'gigaam' || /^gigaam\b/i.test(s.localModel.trim());
 		if (s.modelProgress !== null)
-			return st('working', 'downloading', {
+			return st('working', isGigaam ? 'downloadingModel' : 'downloading', {
 				name: s.localModel,
 				percent: s.modelProgress,
 			});
-		if (s.modelInstalled) return st('done', 'ready', { name: s.localModel });
-		return st('needs', 'downloadNeeded', { name: s.localModel });
+		if (s.modelInstalled)
+			return st('done', isGigaam ? 'readyModel' : 'ready', {
+				name: s.localModel,
+			});
+		return st('needs', isGigaam ? 'downloadNeededModel' : 'downloadNeeded', {
+			name: s.localModel,
+		});
 	}
 	if (s.cloudRemoteBlocked) return st('needs', 'remoteBlocked');
 	if (!s.cloudUrl) return st('needs', 'urlNeeded');

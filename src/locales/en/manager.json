@@ -1144,11 +1144,27 @@
 		"st": {
 			"stt": {
 				"ready": "Ready · Whisper {name}",
+				"readyModel": "Ready · {name}",
 				"downloading": "Downloading Whisper {name} {percent}%",
+				"downloadingModel": "Downloading {name} {percent}%",
 				"downloadNeeded": "Download Whisper {name} to start",
+				"downloadNeededModel": "Download {name} to start",
 				"remoteBlocked": "Outside server not allowed",
 				"urlNeeded": "Server URL needed",
 				"server": "Server · {model}"
+			},
+			"sysVoice": {
+				"ready": "Ready · {hotkey}",
+				"off": "Off"
+			},
+			"sysPower": {
+				"summary": "{terms} terms · {modes}",
+				"modesOn": "Auto modes",
+				"modesOff": "Auto modes off"
+			},
+			"sysStats": {
+				"summary": "{words} words · {saved} saved",
+				"localHistory": "Local history"
 			},
 			"llm": {
 				"off": "Off",
@@ -1668,6 +1684,64 @@
 			},
 			"selectedRewriteTitle": "Rewrite selected text by voice",
 			"selectedRewriteHint": "Select text in any app → hold the hotkey → say \"translate / shorten / make formal\" to rewrite it in place (uses Voice LLM)."
+		},
+		"wizard": {
+			"openButton": "Setup guide",
+			"bannerTitle": "Set up voice dictation in 1 minute →",
+			"bannerDismiss": "Dismiss setup banner",
+			"title": "System voice setup",
+			"close": "Close setup guide",
+			"stepOf": "Step {current} of {total}",
+			"back": "Back",
+			"next": "Next",
+			"skip": "Skip for now",
+			"finish": "Finish",
+			"installed": "Installed",
+			"install": "Install",
+			"installing": "Installing… {percent}%",
+			"cancel": "Cancel",
+			"retry": "Retry",
+			"steps": {
+				"permissions": "Permissions",
+				"models": "Speech model",
+				"hotkey": "Enable & hotkey",
+				"test": "Live test"
+			},
+			"step1": {
+				"title": "Grant macOS permissions",
+				"subtitle": "TMGR needs Microphone access to hear you and Accessibility access to type into other apps.",
+				"ready": "Both permissions are granted — you're ready for the next step."
+			},
+			"step2": {
+				"title": "Speech model & denoiser",
+				"subtitle": "Runs 100% offline on your Mac. Install the recommended speech model and noise suppressor.",
+				"gigaamTitle": "GigaAM v4 (RU+EN, offline)",
+				"gigaamHint": "Fast, accurate Russian + English speech recognition (~236 MB).",
+				"otherModelInstalled": "Local model ready: {model}",
+				"denoiserTitle": "DPDFNet denoiser",
+				"denoiserHint": "Removes keyboard, fan, and background noise (~2.8 MB).",
+				"allReady": "Speech model and denoiser are installed and ready."
+			},
+			"step3": {
+				"title": "Enable & choose your hotkey",
+				"subtitle": "Turn on system voice dictation and pick a comfortable push-to-talk shortcut.",
+				"hotkeyHint": "Click the field and press your desired key combination."
+			},
+			"step4": {
+				"title": "Try it now!",
+				"subtitle": "Test dictation right here before using it in other apps.",
+				"instruction": "Hold {hotkey}, say a few words, and release",
+				"sandboxPlaceholder": "Your dictated text will appear here…",
+				"notEnabledHint": "System voice is currently off.",
+				"enableNow": "Enable now",
+				"stateIdle": "Idle",
+				"stateListening": "Listening…",
+				"stateTranscribing": "Transcribing…",
+				"stateExecuting": "Running command…",
+				"statePaused": "Paused",
+				"stateError": "Error",
+				"success": "Awesome! It works in any macOS app — Telegram, Cursor, Jira, Mail."
+			}
 		}
 	},
 	"systemVoiceStats": {

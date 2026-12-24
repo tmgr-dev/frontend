@@ -31,15 +31,54 @@
 			<template #icon><Icon :name="s.icon" /></template>
 			<component :is="s.comp" />
 		</VoiceSection>
-		<SystemVoiceCard />
-		<SystemVoicePowerFeatures />
-		<SystemVoiceStats />
+		<template v-if="isMacDesktop">
+			<VoiceSection
+				id="sysVoice"
+				:title="$t('manager.systemVoice.title')"
+				:status="sysVoiceSummary"
+				:tone="systemVoice.settings.enabled ? 'done' : 'off'"
+				:open="openSys.sysVoice"
+				@toggle="openSys.sysVoice = !openSys.sysVoice"
+			>
+				<template #icon><Icon name="mic" /></template>
+				<SystemVoiceCard />
+			</VoiceSection>
+			<VoiceSection
+				id="sysPower"
+				:title="$t('manager.systemVoice.power.title')"
+				:status="sysPowerSummary"
+				:tone="null"
+				:open="openSys.sysPower"
+				@toggle="openSys.sysPower = !openSys.sysPower"
+			>
+				<template #icon><Icon name="bolt" /></template>
+				<SystemVoicePowerFeatures />
+			</VoiceSection>
+			<VoiceSection
+				id="sysStats"
+				:title="$t('manager.systemVoiceStats.title')"
+				:status="sysStatsSummary"
+				:tone="null"
+				:open="openSys.sysStats"
+				@toggle="openSys.sysStats = !openSys.sysStats"
+			>
+				<template #icon><Icon name="file" /></template>
+				<SystemVoiceStats />
+			</VoiceSection>
+		</template>
 	</div>
 </template>
 
 <script lang="ts">
 	import { defineComponent } from 'vue';
+	import { desktopPlatform, isDesktopApp } from '../../utils/desktop';
 	import { localLlm } from '../stt/localLlm';
+	import { systemVoice } from '../stt/systemVoice';
+	import {
+		fetchSystemVoiceStats,
+		formatTimeSaved,
+		type DictationStats,
+	} from '../stt/systemVoiceStats';
 	import { sttModels, sttSettings } from '../stt/talkMode';
 	import { talkV4 } from '../stt/talkV4Settings';
 	import {
@@ -100,10 +139,52 @@
 					tts: false,
 					cmd: false,
 				} as Record<VoiceSectionId, boolean>,
+				openSys: {
+					sysVoice: false,
+					sysPower: false,
+					sysStats: false,
+				},
+				systemVoice,
+				sysStats: null as DictationStats | null,
 				micDenied: false,
 			};
 		},
 		computed: {
+			isMacDesktop(): boolean {
+				return isDesktopApp() && desktopPlatform() === 'macos';
+			},
+			sysVoiceSummary(): string {
+				if (this.systemVoice.settings.enabled) {
+					return this.$t('manager.voice.st.sysVoice.ready', {
+						hotkey: this.systemVoice.settings.hotkey,
+					}) as string;
+				}
+				return this.$t('manager.voice.st.sysVoice.off') as string;
+			},
+			sysPowerSummary(): string {
+				const modes = this.$t(
+					this.systemVoice.settings.autoModesEnabled
+						? 'manager.voice.st.sysPower.modesOn'
+						: 'manager.voice.st.sysPower.modesOff',
+				) as string;
+				const terms = this.systemVoice.settings.dictionaryTerms.length;
+				if (terms > 0) {
+					return this.$t('manager.voice.st.sysPower.summary', {
+						terms,
+						modes,
+					}) as string;
+				}
+				return modes;
+			},
+			sysStatsSummary(): string {
+				if (this.sysStats && this.sysStats.totalWords > 0) {
+					return this.$t('manager.voice.st.sysStats.summary', {
+						words: this.sysStats.totalWords,
+						saved: formatTimeSaved(this.sysStats.timeSavedMs),
+					}) as string;
+				}
+				return this.$t('manager.voice.st.sysStats.localHistory') as string;
+			},
 			statusInput(): VoiceStatusInput {
 				const s = sttSettings.settings;
 				const m = sttModels.items.find((x) => x.model === s.localModel);
@@ -124,6 +205,7 @@
 					stt: {
 						engine: s.engine,
 						localModel: m?.label ?? s.localModel,
+						localModelId: s.localModel,
 						cloudUrl: s.cloud.baseUrl.trim(),
 						cloudModel: s.cloud.model || 'whisper-1',
 						cloudRemoteBlocked: remoteBlocked(
@@ -188,6 +270,13 @@
 				void p.refresh();
 			}
 			void this.checkMic();
+			if (this.isMacDesktop) {
+				void fetchSystemVoiceStats('all')
+					.then((stats) => {
+						this.sysStats = stats;
+					})
+					.catch(() => null);
+			}
 		},
 		methods: {
 			statusText(id: VoiceSectionId): string {

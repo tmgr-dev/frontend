@@ -59,6 +59,8 @@ export interface SystemVoiceStatus {
 }
 
 export const SYSTEM_VOICE_STATE_EVENT = 'manager://system-voice-state';
+export const SYSTEM_VOICE_WIZARD_COMPLETED_KEY =
+	'tmgr.systemVoice.wizardCompleted.v1';
 
 const STORAGE_KEY = 'tmgr.systemVoice.v1';
 const DEFAULT_HOTKEY = 'Control+Shift+Space';

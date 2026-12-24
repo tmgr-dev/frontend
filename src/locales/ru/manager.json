@@ -341,7 +341,27 @@
 			"stopped": "Остановлен",
 			"error": "Ошибка"
 		},
-		"llmServerDownloading": "Загрузка llama-server… {percent}%"
+		"llmServerDownloading": "Загрузка llama-server… {percent}%",
+		"st": {
+			"stt": {
+				"readyModel": "Готово · {name}",
+				"downloadingModel": "Загрузка {name} {percent}%",
+				"downloadNeededModel": "Скачайте {name} для старта"
+			},
+			"sysVoice": {
+				"ready": "Готово · {hotkey}",
+				"off": "Выкл"
+			},
+			"sysPower": {
+				"summary": "{terms} терминов · {modes}",
+				"modesOn": "Авто-режимы",
+				"modesOff": "Авто-режимы выкл"
+			},
+			"sysStats": {
+				"summary": "{words} слов · сэкономлено {saved}",
+				"localHistory": "Локальная история"
+			}
+		}
 	},
 	"talk": {
 		"llmOk": "✨ LLM {ms} мс",
@@ -690,6 +710,64 @@
 			},
 			"selectedRewriteTitle": "Редактировать выделенный текст голосом",
 			"selectedRewriteHint": "Выделите текст в любой аппке → зажмите хоткей → скажите «переведи / сократи / сделай вежливее» (работает через Voice LLM)."
+		},
+		"wizard": {
+			"openButton": "Мастер настройки",
+			"bannerTitle": "Настрой диктовку за 1 минуту →",
+			"bannerDismiss": "Скрыть подсказку настройки",
+			"title": "Настройка системного голоса",
+			"close": "Закрыть мастер настройки",
+			"stepOf": "Шаг {current} из {total}",
+			"back": "Назад",
+			"next": "Далее",
+			"skip": "Пропустить",
+			"finish": "Готово",
+			"installed": "Установлено",
+			"install": "Установить",
+			"installing": "Установка… {percent}%",
+			"cancel": "Отмена",
+			"retry": "Повторить",
+			"steps": {
+				"permissions": "Разрешения",
+				"models": "Модель речи",
+				"hotkey": "Включение и хоткей",
+				"test": "Проверка"
+			},
+			"step1": {
+				"title": "Выдай разрешения macOS",
+				"subtitle": "TMGR нужен доступ к микрофону, чтобы слышать речь, и к универсальному доступу, чтобы вставлять текст в другие приложения.",
+				"ready": "Оба разрешения выданы — можно переходить к следующему шагу."
+			},
+			"step2": {
+				"title": "Модель речи и шумоподавление",
+				"subtitle": "Работает 100% локально на твоём Mac. Установи рекомендованную модель распознавания и шумодав.",
+				"gigaamTitle": "GigaAM v4 (RU+EN, оффлайн)",
+				"gigaamHint": "Быстрое и точное распознавание русской и английской речи (~236 МБ).",
+				"otherModelInstalled": "Локальная модель готова: {model}",
+				"denoiserTitle": "Шумодав DPDFNet",
+				"denoiserHint": "Убирает шум клавиатуры, кулера и фона (~2.8 МБ).",
+				"allReady": "Модель речи и шумодав установлены и готовы к работе."
+			},
+			"step3": {
+				"title": "Включи диктовку и выбери хоткей",
+				"subtitle": "Активируй системный голос и задай удобное сочетание клавиш.",
+				"hotkeyHint": "Кликни в поле и нажми нужное сочетание клавиш."
+			},
+			"step4": {
+				"title": "Попробуй прямо сейчас!",
+				"subtitle": "Проверь диктовку прямо здесь, прежде чем использовать в других приложениях.",
+				"instruction": "Зажми {hotkey}, скажи пару слов и отпусти",
+				"sandboxPlaceholder": "Надиктованный текст появится здесь…",
+				"notEnabledHint": "Системный голос сейчас выключен.",
+				"enableNow": "Включить",
+				"stateIdle": "Ожидание",
+				"stateListening": "Слушаю…",
+				"stateTranscribing": "Распознаю…",
+				"stateExecuting": "Выполняю команду…",
+				"statePaused": "На паузе",
+				"stateError": "Ошибка",
+				"success": "Готово! Теперь работает в любой аппке macOS — Telegram, Cursor, Jira, почта."
+			}
 		}
 	},
 	"systemVoiceStats": {

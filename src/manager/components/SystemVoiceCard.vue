@@ -1,7 +1,42 @@
 <template>
 	<div v-if="visible" class="svc">
-		<h5>{{ $t('manager.systemVoice.title') }}</h5>
+		<div class="svc-head">
+			<h5>{{ $t('manager.systemVoice.title') }}</h5>
+			<button
+				type="button"
+				class="btn sm svc-wizard-btn"
+				@click="wizardOpen = !wizardOpen"
+			>
+				{{ $t('manager.systemVoice.wizard.openButton') }}
+			</button>
+		</div>
 		<p class="hint">{{ $t('manager.systemVoice.intro') }}</p>
+
+		<div v-if="showWizardBanner" class="svc-wizard-banner" role="region">
+			<button
+				type="button"
+				class="svc-wizard-banner-cta"
+				@click="wizardOpen = true"
+			>
+				{{ $t('manager.systemVoice.wizard.bannerTitle') }}
+			</button>
+			<button
+				type="button"
+				class="svc-wizard-banner-dismiss"
+				:aria-label="$t('manager.systemVoice.wizard.bannerDismiss')"
+				@click="dismissWizardBanner"
+			>
+				×
+			</button>
+		</div>
+
+		<SystemVoiceWizard
+			v-if="wizardOpen"
+			:status="status"
+			@close="wizardOpen = false"
+			@complete="onWizardComplete"
+			@status-change="status = $event"
+		/>
 
 		<p class="svc-label">{{ $t('manager.systemVoice.permissionsTitle') }}</p>
 		<div class="vt-row svc-perm svc-perm-mic">
@@ -195,14 +230,26 @@
 		pushSystemVoiceSettings,
 		requestSystemVoicePermission,
 		subscribeSystemVoiceState,
+		SYSTEM_VOICE_WIZARD_COMPLETED_KEY,
 		systemVoice,
 		type SystemVoicePermission,
 		type SystemVoiceSettings,
 		type SystemVoiceStatus,
 	} from '../stt/systemVoice';
+	import { sttModels } from '../stt/talkMode';
+	import SystemVoiceWizard from './SystemVoiceWizard.vue';
 
 	const POLL_MS = 1000;
 	const RESTART_HINT_POLLS = 3;
+	const WIZARD_DISMISSED_KEY = 'tmgr.systemVoice.wizardBannerDismissed.v1';
+
+	const readFlag = (key: string): boolean => {
+		try {
+			return globalThis.localStorage?.getItem(key) === '1';
+		} catch {
+			return false;
+		}
+	};
 
 	type FlagKey =
 		| 'enabled'
@@ -213,6 +260,7 @@
 
 	export default defineComponent({
 		name: 'SystemVoiceCard',
+		components: { SystemVoiceWizard },
 		data() {
 			return {
 				systemVoice,
@@ -223,6 +271,9 @@
 				accessibilityPolls: null as number | null,
 				pollTimer: null as ReturnType<typeof setInterval> | null,
 				unlisten: null as (() => void) | null,
+				wizardOpen: false,
+				wizardCompleted: readFlag(SYSTEM_VOICE_WIZARD_COMPLETED_KEY),
+				wizardBannerDismissed: readFlag(WIZARD_DISMISSED_KEY),
 			};
 		},
 		computed: {
@@ -237,6 +288,23 @@
 			},
 			canEnable(): boolean {
 				return canEnableSystemVoice(this.status);
+			},
+			hasInstalledModel(): boolean {
+				return sttModels.items.some((m) => m.installed);
+			},
+			showWizardBanner(): boolean {
+				if (
+					this.wizardOpen ||
+					this.wizardCompleted ||
+					this.wizardBannerDismissed
+				) {
+					return false;
+				}
+				return (
+					!this.systemVoice.settings.enabled ||
+					!this.canEnable ||
+					!this.hasInstalledModel
+				);
 			},
 			showRestartHint(): boolean {
 				return (
@@ -331,6 +399,17 @@
 					inputDeviceName: (event.target as HTMLSelectElement).value,
 				});
 			},
+			dismissWizardBanner(): void {
+				this.wizardBannerDismissed = true;
+				try {
+					globalThis.localStorage?.setItem(WIZARD_DISMISSED_KEY, '1');
+				} catch {
+					// storage unavailable
+				}
+			},
+			onWizardComplete(): void {
+				this.wizardCompleted = true;
+			},
 		},
 	});
 </script>
@@ -338,6 +417,51 @@
 <style scoped>
 	.svc {
 		margin-top: 12px;
+	}
+	.svc-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.svc-head h5 {
+		margin: 0;
+	}
+	.svc-wizard-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin: 8px 0 10px;
+		padding: 8px 12px;
+		border-radius: 8px;
+		border: 1px solid
+			color-mix(in srgb, var(--accent, #3b82f6) 40%, transparent);
+		background: color-mix(in srgb, var(--accent, #3b82f6) 12%, transparent);
+	}
+	.svc-wizard-banner-cta {
+		background: none;
+		border: 0;
+		padding: 0;
+		color: var(--accent, #3b82f6);
+		font-weight: 600;
+		font-size: 12px;
+		cursor: pointer;
+		text-align: left;
+		flex: 1;
+	}
+	.svc-wizard-banner-dismiss {
+		background: none;
+		border: 0;
+		color: inherit;
+		font-size: 16px;
+		line-height: 1;
+		cursor: pointer;
+		opacity: 0.7;
+		padding: 0 4px;
+	}
+	.svc-wizard-banner-dismiss:hover {
+		opacity: 1;
 	}
 	.svc-label {
 		font-weight: 600;
