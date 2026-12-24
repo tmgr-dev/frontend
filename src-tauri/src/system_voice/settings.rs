@@ -14,10 +14,16 @@ const MAX_BLOCKED: usize = 200;
 const MAX_TERMS: usize = 500;
 const MAX_REPLACEMENTS: usize = 500;
 const MAX_MODE_OVERRIDES: usize = 200;
+const MAX_SNIPPETS: usize = 200;
+const MAX_SNIPPET_CONTENT_CHARS: usize = 4_000;
+const MAX_CUSTOM_MODE_PROMPTS: usize = 16;
+const MAX_CUSTOM_PROMPT_CHARS: usize = 1_000;
+const MAX_LANG_CODE_CHARS: usize = 16;
 
 pub fn validate(input: SystemVoiceSettings) -> Result<SystemVoiceSettings, String> {
   let mut s = input;
   s.hotkey = s.hotkey.trim().to_owned();
+  s.translate_target_lang = s.translate_target_lang.trim().to_owned();
   if s.aliases.chars().count() > MAX_ALIASES_CHARS {
     return Err(format!("aliases are limited to {MAX_ALIASES_CHARS} characters"));
   }
@@ -46,6 +52,27 @@ pub fn validate(input: SystemVoiceSettings) -> Result<SystemVoiceSettings, Strin
   }
   if s.app_mode_overrides.len() > MAX_MODE_OVERRIDES || s.app_mode_overrides.iter().any(|o| o.app.chars().count() > MAX_FIELD_CHARS) {
     return Err(format!("app mode overrides are limited to {MAX_MODE_OVERRIDES} entries of {MAX_FIELD_CHARS} characters"));
+  }
+  if s.snippets.len() > MAX_SNIPPETS
+    || s.snippets.iter().any(|sn| {
+      sn.trigger.chars().count() > MAX_FIELD_CHARS || sn.content.chars().count() > MAX_SNIPPET_CONTENT_CHARS
+    })
+  {
+    return Err(format!(
+      "snippets are limited to {MAX_SNIPPETS} entries (trigger {MAX_FIELD_CHARS}, content {MAX_SNIPPET_CONTENT_CHARS} characters)"
+    ));
+  }
+  if s.translate_target_lang.chars().count() > MAX_LANG_CODE_CHARS {
+    return Err(format!("translation language code is limited to {MAX_LANG_CODE_CHARS} characters"));
+  }
+  if s.custom_mode_prompts.len() > MAX_CUSTOM_MODE_PROMPTS
+    || s.custom_mode_prompts.iter().any(|(k, v)| {
+      k.chars().count() > MAX_FIELD_CHARS || v.chars().count() > MAX_CUSTOM_PROMPT_CHARS
+    })
+  {
+    return Err(format!(
+      "custom mode prompts are limited to {MAX_CUSTOM_MODE_PROMPTS} entries of {MAX_CUSTOM_PROMPT_CHARS} characters"
+    ));
   }
   Ok(s)
 }
@@ -85,8 +112,10 @@ pub fn save<R: Runtime>(app: &AppHandle<R>, settings: &SystemVoiceSettings) -> R
 
 #[cfg(test)]
 mod tests {
+  use std::collections::HashMap;
+
   use super::*;
-  use crate::system_voice::types::{AppModeOverride, DictEntry, ReplacementRule, TriggerMode, WritingMode};
+  use crate::system_voice::types::{AppModeOverride, DictEntry, ReplacementRule, TriggerMode, VoiceSnippet, WritingMode};
 
   #[test]
   fn the_full_snapshot_round_trips_through_the_file() {
@@ -107,6 +136,14 @@ mod tests {
       auto_modes_enabled: true,
       app_mode_overrides: vec![AppModeOverride { app: "ru.keepcoder.Telegram".into(), mode: WritingMode::Formal }],
       selected_text_rewrite_enabled: false,
+      snippets: vec![VoiceSnippet {
+        trigger: "my calendar".into(),
+        content: "https://cal.example.com/me".into(),
+      }],
+      filler_cleanup_enabled: false,
+      self_correction_enabled: false,
+      translate_target_lang: "en".into(),
+      custom_mode_prompts: HashMap::from([("chat".into(), "Keep it ultra brief.".into())]),
       ..SystemVoiceSettings::default()
     };
     save_to(&file, &settings).unwrap();
@@ -145,5 +182,23 @@ mod tests {
     assert!(validate(many).is_err());
     let trimmed = validate(SystemVoiceSettings { hotkey: "  Control+Shift+Space ".into(), ..SystemVoiceSettings::default() }).unwrap();
     assert_eq!(trimmed.hotkey, "Control+Shift+Space");
+
+    let many_snippets = SystemVoiceSettings {
+      snippets: vec![VoiceSnippet { trigger: "a".into(), content: "b".into() }; MAX_SNIPPETS + 1],
+      ..SystemVoiceSettings::default()
+    };
+    assert!(validate(many_snippets).is_err());
+
+    let long_snippet = SystemVoiceSettings {
+      snippets: vec![VoiceSnippet { trigger: "a".into(), content: "x".repeat(MAX_SNIPPET_CONTENT_CHARS + 1) }],
+      ..SystemVoiceSettings::default()
+    };
+    assert!(validate(long_snippet).is_err());
+
+    let long_prompt = SystemVoiceSettings {
+      custom_mode_prompts: HashMap::from([("chat".into(), "p".repeat(MAX_CUSTOM_PROMPT_CHARS + 1))]),
+      ..SystemVoiceSettings::default()
+    };
+    assert!(validate(long_prompt).is_err());
   }
 }

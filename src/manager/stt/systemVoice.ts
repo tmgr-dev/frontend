@@ -12,6 +12,11 @@ export interface ReplacementRule {
 	to: string;
 }
 
+export interface VoiceSnippet {
+	trigger: string;
+	content: string;
+}
+
 export type WritingMode = 'default' | 'chat' | 'code' | 'formal';
 
 export type TriggerMode = 'hold' | 'toggle';
@@ -37,6 +42,11 @@ export interface SystemVoiceSettings {
 	autoModesEnabled: boolean;
 	appModeOverrides: AppModeOverride[];
 	selectedTextRewriteEnabled: boolean;
+	snippets: VoiceSnippet[];
+	fillerCleanupEnabled: boolean;
+	selfCorrectionEnabled: boolean;
+	translateTargetLang: string;
+	customModePrompts: Partial<Record<WritingMode, string>>;
 }
 
 export interface SystemVoiceSnapshot extends SystemVoiceSettings {
@@ -75,6 +85,10 @@ const MAX_DEVICE_NAME_LENGTH = 256;
 const MAX_DICTIONARY_TERMS = 500;
 const MAX_REPLACEMENTS = 500;
 const MAX_MODE_OVERRIDES = 200;
+const MAX_SNIPPETS = 200;
+const MAX_SNIPPET_CONTENT_LENGTH = 4_000;
+const MAX_CUSTOM_PROMPT_LENGTH = 1_000;
+const MAX_LANG_CODE_LENGTH = 16;
 const MAX_FIELD_LENGTH = 200;
 const WRITING_MODES: ReadonlySet<WritingMode> = new Set([
 	'default',
@@ -83,6 +97,8 @@ const WRITING_MODES: ReadonlySet<WritingMode> = new Set([
 	'formal',
 ]);
 const TRIGGER_MODES: ReadonlySet<TriggerMode> = new Set(['hold', 'toggle']);
+
+export const TRANSLATE_TARGET_LANGS = ['en', 'ru', 'pl', 'de', 'es'] as const;
 
 export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	enabled: false,
@@ -100,6 +116,11 @@ export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	autoModesEnabled: true,
 	appModeOverrides: [],
 	selectedTextRewriteEnabled: true,
+	snippets: [],
+	fillerCleanupEnabled: true,
+	selfCorrectionEnabled: true,
+	translateTargetLang: '',
+	customModePrompts: {},
 });
 
 const isBoolean = (value: unknown): value is boolean =>
@@ -185,6 +206,42 @@ const sanitizeAppModeOverrides = (
 	return out;
 };
 
+const sanitizeSnippets = (
+	value: unknown,
+	fallback: VoiceSnippet[],
+): VoiceSnippet[] => {
+	if (!Array.isArray(value)) return fallback;
+	const out: VoiceSnippet[] = [];
+	for (const item of value) {
+		if (!item || typeof item !== 'object') continue;
+		const rec = item as Partial<Record<keyof VoiceSnippet, unknown>>;
+		if (typeof rec.trigger !== 'string' || typeof rec.content !== 'string')
+			continue;
+		const trigger = rec.trigger.trim().slice(0, MAX_FIELD_LENGTH);
+		if (!trigger) continue;
+		const content = rec.content.slice(0, MAX_SNIPPET_CONTENT_LENGTH);
+		out.push({ trigger, content });
+		if (out.length >= MAX_SNIPPETS) break;
+	}
+	return out;
+};
+
+const sanitizeCustomModePrompts = (
+	value: unknown,
+	fallback: Partial<Record<WritingMode, string>>,
+): Partial<Record<WritingMode, string>> => {
+	if (!value || typeof value !== 'object' || Array.isArray(value))
+		return fallback;
+	const out: Partial<Record<WritingMode, string>> = {};
+	for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+		if (!isWritingMode(key) || typeof val !== 'string') continue;
+		const trimmed = val.trim().slice(0, MAX_CUSTOM_PROMPT_LENGTH);
+		if (!trimmed) continue;
+		out[key] = trimmed;
+	}
+	return out;
+};
+
 export const sanitizeSystemVoiceSettings = (
 	raw: unknown,
 ): SystemVoiceSettings => {
@@ -231,6 +288,21 @@ export const sanitizeSystemVoiceSettings = (
 		selectedTextRewriteEnabled: isBoolean(src.selectedTextRewriteEnabled)
 			? src.selectedTextRewriteEnabled
 			: base.selectedTextRewriteEnabled,
+		snippets: sanitizeSnippets(src.snippets, base.snippets),
+		fillerCleanupEnabled: isBoolean(src.fillerCleanupEnabled)
+			? src.fillerCleanupEnabled
+			: base.fillerCleanupEnabled,
+		selfCorrectionEnabled: isBoolean(src.selfCorrectionEnabled)
+			? src.selfCorrectionEnabled
+			: base.selfCorrectionEnabled,
+		translateTargetLang:
+			typeof src.translateTargetLang === 'string'
+				? src.translateTargetLang.trim().slice(0, MAX_LANG_CODE_LENGTH)
+				: base.translateTargetLang,
+		customModePrompts: sanitizeCustomModePrompts(
+			src.customModePrompts,
+			base.customModePrompts,
+		),
 	};
 };
 
@@ -273,6 +345,8 @@ export const buildSystemVoiceSnapshot = (): SystemVoiceSnapshot => ({
 	appModeOverrides: systemVoice.settings.appModeOverrides.map((o) => ({
 		...o,
 	})),
+	snippets: systemVoice.settings.snippets.map((s) => ({ ...s })),
+	customModePrompts: { ...systemVoice.settings.customModePrompts },
 	dictionary: parseDictionary(talkV4.settings.dictionary),
 	sendPhrases: parseCustomPhrases(sttSettings.settings.sendPhrases),
 });

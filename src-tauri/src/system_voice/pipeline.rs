@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::appmatch::{AppEntry, MatchOutcome};
 use super::capture::speech_ms;
+use super::cleanup;
 use super::dictionary;
 use super::hotkey::HotkeyEvent;
 use super::insert::{FrontApp, InsertError};
@@ -11,6 +12,7 @@ use super::media_pause::MediaPause;
 use super::modes;
 use super::pill::PillPhase;
 use super::router::{RouteOptions, Routed};
+use super::snippets;
 use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
 use super::stats::{count_words, now_epoch_ms, DictationEventInput};
 use super::types::{DictEntry, SystemVoiceSettings, TriggerMode};
@@ -288,8 +290,14 @@ pub fn process(
         settings.auto_modes_enabled,
         &settings.app_mode_overrides,
       );
-      let final_text = if let Some(ref sel) = selected.filter(|_| looks_like_rewrite_instruction(&clean)) {
-        let sys = modes::build_rewrite_system_prompt(mode, &settings.dictionary_terms);
+      let final_text = if let Some(expanded) = snippets::match_snippet(&clean, &settings.snippets) {
+        expanded.to_owned()
+      } else if let Some(ref sel) = selected.filter(|_| looks_like_rewrite_instruction(&clean)) {
+        let sys = modes::build_rewrite_system_prompt_with_overrides(
+          mode,
+          &settings.dictionary_terms,
+          &settings.custom_mode_prompts,
+        );
         let usr = modes::build_rewrite_user_prompt(sel, &clean);
         match svc.post_process(&sys, &usr) {
           Ok(Some(rewritten)) if !rewritten.trim().is_empty() => {
@@ -298,14 +306,27 @@ pub fn process(
           _ => clean,
         }
       } else {
-        let sys = modes::build_postprocess_system_prompt(mode, &settings.dictionary_terms);
+        let sys = modes::build_postprocess_system_prompt_with_options(
+          mode,
+          &settings.dictionary_terms,
+          &modes::PostprocessPromptOptions {
+            filler_cleanup_enabled: settings.filler_cleanup_enabled,
+            self_correction_enabled: settings.self_correction_enabled,
+            translate_target_lang: &settings.translate_target_lang,
+            custom_mode_prompts: &settings.custom_mode_prompts,
+          },
+        );
         match svc.post_process(&sys, &clean) {
           Ok(Some(polished)) if !polished.trim().is_empty() => {
             dictionary::apply_replacements(polished.trim(), &settings.replacements)
           }
+          _ if settings.filler_cleanup_enabled => cleanup::strip_fillers(&clean),
           _ => clean,
         }
       };
+      if final_text.is_empty() {
+        return Ok(Outcome::Skipped);
+      }
       let front_app = svc.frontmost();
       if !front_app.as_ref().is_some_and(|f| f.pid == release_pid) {
         return Err(describe(&InsertError::FrontmostChanged));
@@ -1135,5 +1156,61 @@ mod tests {
     for no in ["", "привет как дела", "hello world", "собрание в три часа", "meeting at 3pm"] {
       assert!(!looks_like_rewrite_instruction(no), "expected dictation: {no}");
     }
+  }
+
+  #[test]
+  fn voice_snippet_expands_verbatim_and_bypasses_llm() {
+    use crate::system_voice::types::VoiceSnippet;
+    let fake = Fake::new(Routed::Dictate("Мой календарь!".into()));
+    *fake.llm_reply.lock().unwrap() = Some("should not be used".into());
+    let s = SystemVoiceSettings {
+      snippets: vec![VoiceSnippet {
+        trigger: "мой календарь".into(),
+        content: "https://cal.example.com/u/alex\nMon-Fri 10:00".into(),
+      }],
+      ..settings(false)
+    };
+    let out = run(&fake, &s, speech(), &stt("Мой календарь!"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(
+      out,
+      Outcome::Done {
+        command: "https://cal.example.com/u/alex\nMon-Fri 10:00".into(),
+        pasted_pid: Some(100),
+      }
+    );
+    assert!(fake.llm_prompts.lock().unwrap().is_empty());
+  }
+
+  #[test]
+  fn deterministic_filler_cleanup_runs_when_llm_inactive_and_respects_flag() {
+    let fake = Fake::new(Routed::Dictate("Привет, эээ, как дела?".into()));
+    let s_on = SystemVoiceSettings { filler_cleanup_enabled: true, ..settings(false) };
+    let out_on = run(&fake, &s_on, speech(), &stt("Привет, эээ, как дела?"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(out_on, Outcome::Done { command: "Привет, как дела?".into(), pasted_pid: Some(100) });
+
+    let fake_off = Fake::new(Routed::Dictate("Привет, эээ, как дела?".into()));
+    let s_off = SystemVoiceSettings { filler_cleanup_enabled: false, ..settings(false) };
+    let out_off = run(&fake_off, &s_off, speech(), &stt("Привет, эээ, как дела?"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(out_off, Outcome::Done { command: "Привет, эээ, как дела?".into(), pasted_pid: Some(100) });
+  }
+
+  #[test]
+  fn translation_and_custom_mode_prompt_reach_llm() {
+    use std::collections::HashMap;
+    let fake = Fake::new(Routed::Dictate("привет команда".into()));
+    *fake.front_bundle.lock().unwrap() = "ru.keepcoder.Telegram".into();
+    *fake.front_name.lock().unwrap() = "Telegram".into();
+    *fake.llm_reply.lock().unwrap() = Some("Hey team".into());
+    let s = SystemVoiceSettings {
+      translate_target_lang: "en".into(),
+      custom_mode_prompts: HashMap::from([("chat".into(), "Use super casual tone.".into())]),
+      ..settings(false)
+    };
+    let out = run(&fake, &s, speech(), &stt("привет команда"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(out, Outcome::Done { command: "Hey team".into(), pasted_pid: Some(100) });
+    let prompts = fake.llm_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].0.contains("Use super casual tone."));
+    assert!(prompts[0].0.contains("Translate the dictated text naturally into English."));
   }
 }

@@ -1,6 +1,8 @@
 #[cfg(any(target_os = "macos", test))]
 pub mod appmatch;
 #[cfg(any(target_os = "macos", test))]
+pub mod cleanup;
+#[cfg(any(target_os = "macos", test))]
 pub mod dictionary;
 #[cfg(any(target_os = "macos", test))]
 pub mod insert;
@@ -12,6 +14,8 @@ pub mod pill;
 pub mod modes;
 #[cfg(any(target_os = "macos", test))]
 pub mod router;
+#[cfg(any(target_os = "macos", test))]
+pub mod snippets;
 pub mod stats;
 pub mod types;
 

@@ -179,6 +179,73 @@ describe('SystemVoicePowerFeatures.vue', () => {
 		unmount();
 	});
 
+	it('adds and removes voice snippets, toggles filler/self-correction, sets translation lang, and saves custom mode prompt', async () => {
+		const { root, unmount } = await mountComponent('en');
+
+		const triggerInput = root.querySelector(
+			'.svpf-snippet-trigger',
+		) as HTMLInputElement;
+		const contentInput = root.querySelector(
+			'.svpf-snippet-content',
+		) as HTMLTextAreaElement;
+		triggerInput.value = 'my calendar';
+		triggerInput.dispatchEvent(new Event('input'));
+		contentInput.value = 'https://cal.example.com/me\nMon-Fri';
+		contentInput.dispatchEvent(new Event('input'));
+		await nextTick();
+		(root.querySelector('.svpf-snippet-add') as HTMLButtonElement).click();
+		await flush();
+
+		expect(systemVoice.settings.snippets).toEqual([
+			{
+				trigger: 'my calendar',
+				content: 'https://cal.example.com/me\nMon-Fri',
+			},
+		]);
+		expect(root.querySelectorAll('.svpf-snippet-row')).toHaveLength(1);
+
+		const fillerCheckbox = root.querySelector(
+			'.svpf-filler-cleanup',
+		) as HTMLInputElement;
+		expect(fillerCheckbox.checked).toBe(true);
+		fillerCheckbox.checked = false;
+		fillerCheckbox.dispatchEvent(new Event('change'));
+		await flush();
+		expect(systemVoice.settings.fillerCleanupEnabled).toBe(false);
+
+		const selfCorrCheckbox = root.querySelector(
+			'.svpf-self-correction',
+		) as HTMLInputElement;
+		expect(selfCorrCheckbox.checked).toBe(true);
+		selfCorrCheckbox.checked = false;
+		selfCorrCheckbox.dispatchEvent(new Event('change'));
+		await flush();
+		expect(systemVoice.settings.selfCorrectionEnabled).toBe(false);
+
+		const translateSelect = root.querySelector(
+			'.svpf-translate-lang',
+		) as HTMLSelectElement;
+		translateSelect.value = 'pl';
+		translateSelect.dispatchEvent(new Event('change'));
+		await flush();
+		expect(systemVoice.settings.translateTargetLang).toBe('pl');
+
+		const chatPrompt = root.querySelector(
+			'textarea[data-mode-prompt="chat"]',
+		) as HTMLTextAreaElement;
+		chatPrompt.value = 'Keep chat messages short.';
+		chatPrompt.dispatchEvent(new Event('change'));
+		await flush();
+		expect(systemVoice.settings.customModePrompts).toEqual({
+			chat: 'Keep chat messages short.',
+		});
+
+		(root.querySelector('.svpf-snippet-rm') as HTMLButtonElement).click();
+		await flush();
+		expect(systemVoice.settings.snippets).toEqual([]);
+		unmount();
+	});
+
 	it('stays hidden when system voice is unsupported', async () => {
 		invoke.mockImplementation(async (cmd: string) => {
 			if (cmd === 'system_voice_status') return { supported: false };
