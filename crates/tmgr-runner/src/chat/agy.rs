@@ -41,6 +41,8 @@ const ADDITIONAL_METADATA_CLOSE: &str = "</ADDITIONAL_METADATA>";
 const SYSTEM_MESSAGE_OPEN: &str = "<SYSTEM_MESSAGE>";
 const SYSTEM_MESSAGE_CLOSE: &str = "</SYSTEM_MESSAGE>";
 const SYSTEM_MESSAGE_PREAMBLE: &str = "The following is a <SYSTEM_MESSAGE>";
+const USER_SETTINGS_CHANGE_OPEN: &str = "<USER_SETTINGS_CHANGE>";
+const USER_SETTINGS_CHANGE_CLOSE: &str = "</USER_SETTINGS_CHANGE>";
 
 pub(super) enum AgyEntry {
     Unbound { resolve_at: Instant },
@@ -625,8 +627,50 @@ fn find_user_request_close(after: &str) -> Option<usize> {
         .or_else(|| after.rfind(USER_REQUEST_CLOSE))
 }
 
+fn strip_user_settings_change(raw: &str) -> String {
+    if !raw.contains(USER_SETTINGS_CHANGE_OPEN) {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find(USER_SETTINGS_CHANGE_OPEN) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + USER_SETTINGS_CHANGE_OPEN.len()..];
+        match after.find(USER_SETTINGS_CHANGE_CLOSE) {
+            Some(end) => rest = &after[end + USER_SETTINGS_CHANGE_CLOSE.len()..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    collapse_blank_lines(&out)
+}
+
+fn collapse_blank_lines(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut blank_run = 0usize;
+    for line in s.lines() {
+        if line.trim().is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !out.is_empty() {
+                out.push('\n');
+            }
+        } else {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line);
+            blank_run = 0;
+        }
+    }
+    out.trim().to_owned()
+}
+
 fn unwrap_user_input(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let cleaned = strip_user_settings_change(raw);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -2369,6 +2413,28 @@ mod tests {
         );
         capture_with(&chat, &s, true, &resolve);
         assert_eq!(bodies(&chat, SID), ["plain non-xml prompt"]);
+    }
+
+    #[test]
+    fn unwrap_user_input_strips_user_settings_change_blocks_and_preserves_text() {
+        let wrapped = "<USER_SETTINGS_CHANGE>\nModel changed to Gemini 4\n</USER_SETTINGS_CHANGE>\n\n<USER_REQUEST>\nplease run the tests\n</USER_REQUEST>";
+        assert_eq!(
+            unwrap_user_input(wrapped).as_deref(),
+            Some("please run the tests")
+        );
+
+        let inline = "<USER_REQUEST>\nfirst line\n\n<USER_SETTINGS_CHANGE>\nEffort set to high\n</USER_SETTINGS_CHANGE>\n\nsecond line\n</USER_REQUEST>";
+        assert_eq!(
+            unwrap_user_input(inline).as_deref(),
+            Some("first line\n\nsecond line")
+        );
+
+        let plain =
+            "check status\n\n<USER_SETTINGS_CHANGE>\nSetting updated\n</USER_SETTINGS_CHANGE>\n";
+        assert_eq!(unwrap_user_input(plain).as_deref(), Some("check status"));
+
+        let only_settings = "<USER_SETTINGS_CHANGE>\nOnly internal notice\n</USER_SETTINGS_CHANGE>";
+        assert_eq!(unwrap_user_input(only_settings), None);
     }
 
     #[test]

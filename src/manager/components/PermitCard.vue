@@ -105,7 +105,17 @@
 		<div v-if="touchId && showActions" class="dc-note pm-touch">
 			{{ $t('manager.permit.touchId') }}
 		</div>
-		<div v-if="error" class="dc-note dc-err" role="alert">{{ error }}</div>
+		<div v-if="error" class="dc-note dc-err" role="alert">
+			<span>{{ error }}</span>
+			<button
+				v-if="setupNeeded"
+				type="button"
+				class="sp-btn pm-open-enc"
+				@click="$emit('open-encryption')"
+			>
+				{{ $t('manager.permit.openEncryption') }}
+			</button>
+		</div>
 	</div>
 </template>
 
@@ -129,12 +139,14 @@
 			live: { type: Boolean, default: false },
 			selfFp: { type: String, default: '' },
 		},
+		emits: ['open-encryption'],
 		data() {
 			return {
 				confirming: null as PermitChoice | null,
 				busy: false,
 				sent: false,
 				error: '',
+				setupNeeded: false,
 				now: Date.now(),
 				refreshing: false,
 				timer: 0 as ReturnType<typeof setTimeout> | 0,
@@ -215,6 +227,7 @@
 				this.sent = false;
 				this.confirming = null;
 				this.error = '';
+				this.setupNeeded = false;
 				this.stopRefreshing();
 				this.arm();
 			},
@@ -262,15 +275,21 @@
 				if (this.busy) return;
 				this.busy = true;
 				this.error = '';
+				this.setupNeeded = false;
 				try {
 					await permitAnswer(this.cardId, choice, confirmed);
 					this.sent = true;
 					this.confirming = null;
 				} catch (e) {
-					this.error =
-						String(e) === NOT_SET_UP
-							? this.$t('manager.permit.setupTouchId')
-							: this.$t('manager.permit.failed', { error: String(e) });
+					const msg = String(e instanceof Error ? e.message : e);
+					if (msg.includes(NOT_SET_UP)) {
+						this.setupNeeded = true;
+						this.error = this.$t('manager.permit.setupTouchId');
+					} else {
+						this.error = this.$t('manager.permit.failed', {
+							error: String(e),
+						});
+					}
 					this.confirming = null;
 				} finally {
 					this.busy = false;

@@ -422,6 +422,7 @@
 											permitGroupByMessage[message.id].decision.live === true
 										"
 										:self-fp="trust.trust?.self_fp ?? ''"
+										@open-encryption="openEncryptionPanel"
 									/>
 								</template>
 								<template v-else-if="message.decision.closed"></template>
@@ -432,6 +433,7 @@
 										:spawn="message.decision.spawn"
 										:remote="activeInfo?.local === false"
 										:live="message.decision.live === true"
+										@open-encryption="openEncryptionPanel"
 									/>
 									<template v-else>
 										<DecisionCard
@@ -667,6 +669,7 @@
 		<NewSessionDialog
 			v-if="store.newSession.open"
 			:form="store.newSession.form"
+			:template="store.newSession.template"
 			:machines="store.machines"
 			:machine-info="pairing.machines"
 			:profiles="store.newSession.profiles"
@@ -679,6 +682,7 @@
 			:pair-busy="store.newSession.pairBusy"
 			:pair-error="store.newSession.pairError"
 			:paired="store.newSession.paired"
+			@update:template="store.newSession.template = $event"
 			@submit="store.submitNewSession()"
 			@need-line="store.loadLocalLine()"
 			@recheck="store.recheckPairing()"
@@ -2707,6 +2711,10 @@
 					box?.querySelector<HTMLInputElement>('input:checked') ??
 					box?.querySelector<HTMLInputElement>('input')
 				)?.focus();
+			},
+			openEncryptionPanel() {
+				if (!this.wantRight) this.wantRight = DEFAULT_WIDTH.right;
+				this.onSelectTab('encryption');
 			},
 			openVoiceSettings() {
 				this.onSelectTab('voice');

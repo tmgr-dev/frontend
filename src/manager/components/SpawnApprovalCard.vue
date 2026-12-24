@@ -119,7 +119,15 @@
 			</div>
 		</div>
 		<div v-if="decideError" class="dc-note dc-err" role="alert">
-			{{ decideError }}
+			<span>{{ decideError }}</span>
+			<button
+				v-if="setupNeeded"
+				type="button"
+				class="sp-btn sp-open-enc"
+				@click="$emit('open-encryption')"
+			>
+				{{ $t('manager.permit.openEncryption') }}
+			</button>
 		</div>
 		<div v-else-if="replaced" class="dc-note sp-status">
 			{{ $t('manager.spawn.replacedNote') }}
@@ -154,6 +162,7 @@
 
 	const POLL_MS = 2000;
 	const TICK_MS = 1000;
+	const NOT_SET_UP = 'Set up desktop approvals first';
 
 	export default defineComponent({
 		name: 'ManagerSpawnApprovalCard',
@@ -164,6 +173,7 @@
 			remote: { type: Boolean, default: false },
 			live: { type: Boolean, default: false },
 		},
+		emits: ['open-encryption'],
 		data() {
 			return {
 				current: null as SpawnCardStatus | null,
@@ -179,6 +189,7 @@
 				editing: false,
 				replaced: false,
 				decideError: '',
+				setupNeeded: false,
 				modes: SPAWN_MODES as readonly string[],
 				form: { cwd: '', mode: 'ask', name: '', task: '' },
 			};
@@ -286,16 +297,26 @@
 				const edit = buildEdit(this.form);
 				if (edit) void this.decide('edit', edit);
 			},
+			setActionError(e: unknown) {
+				const msg = String(e instanceof Error ? e.message : e);
+				if (msg.includes(NOT_SET_UP)) {
+					this.setupNeeded = true;
+					this.decideError = this.$t('manager.spawn.setupTouchId');
+				} else {
+					this.setupNeeded = false;
+					this.decideError = msg;
+				}
+			},
 			async signRemote() {
 				if (this.busy || this.signedRemote) return;
 				this.busy = true;
 				this.decideError = '';
+				this.setupNeeded = false;
 				try {
 					await spawnSign(this.cardId);
 					if (!this.gone) this.signedRemote = true;
 				} catch (e) {
-					if (!this.gone)
-						this.decideError = String(e instanceof Error ? e.message : e);
+					if (!this.gone) this.setActionError(e);
 				} finally {
 					if (!this.gone) this.busy = false;
 				}
@@ -304,6 +325,7 @@
 				if (this.busy) return;
 				this.busy = true;
 				this.decideError = '';
+				this.setupNeeded = false;
 				try {
 					const out = await spawnDecide(
 						this.cardId,
@@ -315,7 +337,7 @@
 					this.editing = false;
 				} catch (e) {
 					if (isOutdatedError(e)) this.outdatedSeen = true;
-					else this.decideError = String(e instanceof Error ? e.message : e);
+					else this.setActionError(e);
 				} finally {
 					this.busy = false;
 				}

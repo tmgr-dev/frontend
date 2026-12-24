@@ -182,7 +182,7 @@ pub enum RunnerCmd {
     /// [experimental] Remove the login autostart registration
     UninstallService,
     /// [experimental] Trust a folder: agents started in exactly this folder, or in its `tmgr run` task clones, skip their folder-trust question (asks to confirm)
-    Trust(FolderArgs),
+    Trust(TrustArgs),
     /// [experimental] Stop trusting a folder
     Untrust(FolderArgs),
     /// [experimental] List the trusted folders
@@ -279,6 +279,16 @@ pub struct DisallowArgs {
     /// Workspace code
     #[arg(value_name = "WS")]
     pub workspace: String,
+}
+
+#[derive(Args)]
+pub struct TrustArgs {
+    /// The folder (default: current directory)
+    #[arg(value_name = "DIR", default_value = ".", value_parser = crate::paths::PathArg)]
+    pub dir: PathBuf,
+    /// Trust this root folder and all subfolders beneath it (refused on / and $HOME)
+    #[arg(long)]
+    pub tree: bool,
 }
 
 #[derive(Args)]

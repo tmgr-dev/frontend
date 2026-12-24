@@ -353,7 +353,9 @@ describe('inline selected quote', () => {
 			roomKey: MGR_KEY,
 			text: 'first',
 		});
-		store.draft.text = `${store.draft.text}${'x'.repeat(65536 - store.draft.text.length)}`;
+		store.draft.text = `${store.draft.text}${'x'.repeat(
+			65536 - store.draft.text.length,
+		)}`;
 		const before = store.draft.text;
 		store.quoteSelection({
 			messageId: source.id,
@@ -1109,13 +1111,56 @@ describe('detail panel and dialogs', () => {
 		expect(store.newSession.targets).toEqual(fresh);
 	});
 
-	it('closes the new-session dialog after a real success', async () => {
+	it('closes the new-session dialog after a real success and clears the draft', async () => {
 		const { store } = setup();
 		await store.init();
 		store.openNewSession();
 		store.newSession.form.folder = '~/app';
+		store.newSession.form.prompt = 'ship it';
+		store.newSession.form.name = 'my-session';
+		store.newSession.template = 'feature';
 		await store.submitNewSession();
 		expect(store.newSession.open).toBe(false);
+		store.openNewSession();
+		expect(store.newSession.form.folder).toBe('');
+		expect(store.newSession.form.prompt).toBe('');
+		expect(store.newSession.form.name).toBe('');
+		expect(store.newSession.template).toBe('blank');
+	});
+
+	it('preserves new-session draft across cancel and failed start', async () => {
+		const spawn = jest.fn(async () => {
+			throw new Error('cwd is not a trusted folder');
+		});
+		const { store } = setup({ spawn });
+		await store.init();
+		store.openNewSession();
+		store.newSession.form.agent = 'codex';
+		store.newSession.form.model = 'gpt-5';
+		store.newSession.form.folder = '/work/app';
+		store.newSession.form.name = 'fix-bug';
+		store.newSession.form.prompt = 'investigate crash';
+		store.newSession.form.noSandbox = true;
+		store.newSession.template = 'fixBug';
+		store.closeNewSession();
+		expect(store.newSession.open).toBe(false);
+
+		store.openNewSession();
+		expect(store.newSession.form.agent).toBe('codex');
+		expect(store.newSession.form.model).toBe('gpt-5');
+		expect(store.newSession.form.folder).toBe('/work/app');
+		expect(store.newSession.form.name).toBe('fix-bug');
+		expect(store.newSession.form.prompt).toBe('investigate crash');
+		expect(store.newSession.form.noSandbox).toBe(true);
+		expect(store.newSession.template).toBe('fixBug');
+
+		await store.submitNewSession();
+		expect(store.newSession.open).toBe(true);
+		expect(store.newSession.error).toContain('cwd is not a trusted folder');
+		store.closeNewSession();
+		store.openNewSession();
+		expect(store.newSession.form.folder).toBe('/work/app');
+		expect(store.newSession.form.prompt).toBe('investigate crash');
 	});
 
 	it('switches approvals off and explains when a link refuses permission cards', async () => {

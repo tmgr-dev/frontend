@@ -203,7 +203,8 @@
 		"refresh": "Refresh",
 		"refreshing": "Refreshing…",
 		"touchId": "Touch ID confirms this answer",
-		"setupTouchId": "Set up Touch ID approvals in the Encryption tab to answer here"
+		"setupTouchId": "Set up Touch ID approvals in the Encryption tab to answer here",
+		"openEncryption": "Open Encryption →"
 	},
 	"poll": {
 		"recommended": "Recommended",
@@ -291,6 +292,7 @@
 		"approve": "Approve",
 		"approveTouchId": "Approve with Touch ID",
 		"signedTouchId": "Approved with Touch ID. Sent to machine…",
+		"setupTouchId": "Set up Touch ID approvals in the Encryption tab",
 		"edit": "Edit",
 		"reject": "Reject",
 		"submit": "Submit",
@@ -1372,6 +1374,8 @@
 		"unlocked": "Unlocked for {minutes} min",
 		"sent": "Key sent to runners: {count}",
 		"approve": "On each runner machine, approve the key once:",
+		"copy": "Copy",
+		"copied": "Copied",
 		"keyFp": "Touch ID key",
 		"failed": "Could not finish: {error}"
 	},

@@ -2,12 +2,16 @@ import {
 	addMachineCommand,
 	applyTemplate,
 	canonicalAgentId,
+	clearNewSessionDraft,
 	DEFAULT_SPAWN_PROFILES,
 	distinctChats,
+	loadNewSessionDraft,
 	machineOptions,
+	NEW_SESSION_DRAFT_KEY,
 	pairLabel,
 	profilesForMachine,
 	remotePolicySnippet,
+	saveNewSessionDraft,
 	SESSION_TEMPLATES,
 	supportsBypass,
 } from '../newSession';
@@ -123,5 +127,51 @@ describe('pairing helpers', () => {
 		expect(remotePolicySnippet('mx_1')).toBe(
 			'accept_from = ["mx_1"]\nallow = ["list", "read", "room", "spawn_challenge", "spawn"]',
 		);
+	});
+});
+
+describe('new session draft storage', () => {
+	const makeStorage = () => {
+		const map = new Map<string, string>();
+		return {
+			getItem: (k: string) => map.get(k) ?? null,
+			setItem: (k: string, v: string) => {
+				map.set(k, v);
+			},
+			removeItem: (k: string) => {
+				map.delete(k);
+			},
+		} as unknown as Storage;
+	};
+
+	it('saves, loads, and clears the draft cleanly', () => {
+		const storage = makeStorage();
+		expect(loadNewSessionDraft(storage)).toBeNull();
+		const draft = {
+			form: {
+				machine: 'mx_1',
+				agent: 'agy',
+				model: 'gemini-4',
+				folder: '/projects/app',
+				task: 'TM-42',
+				name: 'polish',
+				prompt: 'do the thing',
+				noSandbox: true,
+				bypass: false,
+				permissionCards: false,
+				checkpoints: true,
+			},
+			template: 'feature',
+		};
+		saveNewSessionDraft(draft, storage);
+		expect(loadNewSessionDraft(storage)).toEqual(draft);
+		clearNewSessionDraft(storage);
+		expect(loadNewSessionDraft(storage)).toBeNull();
+	});
+
+	it('returns null on malformed storage data', () => {
+		const storage = makeStorage();
+		storage.setItem(NEW_SESSION_DRAFT_KEY, '{bad json');
+		expect(loadNewSessionDraft(storage)).toBeNull();
 	});
 });

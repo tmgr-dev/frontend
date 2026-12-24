@@ -101,7 +101,9 @@ export const pairLabel = (label: string): string =>
 	Array.from(label).slice(0, 64).join('');
 
 export const addMachineCommand = (line: string, label: string): string =>
-	`tmgr manager machine add ${shellQuote(line)} --label=${shellQuote(pairLabel(label))}`;
+	`tmgr manager machine add ${shellQuote(line)} --label=${shellQuote(
+		pairLabel(label),
+	)}`;
 
 export const remotePolicySnippet = (callerId: string): string =>
 	`accept_from = ["${callerId}"]\nallow = ["list", "read", "room", "spawn_challenge", "spawn"]`;
@@ -143,3 +145,73 @@ export const applyTemplate = (
 
 export const distinctChats = (hits: ChatMessage[]): number =>
 	new Set(hits.map((h) => roomKey(h.room))).size;
+
+export const NEW_SESSION_DRAFT_KEY = 'tmgr.manager.newSessionDraft.v1';
+
+export interface NewSessionDraft {
+	form: SpawnRequest;
+	template: string;
+}
+
+const defaultStorage = (): Storage | null => {
+	try {
+		return typeof localStorage !== 'undefined' ? localStorage : null;
+	} catch {
+		return null;
+	}
+};
+
+export const loadNewSessionDraft = (
+	storage: Storage | null = defaultStorage(),
+): NewSessionDraft | null => {
+	if (!storage) return null;
+	try {
+		const raw = storage.getItem(NEW_SESSION_DRAFT_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as Partial<NewSessionDraft> | null;
+		if (!parsed || typeof parsed !== 'object' || !parsed.form) return null;
+		const f = parsed.form as Partial<SpawnRequest>;
+		return {
+			form: {
+				machine: typeof f.machine === 'string' ? f.machine : '',
+				agent: typeof f.agent === 'string' ? f.agent : 'claude-code',
+				model: typeof f.model === 'string' ? f.model : '',
+				folder: typeof f.folder === 'string' ? f.folder : '',
+				task: typeof f.task === 'string' ? f.task : '',
+				name: typeof f.name === 'string' ? f.name : '',
+				prompt: typeof f.prompt === 'string' ? f.prompt : '',
+				noSandbox: !!f.noSandbox,
+				bypass: !!f.bypass,
+				permissionCards:
+					typeof f.permissionCards === 'boolean' ? f.permissionCards : true,
+				checkpoints: typeof f.checkpoints === 'boolean' ? f.checkpoints : false,
+			},
+			template: typeof parsed.template === 'string' ? parsed.template : 'blank',
+		};
+	} catch {
+		return null;
+	}
+};
+
+export const saveNewSessionDraft = (
+	draft: NewSessionDraft,
+	storage: Storage | null = defaultStorage(),
+): void => {
+	if (!storage) return;
+	try {
+		storage.setItem(NEW_SESSION_DRAFT_KEY, JSON.stringify(draft));
+	} catch {
+		return;
+	}
+};
+
+export const clearNewSessionDraft = (
+	storage: Storage | null = defaultStorage(),
+): void => {
+	if (!storage) return;
+	try {
+		storage.removeItem(NEW_SESSION_DRAFT_KEY);
+	} catch {
+		return;
+	}
+};

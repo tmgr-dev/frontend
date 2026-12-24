@@ -1453,7 +1453,7 @@ mod tests {
         assert_eq!(code(&untrusted), ErrorCode::Refused);
         assert_eq!(
             untrusted.error.unwrap().message,
-            "cwd is not a trusted folder on this machine"
+            "cwd is not a trusted folder on this machine; run 'tmgr runner trust <folder>' (or '--tree <root>') on that machine"
         );
     }
 

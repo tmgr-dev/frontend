@@ -313,8 +313,8 @@
 					v-for="t in templates"
 					:key="t.id"
 					type="button"
-					:class="['mchip', { on: template === t.id }]"
-					:aria-pressed="template === t.id"
+					:class="['mchip', { on: selectedTemplate === t.id }]"
+					:aria-pressed="selectedTemplate === t.id"
 					@click="pick(t.id)"
 				>
 					{{ $t(`manager.newSession.templates.${t.id}`) }}
@@ -360,9 +360,9 @@
 	import {
 		DEFAULT_SPAWN_PROFILES,
 		SESSION_TEMPLATES,
+		addMachineCommand,
 		applyTemplate,
 		canonicalAgentId,
-		addMachineCommand,
 		localRunCommand,
 		machineOptions,
 		pairLabel,
@@ -372,13 +372,13 @@
 	} from '../newSession';
 	import type {
 		ManagerMachine,
-		SpawnTargets,
 		ModelChoice,
 		SpawnProfile,
 		SpawnRequest,
+		SpawnTargets,
 	} from '../types';
-	import { dialogKeydown, focusInitial } from './trust/trustHelpers';
 	import FolderPicker from './FolderPicker.vue';
+	import { dialogKeydown, focusInitial } from './trust/trustHelpers';
 
 	const CARD_AGENTS = ['claude-code', 'codex'];
 
@@ -427,19 +427,29 @@
 			pairError: { type: String, default: '' },
 			paired: { type: Boolean, default: false },
 			desktopPolicy: { type: String, default: 'presence' },
+			template: { type: String, default: 'blank' },
 		},
-		emits: ['submit', 'cancel', 'need-line', 'pair', 'recheck'],
-		data: () => ({
-			templates: SESSION_TEMPLATES,
-			template: 'blank',
-			modelChoices: [] as ModelChoice[],
-			modelLoadSeq: 0,
-			confirmed: false,
-			pairLine: '',
-			pairName: '',
-			copied: '',
-			cardsOff: false,
-		}),
+		emits: [
+			'submit',
+			'cancel',
+			'need-line',
+			'pair',
+			'recheck',
+			'update:template',
+		],
+		data() {
+			return {
+				templates: SESSION_TEMPLATES,
+				selectedTemplate: this.template,
+				modelChoices: [] as ModelChoice[],
+				modelLoadSeq: 0,
+				confirmed: false,
+				pairLine: '',
+				pairName: '',
+				copied: '',
+				cardsOff: false,
+			};
+		},
 		computed: {
 			options() {
 				return machineOptions(this.machines, this.machineInfo);
@@ -536,6 +546,9 @@
 			},
 		},
 		watch: {
+			template(v: string) {
+				this.selectedTemplate = v;
+			},
 			unpaired: {
 				immediate: true,
 				handler(v: boolean) {
@@ -611,7 +624,8 @@
 				this.confirmed = false;
 			},
 			pick(id: string) {
-				this.template = id;
+				this.selectedTemplate = id;
+				this.$emit('update:template', id);
 				this.set('prompt', applyTemplate(this.form, id).prompt);
 			},
 			async refreshModels() {

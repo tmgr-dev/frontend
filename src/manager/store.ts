@@ -46,7 +46,12 @@ import {
 	type MentionItem,
 } from './mentions';
 import { CLAUDE_MODEL_LABELS } from './models';
-import { DEFAULT_SPAWN_PROFILES } from './newSession';
+import {
+	clearNewSessionDraft,
+	DEFAULT_SPAWN_PROFILES,
+	loadNewSessionDraft,
+	saveNewSessionDraft,
+} from './newSession';
 import {
 	buildPendingReply,
 	primaryReplyToId,
@@ -1094,6 +1099,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			pairError: '',
 			paired: false,
 			targetsSeq: 0,
+			template: 'blank',
+			hasDraft: false,
 			form: emptyForm(),
 		},
 		control: {
@@ -3056,13 +3063,25 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		openNewSession(machine?: string) {
-			store.newSession.form = {
-				...emptyForm(),
-				machine:
-					machine && store.machines.includes(machine)
-						? machine
-						: (store.machines[0] ?? ''),
-			};
+			if (!store.newSession.hasDraft) {
+				const saved = loadNewSessionDraft();
+				if (saved) {
+					store.newSession.form = { ...emptyForm(), ...saved.form };
+					store.newSession.template = saved.template;
+				} else {
+					store.newSession.form = emptyForm();
+					store.newSession.template = 'blank';
+				}
+				store.newSession.hasDraft = true;
+			}
+			if (machine && store.machines.includes(machine)) {
+				store.newSession.form.machine = machine;
+			} else if (
+				!store.newSession.form.machine ||
+				!store.machines.includes(store.newSession.form.machine)
+			) {
+				store.newSession.form.machine = store.machines[0] ?? '';
+			}
 			store.newSession.error = '';
 			store.newSession.targets = null;
 			store.newSession.pairError = '';
@@ -3137,6 +3156,12 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		closeNewSession() {
+			if (store.newSession.hasDraft) {
+				saveNewSessionDraft({
+					form: { ...store.newSession.form },
+					template: store.newSession.template,
+				});
+			}
 			store.newSession.open = false;
 			store.newSession.error = '';
 		},
@@ -3152,6 +3177,10 @@ export const createManagerStore = (api: ManagerApi) => {
 					folder: form.form.folder.trim(),
 				});
 				const machine = form.form.machine;
+				form.form = emptyForm();
+				form.template = 'blank';
+				form.hasDraft = false;
+				clearNewSessionDraft();
 				store.closeNewSession();
 				if (res?.warning) {
 					store.error = res.warning;
@@ -3169,6 +3198,10 @@ export const createManagerStore = (api: ManagerApi) => {
 					form.error +=
 						' Approvals were switched off; start the session again to continue without them.';
 				}
+				saveNewSessionDraft({
+					form: { ...form.form },
+					template: form.template,
+				});
 			} finally {
 				form.busy = false;
 			}

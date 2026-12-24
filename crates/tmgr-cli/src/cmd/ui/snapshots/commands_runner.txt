@@ -5,7 +5,7 @@ runner restart | Runner | force
 runner status | Runner | -
 runner install-service | Runner | install
 runner uninstall-service | Runner | -
-runner trust | Runner | dir
+runner trust | Runner | dir, tree
 runner untrust | Runner | dir
 runner trusted | Runner | -
 runner objects allow | Runner | dir
