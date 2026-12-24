@@ -1,3 +1,7 @@
+## 1.0.280 — 2026-12-24
+
+- Runner: exclude exited and handoff-hidden sessions from `max_sessions` accounting so finished sessions never block starting new agents, raise the default limit from 16 to 64, and report the active limit in the error message (#1391).
+
 ## 1.0.279 — 2026-12-21
 
 - Decisions: enable similar-card deduplication by default (`--force-new` opts out) to stop duplicate card spam.
