@@ -13,11 +13,13 @@ import type { SpawnCardWire } from '../types';
 const mockApi = {
 	spawnCard: jest.fn(),
 	spawnDecide: jest.fn(),
+	spawnSign: jest.fn(),
 	runnerCaps: jest.fn(),
 };
 jest.mock('../api', () => ({
 	spawnCard: (...a: unknown[]) => mockApi.spawnCard(...a),
 	spawnDecide: (...a: unknown[]) => mockApi.spawnDecide(...a),
+	spawnSign: (...a: unknown[]) => mockApi.spawnSign(...a),
 	runnerCaps: (...a: unknown[]) => mockApi.runnerCaps(...a),
 }));
 
@@ -100,11 +102,12 @@ const flush = async () => {
 	await nextTick();
 };
 
-const mount = async () => {
+const mount = async (extra: Record<string, unknown> = {}) => {
 	const el = document.createElement('div');
 	document.body.appendChild(el);
 	const app = createApp({
-		render: () => h(load('SpawnApprovalCard'), { cardId: CARD, spawn: wire }),
+		render: () =>
+			h(load('SpawnApprovalCard'), { cardId: CARD, spawn: wire, ...extra }),
 	}).use(i18n);
 	app.mount(el);
 	await flush();
@@ -260,6 +263,27 @@ describe('SpawnApprovalCard actions', () => {
 		await flush();
 		expect(el.querySelector('.sp-edit')).toBeNull();
 		expect(mockApi.spawnDecide).not.toHaveBeenCalled();
+		unmount();
+	});
+
+	it('shows actionable Encryption tab hint and button when Touch ID approvals are not set up', async () => {
+		mockApi.spawnSign.mockRejectedValue('Set up desktop approvals first');
+		const onOpenEncryption = jest.fn();
+		const { el, unmount } = await mount({
+			remote: true,
+			live: true,
+			onOpenEncryption,
+		});
+		buttons(el)[0].click();
+		await flush();
+		expect(el.querySelector('.dc-note.dc-err')?.textContent).toContain(
+			'Set up Touch ID approvals in the Encryption tab',
+		);
+		const encBtn = el.querySelector<HTMLButtonElement>('.sp-open-enc');
+		expect(encBtn?.textContent?.trim()).toBe('Open Encryption →');
+		encBtn?.click();
+		await flush();
+		expect(onOpenEncryption).toHaveBeenCalledTimes(1);
 		unmount();
 	});
 });

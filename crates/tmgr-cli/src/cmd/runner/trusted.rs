@@ -47,7 +47,7 @@ fn absolute(dir: &Path) -> Result<String> {
         .ok_or_else(|| Error::usage("the folder path is not valid UTF-8"))
 }
 
-pub fn trust(o: &Opts, dir: &Path) -> Result<i32> {
+pub fn trust(o: &Opts, dir: &Path, tree: bool) -> Result<i32> {
     let in_agent = privileged::RUN_ENV
         .iter()
         .any(|k| std::env::var_os(k).is_some());
@@ -56,22 +56,39 @@ pub fn trust(o: &Opts, dir: &Path) -> Result<i32> {
     let shown = std::fs::canonicalize(&path)
         .map_err(|_| Error::usage(format!("{} is not an existing folder", clean(&path))))?;
     let id = std::fs::metadata(&shown).map_err(|e| Error::usage(e.to_string()))?;
-    interact::confirm(
-        &format!(
+    if !id.is_dir() {
+        return Err(Error::usage(format!(
+            "{} is not a folder",
+            clean(&shown.display().to_string())
+        )));
+    }
+    if tree {
+        tmgr_runner::folders::validate_tree_root(&shown).map_err(Error::usage)?;
+    }
+    let prompt = if tree {
+        format!(
+            "Trust {} and all subfolders beneath it? Agents started anywhere inside this folder tree will no longer ask whether to trust it.",
+            clean(&shown.display().to_string())
+        )
+    } else {
+        format!(
             "Trust {}? Agents started in exactly this folder, or in the clones `tmgr run` makes of it for a task, will no longer ask whether to trust it.",
             clean(&shown.display().to_string())
-        ),
-        false,
-        false,
-    )?;
-    let v = client()?
-        .call(
-            method::TRUST_ADD,
-            json!({ "path": shown, "dev": id.dev(), "ino": id.ino() }),
         )
-        .map_err(rerr)?;
+    };
+    interact::confirm(&prompt, false, false)?;
+    let params = if tree {
+        json!({ "path": shown, "dev": id.dev(), "ino": id.ino(), "tree": true })
+    } else {
+        json!({ "path": shown, "dev": id.dev(), "ino": id.ino() })
+    };
+    let v = client()?.call(method::TRUST_ADD, params).map_err(rerr)?;
     let f: TrustedFolder = serde_json::from_value(v).map_err(|e| Error::usage(e.to_string()))?;
-    let human = format!("trusted {}", clean(&f.path));
+    let human = if f.tree {
+        format!("trusted {} (tree)", clean(&f.path))
+    } else {
+        format!("trusted {}", clean(&f.path))
+    };
     Ok(emit(o, &f, human))
 }
 
@@ -100,9 +117,14 @@ pub fn list(o: &Opts) -> Result<i32> {
     } else {
         let mut rows = vec![vec!["FOLDER".into(), "HOW".into(), "ADDED".into()]];
         for f in &folders {
+            let how = if f.tree {
+                format!("{} (tree)", clean(&f.how))
+            } else {
+                clean(&f.how)
+            };
             rows.push(vec![
                 clean(&f.path),
-                clean(&f.how),
+                how,
                 format!(
                     "{} ago",
                     super::ops::span(now_ms().saturating_sub(f.added_ms) / 1000)

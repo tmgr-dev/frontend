@@ -1525,7 +1525,8 @@ pub fn execute(host: &dyn Host, st: &State, req: &SpoolReq) -> Result<Value, Str
 }
 
 const REMOTE_SPAWN: &str = "remote spawn is not available yet";
-const REMOTE_CWD: &str = "cwd is not a trusted folder on this machine";
+const REMOTE_CWD: &str =
+    "cwd is not a trusted folder on this machine; run 'tmgr runner trust <folder>' (or '--tree <root>') on that machine";
 
 const DOWNGRADED: &str =
     "the session started in a lower permission mode than approved and is not in bypass";
@@ -3608,11 +3609,11 @@ mod tests {
         elsewhere["cwd"] = json!("/tmp/nope");
         assert_eq!(
             call(&h, &st, "spawn_session", elsewhere.clone()).unwrap_err(),
-            "cwd is not a trusted folder on this machine"
+            REMOTE_CWD
         );
         elsewhere.as_object_mut().unwrap().remove("card_id");
         let challenge = call(&h, &st, "propose_spawn", elsewhere).unwrap_err();
-        assert_eq!(challenge, "cwd is not a trusted folder on this machine");
+        assert_eq!(challenge, REMOTE_CWD);
     }
 
     #[test]

@@ -707,5 +707,16 @@
 		"copied": "Скопировано",
 		"empty": "За этот период диктовок ещё не было.",
 		"localOnlyNote": "Хранится только локально на этом Mac (до 2 000 записей). Никуда не отправляется."
+	},
+	"permit": {
+		"setupTouchId": "Настройте Touch ID approvals во вкладке Encryption",
+		"openEncryption": "Открыть Encryption →"
+	},
+	"spawn": {
+		"setupTouchId": "Настройте Touch ID approvals во вкладке Encryption"
+	},
+	"presence": {
+		"copy": "Копировать",
+		"copied": "Скопировано"
 	}
 }

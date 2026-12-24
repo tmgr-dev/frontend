@@ -67,10 +67,40 @@ fn insert(homes: &Path, folder: TrustedFolder) -> Result<TrustedFolder, String> 
     Ok(folder)
 }
 
+pub fn validate_tree_root(canon: &Path) -> Result<(), String> {
+    if canon.parent().is_none() {
+        return Err(
+            "--tree cannot be used on filesystem root (/); pass a specific projects root folder"
+                .into(),
+        );
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home_path = PathBuf::from(&home);
+        let home_canon = std::fs::canonicalize(&home_path).unwrap_or(home_path);
+        if canon == home_canon {
+            return Err(
+                "--tree cannot be used on your home directory ($HOME); pass a specific projects root folder"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn add(
     homes: &Path,
     path: &Path,
     expect: Option<(u64, u64)>,
+    now_ms: u64,
+) -> Result<TrustedFolder, String> {
+    add_with_tree(homes, path, expect, false, now_ms)
+}
+
+pub fn add_with_tree(
+    homes: &Path,
+    path: &Path,
+    expect: Option<(u64, u64)>,
+    tree: bool,
     now_ms: u64,
 ) -> Result<TrustedFolder, String> {
     if !path.is_absolute() {
@@ -79,6 +109,9 @@ pub fn add(
     let (canon, dev, ino) = identify(path)?;
     if expect.is_some_and(|e| e != (dev, ino)) {
         return Err("the folder changed since it was confirmed".into());
+    }
+    if tree {
+        validate_tree_root(&canon)?;
     }
     let path = canon
         .to_str()
@@ -92,6 +125,7 @@ pub fn add(
             ino,
             added_ms: now_ms,
             how: HOW_COMMAND.into(),
+            tree,
         },
     )
 }
@@ -112,12 +146,23 @@ pub fn remove(homes: &Path, path: &str) -> Result<bool, String> {
 }
 
 pub fn is_trusted(homes: &Path, path: &Path, id: (u64, u64)) -> bool {
-    let Some(path) = path.to_str() else {
+    let Some(path_str) = path.to_str() else {
         return false;
     };
-    list(homes)
-        .iter()
-        .any(|f| f.path == path && (f.dev, f.ino) == id)
+    list(homes).iter().any(|f| {
+        if f.path == path_str {
+            return (f.dev, f.ino) == id;
+        }
+        if f.tree {
+            let entry_path = Path::new(&f.path);
+            if path.starts_with(entry_path) {
+                if let Ok((canon, dev, ino)) = identify(entry_path) {
+                    return canon == entry_path && (dev, ino) == (f.dev, f.ino);
+                }
+            }
+        }
+        false
+    })
 }
 
 /// The agent's own record that a person accepted its folder-trust question, read from the run HOME
@@ -153,6 +198,7 @@ pub fn learn(homes: &Path, cwd: &str, id: (u64, u64), now_ms: u64) -> Result<(),
             ino,
             added_ms: now_ms,
             how: HOW_ANSWERED.into(),
+            tree: false,
         },
     )
     .map(|_| ())
@@ -279,5 +325,57 @@ mod tests {
         learn(&homes, cwd, id(&work), 1).unwrap();
         assert_eq!(list(&homes)[0].how, "answered");
         assert!(is_trusted(&homes, &work, id(&work)));
+    }
+
+    #[test]
+    fn tree_trust_covers_descendants_but_not_siblings_or_swapped_root() {
+        let (_t, homes, work) = dirs();
+        let nested = work.join("repo-a").join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let sibling = work.with_file_name("work-other");
+        std::fs::create_dir(&sibling).unwrap();
+
+        let entry = add_with_tree(&homes, &work, None, true, 10).unwrap();
+        assert!(entry.tree);
+        assert!(is_trusted(&homes, &work, id(&work)));
+        assert!(!is_trusted(&homes, &work, (0, 0)));
+        assert!(is_trusted(&homes, &nested, id(&nested)));
+        assert!(!is_trusted(&homes, &sibling, id(&sibling)));
+
+        let moved = work.with_file_name("work-moved");
+        std::fs::rename(&work, &moved).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(!is_trusted(&homes, &nested, id(&nested)));
+    }
+
+    #[test]
+    fn tree_trust_refuses_root_and_home() {
+        let (_t, homes, _work) = dirs();
+        assert!(add_with_tree(&homes, Path::new("/"), None, true, 1).is_err());
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(add_with_tree(&homes, Path::new(&home), None, true, 1).is_err());
+        }
+        assert!(list(&homes).is_empty());
+    }
+
+    #[test]
+    fn legacy_json_without_tree_field_defaults_to_false() {
+        let (_t, homes, work) = dirs();
+        let (dev, ino) = id(&work);
+        let raw = serde_json::json!([{
+            "path": work.to_str().unwrap(),
+            "dev": dev,
+            "ino": ino,
+            "added_ms": 1,
+            "how": "command"
+        }]);
+        std::fs::write(store(&homes), raw.to_string()).unwrap();
+        let items = list(&homes);
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].tree);
+        let sub = work.join("child");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(is_trusted(&homes, &work, (dev, ino)));
+        assert!(!is_trusted(&homes, &sub, id(&sub)));
     }
 }

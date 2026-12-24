@@ -26,7 +26,14 @@
 		</p>
 		<template v-if="status.set_up && selfFp && status.key_fp">
 			<p class="hint">{{ $t('manager.presence.approve') }}</p>
-			<pre class="mono pres-cmd">{{ approveCommand }}</pre>
+			<div class="pres-cmd-row">
+				<pre class="mono pres-cmd">{{ approveCommand }}</pre>
+				<button type="button" class="btn sm pres-copy" @click="copyCommand">
+					{{
+						copied ? $t('manager.presence.copied') : $t('manager.presence.copy')
+					}}
+				</button>
+			</div>
 		</template>
 		<div class="pres-actions">
 			<button
@@ -86,6 +93,8 @@
 				busy: false,
 				error: '',
 				sentTo: null as number | null,
+				copied: false,
+				copyTimer: 0 as ReturnType<typeof setTimeout> | 0,
 			};
 		},
 		computed: {
@@ -93,7 +102,7 @@
 				return groupFp(this.status?.key_fp ?? '');
 			},
 			approveCommand(): string {
-				return `tmgr runner manager presence-keys approve ${this.selfFp} ${
+				return `tmgr manager presence-keys approve ${this.selfFp} ${
 					this.status?.key_fp ?? ''
 				}`;
 			},
@@ -101,9 +110,25 @@
 		mounted() {
 			this.load();
 		},
+		beforeUnmount() {
+			if (this.copyTimer) clearTimeout(this.copyTimer);
+		},
 		methods: {
 			presenceSetup,
 			presencePublish,
+			async copyCommand() {
+				try {
+					await navigator.clipboard?.writeText(this.approveCommand);
+					this.copied = true;
+					if (this.copyTimer) clearTimeout(this.copyTimer);
+					this.copyTimer = setTimeout(() => {
+						this.copied = false;
+						this.copyTimer = 0;
+					}, 2000);
+				} catch {
+					this.copied = false;
+				}
+			},
 			async load() {
 				try {
 					this.status = await presenceStatus();
@@ -133,10 +158,20 @@
 </script>
 
 <style scoped>
+	.pres-cmd-row {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+	}
 	.pres-cmd {
+		flex: 1;
+		min-width: 0;
 		white-space: pre-wrap;
 		word-break: break-all;
 		user-select: text;
+	}
+	.pres-copy {
+		flex-shrink: 0;
 	}
 	.pres-actions {
 		display: flex;

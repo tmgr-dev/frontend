@@ -34,7 +34,7 @@ pub fn dispatch(o: &Opts, cmd: &RunnerCommands) -> Result<i32> {
             RunnerCmd::Status => status(o),
             RunnerCmd::InstallService(a) => super::service::install(o, a.install),
             RunnerCmd::UninstallService => super::service::uninstall(o),
-            RunnerCmd::Trust(a) => super::trusted::trust(o, &a.dir),
+            RunnerCmd::Trust(a) => super::trusted::trust(o, &a.dir, a.tree),
             RunnerCmd::Untrust(a) => super::trusted::untrust(o, &a.dir),
             RunnerCmd::Trusted => super::trusted::list(o),
             RunnerCmd::Objects { command } => match command {

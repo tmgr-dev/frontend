@@ -740,6 +740,9 @@ pub struct TrustedFolder {
     pub added_ms: u64,
     /// `command` (`tmgr runner trust`) or `answered` (the owner said yes in a session).
     pub how: String,
+    /// When true, subdirectories under `path` are also trusted (if the ancestor at `path` still matches `dev`/`ino`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tree: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -750,6 +753,9 @@ pub struct PathParams {
     pub dev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ino: Option<u64>,
+    /// `trust.add`: trust subdirectories under `path` too (refused on `/` and `$HOME`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tree: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

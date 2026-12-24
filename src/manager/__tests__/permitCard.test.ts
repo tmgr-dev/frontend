@@ -97,6 +97,7 @@ const mount = async (
 		answerable?: boolean;
 		live?: boolean;
 		selfFp?: string;
+		onOpenEncryption?: () => void;
 	} = {},
 ) => {
 	const el = document.createElement('div');
@@ -445,12 +446,26 @@ describe('PermitCard states', () => {
 
 	it('points to the Encryption tab when Touch ID approvals are not set up', async () => {
 		mockInvoke.mockRejectedValueOnce('Set up desktop approvals first');
-		const { el, unmount } = await mount(touchCard(), { selfFp: ME });
+		const onOpenEncryption = jest.fn();
+		const { el, unmount } = await mount(touchCard(), {
+			selfFp: ME,
+			onOpenEncryption,
+		});
 		await click(el, '.pm-deny');
 		expect(el.textContent).toContain(
 			'Set up Touch ID approvals in the Encryption tab to answer here',
 		);
-		expect(labels(el)).toEqual(['Allow once', 'Always allow', 'Deny']);
+		const encBtn = el.querySelector<HTMLButtonElement>('.pm-open-enc');
+		expect(encBtn?.textContent?.trim()).toBe('Open Encryption →');
+		encBtn?.click();
+		await flush();
+		expect(onOpenEncryption).toHaveBeenCalledTimes(1);
+		expect(labels(el)).toEqual([
+			'Allow once',
+			'Always allow',
+			'Deny',
+			'Open Encryption →',
+		]);
 		unmount();
 	});
 });
@@ -513,8 +528,21 @@ describe('PresenceApprovals', () => {
 		await click(el, '.pres-setup');
 		expect(el.textContent).toContain('Key sent to runners: 2');
 		expect(el.querySelector('.pres-cmd')?.textContent).toBe(
-			`tmgr runner manager presence-keys approve ${ME} ${KEY}`,
+			`tmgr manager presence-keys approve ${ME} ${KEY}`,
 		);
+		const writeText = jest.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true,
+		});
+		const copyBtn = el.querySelector<HTMLButtonElement>('.pres-copy');
+		expect(copyBtn?.textContent?.trim()).toBe('Copy');
+		copyBtn?.click();
+		await flush();
+		expect(writeText).toHaveBeenCalledWith(
+			`tmgr manager presence-keys approve ${ME} ${KEY}`,
+		);
+		expect(copyBtn?.textContent?.trim()).toBe('Copied');
 		expect(el.querySelector('.pres-resend')).not.toBeNull();
 		unmount();
 	});

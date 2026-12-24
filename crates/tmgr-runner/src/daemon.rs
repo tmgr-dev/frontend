@@ -4251,9 +4251,15 @@ impl Runner {
                 let path = q.path;
                 if req.method == method::TRUST_ADD {
                     let expect = q.dev.zip(q.ino);
-                    folders::add(&self.cfg.homes, Path::new(&path), expect, now_ms())
-                        .map(|f| to_json(&f))
-                        .map_err(|e| api(ErrorCode::InvalidParams, e))
+                    folders::add_with_tree(
+                        &self.cfg.homes,
+                        Path::new(&path),
+                        expect,
+                        q.tree,
+                        now_ms(),
+                    )
+                    .map(|f| to_json(&f))
+                    .map_err(|e| api(ErrorCode::InvalidParams, e))
                 } else {
                     folders::remove(&self.cfg.homes, &path)
                         .map(|removed| to_json(&TrustRemoved { removed }))
