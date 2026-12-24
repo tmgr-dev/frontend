@@ -41,6 +41,7 @@ pub enum WritingMode {
   Formal,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl WritingMode {
   pub fn as_key(self) -> &'static str {
     match self {
