@@ -1,7 +1,9 @@
+use core_foundation::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::data::{CFData, CFDataRef};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -16,7 +18,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use super::{
-  enter_with, is_promised_type, paste_with, undo_with, Board, FrontApp, InsertError, Keys, PasteItems, SizeBudget, System, UndoTracker,
+  enter_with, is_promised_type, parse_input_source_lang, paste_with, undo_with, Board, FrontApp, InsertError, Keys, PasteItems,
+  SizeBudget, System, UndoTracker,
 };
 
 const KEY_V: u16 = 9;
@@ -37,7 +40,9 @@ extern "C" {
   fn AXIsProcessTrusted() -> bool;
   fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
   fn AXUIElementCreateSystemWide() -> CFTypeRef;
+  fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
   fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFStringRef, value: *mut CFTypeRef) -> AxError;
+  fn AXUIElementPerformAction(element: CFTypeRef, action: CFStringRef) -> AxError;
   fn CGPreflightPostEventAccess() -> bool;
   fn CGRequestPostEventAccess() -> bool;
   fn CGEventSourceFlagsState(state_id: i32) -> u64;
@@ -46,9 +51,12 @@ extern "C" {
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
   fn IsSecureEventInputEnabled() -> bool;
+  fn TISCopyCurrentKeyboardInputSource() -> CFTypeRef;
   fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> CFTypeRef;
   fn TISGetInputSourceProperty(source: CFTypeRef, key: CFStringRef) -> CFTypeRef;
   static kTISPropertyUnicodeKeyLayoutData: CFStringRef;
+  static kTISPropertyInputSourceLanguages: CFStringRef;
+  static kTISPropertyInputSourceID: CFStringRef;
   fn UCKeyTranslate(
     layout: *const c_void,
     virtual_key_code: u16,
@@ -156,6 +164,118 @@ pub fn active_browser_url(front: &FrontApp) -> Option<String> {
       }
     }
   }
+}
+
+fn ax_attr(element: CFTypeRef, attribute: &str) -> Option<CFType> {
+  let attr = CFString::new(attribute);
+  let mut value: CFTypeRef = std::ptr::null();
+  let err = unsafe { AXUIElementCopyAttributeValue(element, attr.as_concrete_TypeRef(), &mut value) };
+  if err != 0 || value.is_null() {
+    return None;
+  }
+  Some(unsafe { CFType::wrap_under_create_rule(value) })
+}
+
+fn ax_children(element: CFTypeRef) -> Vec<CFType> {
+  let Some(raw) = ax_attr(element, "AXChildren") else {
+    return Vec::new();
+  };
+  let arr = raw.as_CFTypeRef() as CFArrayRef;
+  let count = unsafe { CFArrayGetCount(arr) };
+  let mut out = Vec::with_capacity(count.max(0) as usize);
+  for i in 0..count {
+    let item = unsafe { CFArrayGetValueAtIndex(arr, i) } as CFTypeRef;
+    if !item.is_null() {
+      out.push(unsafe { CFType::wrap_under_get_rule(item) });
+    }
+  }
+  out
+}
+
+fn ax_is_paste_item(item: CFTypeRef) -> bool {
+  if ax_string(item, "AXMenuItemCmdChar").as_deref().is_some_and(|c| c.eq_ignore_ascii_case("v")) {
+    let mods = ax_attr(item, "AXMenuItemCmdModifiers")
+      .and_then(|v| v.downcast::<CFNumber>())
+      .and_then(|n| n.to_i32())
+      .unwrap_or(0);
+    if mods == 0 {
+      return true;
+    }
+  }
+  if let Some(title) = ax_string(item, "AXTitle") {
+    let lower = title.trim().to_ascii_lowercase();
+    if lower == "paste" || lower == "вставить" {
+      return true;
+    }
+  }
+  false
+}
+
+fn ax_menu_paste(pid: i32) -> Result<(), String> {
+  let app = unsafe {
+    let raw = AXUIElementCreateApplication(pid);
+    if raw.is_null() {
+      return Err("AXUIElementCreateApplication failed".to_owned());
+    }
+    CFType::wrap_under_create_rule(raw)
+  };
+  let menu_bar = ax_attr(app.as_CFTypeRef(), "AXMenuBar").ok_or_else(|| "no AXMenuBar".to_owned())?;
+  let press = CFString::from_static_string("AXPress");
+  for bar_item in ax_children(menu_bar.as_CFTypeRef()) {
+    let title = ax_string(bar_item.as_CFTypeRef(), "AXTitle").unwrap_or_default();
+    let lower = title.trim().to_ascii_lowercase();
+    let is_edit = lower == "edit" || lower == "правка" || lower == "bearbeiten" || lower == "édition" || lower == "edición";
+    if !is_edit {
+      continue;
+    }
+    for submenu in ax_children(bar_item.as_CFTypeRef()) {
+      for item in ax_children(submenu.as_CFTypeRef()) {
+        if ax_is_paste_item(item.as_CFTypeRef()) {
+          let err = unsafe { AXUIElementPerformAction(item.as_CFTypeRef(), press.as_concrete_TypeRef()) };
+          if err == 0 {
+            return Ok(());
+          }
+          return Err(format!("AXPress Paste failed ({err})"));
+        }
+      }
+    }
+  }
+  Err("Edit > Paste menu item not found".to_owned())
+}
+
+pub fn current_keyboard_layout_lang() -> Option<String> {
+  unsafe {
+    let source = TISCopyCurrentKeyboardInputSource();
+    if source.is_null() {
+      return None;
+    }
+    let source = CFType::wrap_under_create_rule(source);
+    let langs = TISGetInputSourceProperty(source.as_CFTypeRef(), kTISPropertyInputSourceLanguages);
+    if !langs.is_null() {
+      let arr = langs as CFArrayRef;
+      let count = CFArrayGetCount(arr);
+      for i in 0..count {
+        let item = CFArrayGetValueAtIndex(arr, i) as CFTypeRef;
+        if item.is_null() {
+          continue;
+        }
+        let val = CFType::wrap_under_get_rule(item);
+        if let Some(s) = val.downcast::<CFString>() {
+          if let Some(code) = parse_input_source_lang(&s.to_string()) {
+            return Some(code);
+          }
+        }
+      }
+    }
+    let id = TISGetInputSourceProperty(source.as_CFTypeRef(), kTISPropertyInputSourceID);
+    if !id.is_null() {
+      let val = CFType::wrap_under_get_rule(id);
+      if let Some(s) = val.downcast::<CFString>() {
+        return parse_input_source_lang(&s.to_string());
+      }
+    }
+  }
+  None
 }
 
 fn ax_string(element: CFTypeRef, attribute: &str) -> Option<String> {
@@ -318,6 +438,10 @@ impl Keys for MacKeys {
 
   fn post_cmd_v(&mut self) -> Result<(), String> {
     self.tap(v_key_code(), CGEventFlags::CGEventFlagCommand)
+  }
+
+  fn post_ax_paste(&mut self, pid: i32) -> Result<(), String> {
+    ax_menu_paste(pid)
   }
 
   fn post_return(&mut self) -> Result<(), String> {

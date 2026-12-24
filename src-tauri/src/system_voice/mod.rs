@@ -55,6 +55,7 @@ pub struct SystemVoiceStatus {
   pub last_error: Option<String>,
   pub last_command: Option<String>,
   pub engine_ready: bool,
+  pub can_retry: bool,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -70,6 +71,7 @@ impl SystemVoiceStatus {
       last_error: None,
       last_command: None,
       engine_ready: false,
+      can_retry: false,
     }
   }
 }
@@ -89,7 +91,7 @@ pub struct SystemVoiceState {
 pub fn setup<R: Runtime>(_app: &AppHandle<R>) {}
 
 #[cfg(target_os = "macos")]
-use runtime::{apply, input_devices, request_permission, set_in_app_voice_active, status};
+use runtime::{apply, input_devices, request_permission, retry_last, set_in_app_voice_active, status};
 
 #[tauri::command]
 pub async fn system_voice_apply<R: Runtime>(app: AppHandle<R>, settings: SystemVoiceSettings) -> Result<SystemVoiceStatus, String> {
@@ -157,5 +159,16 @@ pub async fn system_voice_set_in_app_voice_active<R: Runtime>(app: AppHandle<R>,
   {
     let _ = (app, active);
     Ok(())
+  }
+}
+
+#[tauri::command]
+pub async fn system_voice_retry_last<R: Runtime>(app: AppHandle<R>) -> Result<SystemVoiceStatus, String> {
+  #[cfg(target_os = "macos")]
+  return tauri::async_runtime::spawn_blocking(move || retry_last(&app)).await.map_err(|e| e.to_string())?;
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = app;
+    Ok(SystemVoiceStatus::unsupported())
   }
 }

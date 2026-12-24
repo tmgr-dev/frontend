@@ -217,6 +217,36 @@
 		</label>
 
 		<label class="vt-row">
+			<input
+				class="svc-pin-target"
+				type="checkbox"
+				:checked="systemVoice.settings.pinTargetWindow"
+				@change="onFlag('pinTargetWindow', $event)"
+			/>
+			<span>{{ $t('manager.systemVoice.pinTargetWindow') }}</span>
+		</label>
+
+		<label class="vt-row">
+			<input
+				class="svc-follow-layout-lang"
+				type="checkbox"
+				:checked="systemVoice.settings.followKeyboardLayoutLang"
+				@change="onFlag('followKeyboardLayoutLang', $event)"
+			/>
+			<span>{{ $t('manager.systemVoice.followKeyboardLayoutLang') }}</span>
+		</label>
+
+		<label class="vt-row">
+			<input
+				class="svc-live-preview"
+				type="checkbox"
+				:checked="systemVoice.settings.liveStreamingPreview"
+				@change="onFlag('liveStreamingPreview', $event)"
+			/>
+			<span>{{ $t('manager.systemVoice.liveStreamingPreview') }}</span>
+		</label>
+
+		<label class="vt-row">
 			<span>{{ $t('manager.systemVoice.microphone') }}</span>
 			<select
 				class="svc-device"
@@ -243,6 +273,14 @@
 			</span>
 			<span v-if="status.lastError" class="svc-last-error">
 				{{ $t('manager.systemVoice.lastError', { error: status.lastError }) }}
+				<button
+					v-if="status.canRetry"
+					type="button"
+					class="btn sm svc-retry-last"
+					@click="retryLast"
+				>
+					{{ $t('manager.systemVoice.retryLast') }}
+				</button>
 			</span>
 		</p>
 		<p class="hint">{{ $t('manager.systemVoice.privacyNote') }}</p>
@@ -265,6 +303,7 @@
 		listSystemVoiceInputDevices,
 		pushSystemVoiceSettings,
 		requestSystemVoicePermission,
+		retryLastSystemVoice,
 		subscribeSystemVoiceState,
 		SYSTEM_VOICE_WIZARD_COMPLETED_KEY,
 		systemVoice,
@@ -293,7 +332,10 @@
 		| 'switchCommandEnabled'
 		| 'sendCommandEnabled'
 		| 'cues'
-		| 'pauseMediaDuringDictation';
+		| 'pauseMediaDuringDictation'
+		| 'pinTargetWindow'
+		| 'followKeyboardLayoutLang'
+		| 'liveStreamingPreview';
 
 	export default defineComponent({
 		name: 'SystemVoiceCard',
@@ -451,6 +493,14 @@
 			onWizardComplete(): void {
 				this.wizardCompleted = true;
 			},
+			async retryLast(): Promise<void> {
+				this.saveError = null;
+				try {
+					this.status = await retryLastSystemVoice();
+				} catch (e) {
+					this.saveError = String(e);
+				}
+			},
 		},
 	});
 </script>
@@ -546,5 +596,8 @@
 		color: #fff;
 		opacity: 1;
 		font-weight: 600;
+	}
+	.svc-retry-last {
+		margin-left: 6px;
 	}
 </style>

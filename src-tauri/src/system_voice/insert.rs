@@ -27,7 +27,7 @@ pub struct FrontApp {
 
 pub(crate) const MAX_CHARS: usize = 8000;
 const MODIFIER_WAIT: Duration = Duration::from_millis(600);
-const PASTE_MIN: Duration = Duration::from_millis(150);
+const PASTE_MIN: Duration = Duration::from_millis(180);
 const PASTE_MAX: Duration = Duration::from_millis(400);
 const PASTE_POLL: Duration = Duration::from_millis(50);
 const UNDO_WINDOW: Duration = Duration::from_secs(10);
@@ -46,6 +46,9 @@ pub(crate) trait Board {
 pub(crate) trait Keys {
   fn wait_modifiers_clear(&mut self, timeout: Duration) -> bool;
   fn post_cmd_v(&mut self) -> Result<(), String>;
+  fn post_ax_paste(&mut self, _pid: i32) -> Result<(), String> {
+    Err("AX paste unsupported".to_owned())
+  }
   fn post_return(&mut self) -> Result<(), String>;
   fn post_cmd_z(&mut self) -> Result<(), String>;
 }
@@ -100,7 +103,51 @@ impl SizeBudget {
   }
 }
 
-fn check_front(system: &impl System, expect_pid: i32, blocked: &[String]) -> Result<(), InsertError> {
+pub(crate) fn is_chromium_app(front: &FrontApp) -> bool {
+  let bid = front.bundle_id.trim().to_ascii_lowercase();
+  let name = front.app_name.trim().to_ascii_lowercase();
+  matches!(
+    bid.as_str(),
+    "com.google.chrome"
+      | "company.thebrowser.browser"
+      | "com.brave.browser"
+      | "com.microsoft.edgemac"
+      | "org.chromium.chromium"
+      | "com.vivaldi.vivaldi"
+      | "company.thebrowser.dia"
+  ) || matches!(
+    name.as_str(),
+    "google chrome" | "arc" | "brave browser" | "microsoft edge" | "chromium" | "vivaldi" | "dia"
+  )
+}
+
+pub(crate) fn parse_input_source_lang(value: &str) -> Option<String> {
+  let lower = value.trim().to_ascii_lowercase();
+  if lower.is_empty() {
+    return None;
+  }
+  if lower == "ru"
+    || lower.starts_with("ru-")
+    || lower.starts_with("ru_")
+    || lower.contains("russian")
+    || lower.contains("cyrillic")
+  {
+    return Some("ru".to_owned());
+  }
+  if lower == "en"
+    || lower.starts_with("en-")
+    || lower.starts_with("en_")
+    || lower.contains(".us")
+    || lower.contains(".abc")
+    || lower.contains("british")
+    || lower.contains("english")
+  {
+    return Some("en".to_owned());
+  }
+  None
+}
+
+fn check_front(system: &impl System, expect_pid: i32, blocked: &[String]) -> Result<FrontApp, InsertError> {
   if !system.trusted() {
     return Err(InsertError::NotTrusted);
   }
@@ -114,7 +161,7 @@ fn check_front(system: &impl System, expect_pid: i32, blocked: &[String]) -> Res
   if blocked.iter().any(|b| b == &front.bundle_id) {
     return Err(InsertError::Blocked);
   }
-  Ok(())
+  Ok(front)
 }
 
 struct RestoreGuard<'a, B: Board> {
@@ -140,7 +187,7 @@ pub(crate) fn paste_with<B: Board>(
   expect_pid: i32,
   blocked: &[String],
 ) -> Result<(), InsertError> {
-  check_front(system, expect_pid, blocked)?;
+  let front = check_front(system, expect_pid, blocked)?;
   if text.chars().count() > MAX_CHARS {
     return Err(InsertError::TooLong);
   }
@@ -156,7 +203,13 @@ pub(crate) fn paste_with<B: Board>(
   if !keys.wait_modifiers_clear(MODIFIER_WAIT) {
     return Err(InsertError::ModifiersHeld);
   }
-  keys.post_cmd_v().map_err(InsertError::Event)?;
+  if let Err(err) = keys.post_cmd_v() {
+    if is_chromium_app(&front) {
+      keys.post_ax_paste(expect_pid).map_err(InsertError::Event)?;
+    } else {
+      return Err(InsertError::Event(err));
+    }
+  }
   tracker.record(expect_pid, Instant::now());
   system.sleep(PASTE_MIN);
   let mut waited = PASTE_MIN;
@@ -194,8 +247,8 @@ pub(crate) fn undo_with(
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-  accessibility_trusted, active_browser_url, frontmost, paste_text, press_enter, request_accessibility, selected_text, undo_paste,
-  v_key_code,
+  accessibility_trusted, active_browser_url, current_keyboard_layout_lang, frontmost, paste_text, press_enter, request_accessibility,
+  selected_text, undo_paste, v_key_code,
 };
 
 #[cfg(test)]
@@ -213,6 +266,8 @@ mod tests {
     modifiers_clear: bool,
     steal_clipboard_on_post: bool,
     write_fails: bool,
+    cmd_v_fails: bool,
+    ax_paste_ok: bool,
   }
 
   type Shared = Rc<RefCell<State>>;
@@ -231,6 +286,8 @@ mod tests {
       modifiers_clear: true,
       steal_clipboard_on_post: false,
       write_fails: false,
+      cmd_v_fails: false,
+      ax_paste_ok: true,
     }))
   }
 
@@ -270,10 +327,22 @@ mod tests {
     fn post_cmd_v(&mut self) -> Result<(), String> {
       let mut s = self.0.borrow_mut();
       s.log.push("cmd_v".into());
+      if s.cmd_v_fails {
+        return Err("cg event failed".into());
+      }
       if s.steal_clipboard_on_post {
         s.count += 1;
       }
       Ok(())
+    }
+    fn post_ax_paste(&mut self, pid: i32) -> Result<(), String> {
+      let mut s = self.0.borrow_mut();
+      s.log.push(format!("ax_paste:{pid}"));
+      if s.ax_paste_ok {
+        Ok(())
+      } else {
+        Err("ax paste failed".into())
+      }
     }
     fn post_return(&mut self) -> Result<(), String> {
       self.0.borrow_mut().log.push("return".into());
@@ -376,9 +445,43 @@ mod tests {
     assert!(pos(&log, "snapshot") < pos(&log, "write:hello"));
     assert!(pos(&log, "write:hello") < pos(&log, "wait_modifiers"));
     assert!(pos(&log, "wait_modifiers") < pos(&log, "cmd_v"));
-    assert!(pos(&log, "cmd_v") < pos(&log, "sleep:150"));
-    assert!(pos(&log, "sleep:150") < pos(&log, "restore"));
+    assert!(pos(&log, "cmd_v") < pos(&log, "sleep:180"));
+    assert!(pos(&log, "sleep:180") < pos(&log, "restore"));
     assert_eq!(log.iter().filter(|l| *l == "restore").count(), 1);
+  }
+
+  #[test]
+  fn chromium_falls_back_to_ax_paste_when_cmd_v_fails() {
+    let s = shared();
+    s.borrow_mut().front = Some(FrontApp {
+      pid: 42,
+      bundle_id: "com.google.Chrome".into(),
+      app_name: "Google Chrome".into(),
+    });
+    s.borrow_mut().cmd_v_fails = true;
+    let (r, _) = run_paste(&s, "hello", 42, &[]);
+    assert_eq!(r, Ok(()));
+    let log = s.borrow().log.clone();
+    assert!(pos(&log, "cmd_v") < pos(&log, "ax_paste:42"));
+    assert!(pos(&log, "ax_paste:42") < pos(&log, "sleep:180"));
+    assert!(pos(&log, "sleep:180") < pos(&log, "restore"));
+
+    let non_chromium = shared();
+    non_chromium.borrow_mut().cmd_v_fails = true;
+    let (r2, _) = run_paste(&non_chromium, "hello", 42, &[]);
+    assert_eq!(r2, Err(InsertError::Event("cg event failed".into())));
+    assert!(!non_chromium.borrow().log.iter().any(|l| l.starts_with("ax_paste:")));
+  }
+
+  #[test]
+  fn parse_input_source_lang_detects_ru_en_and_unknown() {
+    assert_eq!(parse_input_source_lang("ru").as_deref(), Some("ru"));
+    assert_eq!(parse_input_source_lang("ru-RU").as_deref(), Some("ru"));
+    assert_eq!(parse_input_source_lang("com.apple.keylayout.Russian").as_deref(), Some("ru"));
+    assert_eq!(parse_input_source_lang("en-US").as_deref(), Some("en"));
+    assert_eq!(parse_input_source_lang("com.apple.keylayout.ABC").as_deref(), Some("en"));
+    assert_eq!(parse_input_source_lang("ja"), None);
+    assert_eq!(parse_input_source_lang(""), None);
   }
 
   #[test]

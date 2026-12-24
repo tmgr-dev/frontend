@@ -10,7 +10,7 @@ use super::hotkey::{self, HotkeyEvent};
 use super::insert;
 use super::media_pause::RealMediaPause;
 use super::pill;
-use super::pipeline::{LastPaste, Timing, Worker, UNDO_WINDOW_MS};
+use super::pipeline::{FailedAudioCache, LastPaste, Timing, Worker, UNDO_WINDOW_MS};
 use super::real::{now_ms, LocalStt, RealAudio, RealPill, RealServices};
 use super::state::{Machine, Shared, VoiceState};
 use super::types::SystemVoiceSettings;
@@ -34,6 +34,7 @@ pub struct Inner {
   settings: Arc<Mutex<SystemVoiceSettings>>,
   shared: Arc<Shared>,
   last_paste: Arc<Mutex<Option<LastPaste>>>,
+  failed_audio: Arc<FailedAudioCache>,
   in_app_voice_active: Arc<AtomicBool>,
   hook: Arc<OnceLock<Hook>>,
   hotkey: Mutex<HotkeyReg>,
@@ -58,6 +59,7 @@ impl Default for SystemVoiceState {
       settings: Arc::new(Mutex::new(SystemVoiceSettings::default())),
       shared: Arc::new(Shared::new(notify)),
       last_paste: Arc::new(Mutex::new(None)),
+      failed_audio: Arc::new(FailedAudioCache::default()),
       in_app_voice_active: Arc::new(AtomicBool::new(false)),
       hook,
       hotkey: Mutex::new(HotkeyReg::default()),
@@ -90,6 +92,7 @@ pub fn status<R: Runtime>(app: &AppHandle<R>) -> SystemVoiceStatus {
     last_error,
     last_command,
     engine_ready: stt::local_engine_ready(app),
+    can_retry: inner.failed_audio.has_valid(now_ms()),
   }
 }
 
@@ -166,6 +169,16 @@ pub fn set_in_app_voice_active<R: Runtime>(app: &AppHandle<R>, active: bool) {
   inner(app).in_app_voice_active.store(active, Ordering::SeqCst);
 }
 
+pub fn retry_last<R: Runtime>(app: &AppHandle<R>) -> Result<SystemVoiceStatus, String> {
+  let inner = inner(app);
+  if !inner.failed_audio.has_valid(now_ms()) {
+    return Err("No recent audio to retry".to_owned());
+  }
+  let tx = inner.tx.get().ok_or_else(|| "System voice worker is not running".to_owned())?;
+  tx.send(HotkeyEvent::RetryLast).map_err(|_| "System voice worker stopped".to_owned())?;
+  Ok(status(app))
+}
+
 fn set_paused<R: Runtime>(app: &AppHandle<R>, paused: bool) {
   let inner = inner(app);
   inner.shared.apply(|m| if paused { m.pause() } else { m.resume() });
@@ -182,14 +195,15 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
   let handle = app.clone();
   let _ = inner.hook.set(Box::new(move || publish(&handle)));
   let (tx, rx) = channel();
-  let _ = inner.tx.set(tx);
+  let _ = inner.tx.set(tx.clone());
   let worker = Worker {
     settings: inner.settings.clone(),
     shared: inner.shared.clone(),
     last_paste: inner.last_paste.clone(),
-    services: RealServices::new(app.clone(), inner.in_app_voice_active.clone()),
+    failed_audio: inner.failed_audio.clone(),
+    services: RealServices::new(app.clone(), inner.in_app_voice_active.clone(), tx),
     audio: RealAudio::new(app.clone()),
-    stt: LocalStt(app.clone()),
+    stt: LocalStt::new(app.clone()),
     media: RealMediaPause::default(),
     pill: RealPill(app.clone()),
     timing: Timing::default(),

@@ -302,6 +302,9 @@ describe('SystemVoiceWizard.vue', () => {
 		expect(root.querySelector('.svw-step-1')).not.toBeNull();
 		expect(nextBtn().disabled).toBe(true);
 		expect(root.querySelector('.svw-skip')).not.toBeNull();
+		expect(root.querySelector('.svw-ax-add-hint')?.textContent).toContain(
+			'/Applications/TMGR.app',
+		);
 
 		(root.querySelector('.svw-grant-mic') as HTMLButtonElement).click();
 		await flush();
@@ -523,6 +526,64 @@ describe('SystemVoiceWizard.vue', () => {
 		).click();
 		await flush();
 		expect(root.querySelector('.svc-wizard-banner')).toBeNull();
+		unmount();
+	});
+
+	it('toggles pinTargetWindow, followKeyboardLayoutLang, liveStreamingPreview and clicks Retry last in SystemVoiceCard', async () => {
+		invoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'system_voice_status') {
+				return makeStatus({
+					state: 'error',
+					lastError: 'Temporary STT failure',
+					canRetry: true,
+				});
+			}
+			if (cmd === 'system_voice_apply') return makeStatus();
+			if (cmd === 'system_voice_retry_last') {
+				return makeStatus({
+					state: 'idle',
+					lastError: null,
+					canRetry: false,
+				});
+			}
+			if (cmd === 'system_voice_input_devices') return [];
+			return undefined;
+		});
+
+		const { root, unmount } = await mountCard('en');
+
+		const retryBtn = root.querySelector('.svc-retry-last') as HTMLButtonElement;
+		expect(retryBtn).not.toBeNull();
+		expect(retryBtn.textContent?.trim()).toBe('Retry last');
+		retryBtn.click();
+		await flush();
+		expect(invoke).toHaveBeenCalledWith('system_voice_retry_last');
+
+		const pinBox = root.querySelector('.svc-pin-target') as HTMLInputElement;
+		expect(pinBox.checked).toBe(true);
+		pinBox.checked = false;
+		pinBox.dispatchEvent(new Event('change'));
+		await flush();
+		expect(systemVoice.settings.pinTargetWindow).toBe(false);
+
+		const langBox = root.querySelector(
+			'.svc-follow-layout-lang',
+		) as HTMLInputElement;
+		expect(langBox.checked).toBe(false);
+		langBox.checked = true;
+		langBox.dispatchEvent(new Event('change'));
+		await flush();
+		expect(systemVoice.settings.followKeyboardLayoutLang).toBe(true);
+
+		const previewBox = root.querySelector(
+			'.svc-live-preview',
+		) as HTMLInputElement;
+		expect(previewBox.checked).toBe(false);
+		previewBox.checked = true;
+		previewBox.dispatchEvent(new Event('change'));
+		await flush();
+		expect(systemVoice.settings.liveStreamingPreview).toBe(true);
+
 		unmount();
 	});
 });

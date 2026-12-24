@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +22,89 @@ use super::types::{DictEntry, SystemVoiceSettings, TriggerMode};
 pub const OWN_BUNDLE_ID: &str = "dev.tmgr.desktop";
 pub const MIN_SPEECH_MS: u32 = 250;
 pub const UNDO_WINDOW_MS: u64 = 10_000;
+pub const SILENCE_MAX_ABS: f32 = 0.004;
+pub const SILENCE_RMS: f32 = 0.0015;
+pub const RETRY_AUDIO_TTL_MS: u64 = 180_000;
+
+pub fn is_silence(samples: &[i16]) -> bool {
+  if samples.is_empty() {
+    return true;
+  }
+  let mut max_abs = 0.0f32;
+  let mut sum_sq = 0.0f64;
+  for &s in samples {
+    let v = (f32::from(s) / 32768.0).abs();
+    if v > max_abs {
+      max_abs = v;
+    }
+    let vf = f64::from(v);
+    sum_sq += vf * vf;
+  }
+  let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+  max_abs < SILENCE_MAX_ABS && rms < SILENCE_RMS
+}
+
+#[derive(Clone, Debug)]
+pub struct CachedAudio {
+  pub samples: Vec<f32>,
+  pub target_pid: i32,
+  pub captured_at_ms: u64,
+}
+
+#[derive(Default)]
+pub struct FailedAudioCache {
+  entry: Mutex<Option<CachedAudio>>,
+}
+
+impl FailedAudioCache {
+  pub fn store_i16(&self, samples: &[i16], target_pid: i32, now_ms: u64) {
+    if samples.is_empty() {
+      return;
+    }
+    let f32s: Vec<f32> = samples.iter().map(|&s| f32::from(s) / 32768.0).collect();
+    *self.entry.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedAudio {
+      samples: f32s,
+      target_pid,
+      captured_at_ms: now_ms,
+    });
+  }
+
+  pub fn has_valid(&self, now_ms: u64) -> bool {
+    let mut guard = self.entry.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+      Some(c) if !c.samples.is_empty() && now_ms.saturating_sub(c.captured_at_ms) <= RETRY_AUDIO_TTL_MS => true,
+      Some(_) => {
+        *guard = None;
+        false
+      }
+      None => false,
+    }
+  }
+
+  pub fn take_if_valid(&self, now_ms: u64) -> Option<CachedAudio> {
+    let mut guard = self.entry.lock().unwrap_or_else(|e| e.into_inner());
+    let valid = guard
+      .as_ref()
+      .is_some_and(|c| !c.samples.is_empty() && now_ms.saturating_sub(c.captured_at_ms) <= RETRY_AUDIO_TTL_MS);
+    if valid {
+      guard.take()
+    } else {
+      *guard = None;
+      None
+    }
+  }
+
+  pub fn clear(&self) {
+    *self.entry.lock().unwrap_or_else(|e| e.into_inner()) = None;
+  }
+}
+
+pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
+  samples
+    .iter()
+    .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+    .collect()
+}
 
 const REWRITE_PREFIXES: &[&str] = &[
   "translate",
@@ -122,10 +206,19 @@ pub trait Services: Send + Sync {
   fn sanitize(&self, text: &str) -> String;
   fn resolve_app(&self, query: &str, user_aliases: &str) -> MatchOutcome;
   fn activate(&self, app: &AppEntry) -> Result<(), String>;
+  fn activate_pid(&self, _pid: i32) -> Result<(), String> {
+    Err("activate_pid unsupported".to_owned())
+  }
   fn paste(&self, text: &str, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
   fn enter(&self, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
   fn frontmost(&self) -> Option<FrontApp>;
   fn active_url(&self, _front: &FrontApp) -> Option<String> {
+    None
+  }
+  fn keyboard_layout_lang(&self) -> Option<String> {
+    None
+  }
+  fn bind_session_hotkeys(&self, _enable_space_lock: bool) -> Option<Box<dyn Send>> {
     None
   }
   fn selected_text(&self) -> Option<String>;
@@ -138,6 +231,9 @@ pub trait Services: Send + Sync {
 }
 
 pub trait Take {
+  fn snapshot(&self) -> Vec<i16> {
+    Vec::new()
+  }
   fn finish(self: Box<Self>) -> Vec<i16>;
   fn cancel(self: Box<Self>);
 }
@@ -155,7 +251,15 @@ pub struct SttOutput {
 }
 
 pub trait Stt: Send + Sync {
-  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String>;
+  fn transcribe(&self, samples: Vec<i16>, language: Option<&str>, prompt: Option<&str>) -> Result<SttOutput, String>;
+  fn start_preview(
+    &self,
+    _samples: Vec<i16>,
+    _language: Option<String>,
+    _prompt: Option<String>,
+    _still_listening: Arc<AtomicBool>,
+  ) {
+  }
 }
 
 pub trait Pill: Send + Sync {
@@ -201,6 +305,18 @@ pub enum Outcome {
   Done { command: String, pasted_pid: Option<i32> },
 }
 
+fn ensure_target_frontmost(svc: &dyn Services, target_pid: i32, pin_target_window: bool) -> Result<FrontApp, String> {
+  if let Some(front) = svc.frontmost().filter(|f| f.pid == target_pid) {
+    return Ok(front);
+  }
+  if pin_target_window && svc.activate_pid(target_pid).is_ok() {
+    if let Some(front) = svc.frontmost().filter(|f| f.pid == target_pid) {
+      return Ok(front);
+    }
+  }
+  Err(describe(&InsertError::FrontmostChanged))
+}
+
 pub fn process(
   settings: &SystemVoiceSettings,
   release_pid: i32,
@@ -210,6 +326,9 @@ pub fn process(
   limiter: &mut RateLimiter,
   on_stage: &mut dyn FnMut(Stage) -> bool,
 ) -> Result<Outcome, String> {
+  if is_silence(&samples) {
+    return Ok(Outcome::Skipped);
+  }
   let speech = speech_ms(&samples);
   if speech < MIN_SPEECH_MS {
     return Ok(Outcome::Skipped);
@@ -229,8 +348,13 @@ pub fn process(
     None
   };
   let duration_ms = (samples.len() as u64 * 1_000) / (super::capture::TARGET_RATE as u64);
+  let lang_hint = if settings.follow_keyboard_layout_lang {
+    svc.keyboard_layout_lang()
+  } else {
+    None
+  };
   let stt_prompt = dictionary::build_stt_prompt(&settings.dictionary_terms);
-  let stt_out = stt.transcribe(samples, stt_prompt.as_deref())?;
+  let stt_out = stt.transcribe(samples, lang_hint.as_deref(), stt_prompt.as_deref())?;
   let text = svc.apply_dictionary(&stt_out.text, &settings.dictionary);
   let text = dictionary::apply_replacements(&text, &settings.replacements);
   let opts = RouteOptions {
@@ -250,7 +374,6 @@ pub fn process(
     return Ok(Outcome::Skipped);
   }
   let blocked = &settings.blocked_apps;
-  let still_front = || svc.frontmost().is_some_and(|f| f.pid == release_pid);
   match routed {
     Routed::Reject(_) => Ok(Outcome::Skipped),
     Routed::Switch { app } => match svc.resolve_app(&app, &settings.aliases) {
@@ -268,9 +391,7 @@ pub fn process(
       if !settings.send_command_enabled {
         return Err("The send command is disabled".to_owned());
       }
-      if !still_front() {
-        return Err(describe(&InsertError::FrontmostChanged));
-      }
+      let _ = ensure_target_frontmost(svc, release_pid, settings.pin_target_window)?;
       svc.enter(release_pid, blocked).map_err(|e| describe(&e))?;
       Ok(Outcome::Done { command: text, pasted_pid: None })
     }
@@ -327,20 +448,15 @@ pub fn process(
       if final_text.is_empty() {
         return Ok(Outcome::Skipped);
       }
-      let front_app = svc.frontmost();
-      if !front_app.as_ref().is_some_and(|f| f.pid == release_pid) {
-        return Err(describe(&InsertError::FrontmostChanged));
-      }
+      let front_app = ensure_target_frontmost(svc, release_pid, settings.pin_target_window)?;
       svc.paste(&final_text, release_pid, blocked).map_err(|e| describe(&e))?;
-      let target_app = front_app.and_then(|f| {
-        if !f.app_name.trim().is_empty() {
-          Some(f.app_name)
-        } else if !f.bundle_id.trim().is_empty() {
-          Some(f.bundle_id)
-        } else {
-          None
-        }
-      });
+      let target_app = if !front_app.app_name.trim().is_empty() {
+        Some(front_app.app_name)
+      } else if !front_app.bundle_id.trim().is_empty() {
+        Some(front_app.bundle_id)
+      } else {
+        None
+      };
       svc.record_dictation(&DictationEventInput {
         ts: now_epoch_ms(),
         word_count: count_words(&final_text),
@@ -370,11 +486,19 @@ pub struct Timing {
   pub cap: Duration,
   pub tail: Duration,
   pub min_hold_ms: u64,
+  pub preview_initial: Duration,
+  pub preview_interval: Duration,
 }
 
 impl Default for Timing {
   fn default() -> Self {
-    Self { cap: Duration::from_secs(30), tail: Duration::from_millis(150), min_hold_ms: 250 }
+    Self {
+      cap: Duration::from_secs(30),
+      tail: Duration::from_millis(150),
+      min_hold_ms: 250,
+      preview_initial: Duration::from_secs(2),
+      preview_interval: Duration::from_millis(2_500),
+    }
   }
 }
 
@@ -382,6 +506,7 @@ pub struct Worker<S, A, T, M, P> {
   pub settings: Arc<Mutex<SystemVoiceSettings>>,
   pub shared: Arc<Shared>,
   pub last_paste: Arc<Mutex<Option<LastPaste>>>,
+  pub failed_audio: Arc<FailedAudioCache>,
   pub services: S,
   pub audio: A,
   pub stt: T,
@@ -394,9 +519,15 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
   pub fn run(&self, rx: Receiver<HotkeyEvent>) {
     let mut limiter = RateLimiter::default();
     while let Ok(event) = rx.recv() {
-      if event == HotkeyEvent::Pressed {
-        self.session(&rx, &mut limiter);
-        while rx.try_recv().is_ok() {}
+      match event {
+        HotkeyEvent::Pressed => {
+          self.session(&rx, &mut limiter);
+          while rx.try_recv().is_ok() {}
+        }
+        HotkeyEvent::RetryLast => {
+          self.retry_last(&mut limiter);
+        }
+        _ => {}
       }
     }
   }
@@ -413,6 +544,67 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
     }
   }
 
+  fn execute_samples(
+    &self,
+    settings: &SystemVoiceSettings,
+    target_pid: i32,
+    samples: Vec<i16>,
+    limiter: &mut RateLimiter,
+  ) {
+    if is_silence(&samples) {
+      self.shared.apply(|m| m.finish(None));
+      self.pill.show(PillPhase::Error, Some("No speech detected".to_owned()));
+      return;
+    }
+    let backup = samples.clone();
+    let mut stage = |stage: Stage| match stage {
+      Stage::Transcribing => {
+        let ok = self.shared.apply(Machine::transcribe);
+        if ok {
+          self.pill.show(PillPhase::Transcribing, None);
+        }
+        ok
+      }
+      Stage::Executing => self.shared.apply(Machine::execute),
+    };
+    match process(settings, target_pid, samples, &self.services, &self.stt, limiter, &mut stage) {
+      Ok(Outcome::Skipped) => {
+        self.shared.apply(|m| m.finish(None));
+        self.pill.show(PillPhase::Hidden, None);
+      }
+      Ok(Outcome::Done { command, pasted_pid }) => {
+        self.failed_audio.clear();
+        if let Some(pid) = pasted_pid {
+          *self.last_paste.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastPaste { pid, at_ms: self.services.now() });
+        }
+        log::info!("[system-voice] executed, command length {}", command.len());
+        self.shared.apply(|m| m.finish(Some(command)));
+        self.pill.show(PillPhase::Done, None);
+      }
+      Err(reason) => {
+        self.failed_audio.store_i16(&backup, target_pid, self.services.now());
+        self.fail(reason, settings);
+      }
+    }
+  }
+
+  fn retry_last(&self, limiter: &mut RateLimiter) {
+    let settings = self.settings();
+    let Some(cached) = self.failed_audio.take_if_valid(self.services.now()) else {
+      return;
+    };
+    if !self.shared.apply(Machine::listen) {
+      return;
+    }
+    let samples = f32_to_i16(&cached.samples);
+    let target_pid = if settings.pin_target_window {
+      cached.target_pid
+    } else {
+      self.services.frontmost().map(|f| f.pid).unwrap_or(cached.target_pid)
+    };
+    self.execute_samples(&settings, target_pid, samples, limiter);
+  }
+
   fn session(&self, rx: &Receiver<HotkeyEvent>, limiter: &mut RateLimiter) {
     let settings = self.settings();
     if !settings.enabled {
@@ -424,6 +616,7 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
     if !self.shared.apply(Machine::listen) {
       return;
     }
+    let start_front = self.services.frontmost();
     let _media_guard = MediaResumeGuard {
       media: &self.media,
       should_resume: settings.pause_media_during_dictation && self.media.pause_if_playing(),
@@ -432,32 +625,78 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
       Ok(take) => take,
       Err(e) => return self.fail(format!("Microphone unavailable: {e}"), &settings),
     };
+    let space_lock = settings.trigger_mode == TriggerMode::Hold && !settings.hotkey.to_ascii_lowercase().contains("space");
+    let _session_guard = self.services.bind_session_hotkeys(space_lock);
     self.pill.show(PillPhase::Listening, None);
     if settings.cues {
       self.audio.cue(Cue::Start);
     }
     let pressed_at = self.services.now();
-    let deadline = Instant::now() + self.timing.cap;
-    let stop_event = match settings.trigger_mode {
-      TriggerMode::Hold => HotkeyEvent::Released,
-      TriggerMode::Toggle => HotkeyEvent::Pressed,
+    let started = Instant::now();
+    let deadline = started + self.timing.cap;
+    let mut hands_free = settings.trigger_mode == TriggerMode::Toggle;
+    let mut last_preview: Option<Instant> = None;
+    let still_listening = Arc::new(AtomicBool::new(true));
+    let preview_prompt = dictionary::build_stt_prompt(&settings.dictionary_terms);
+    let preview_lang = if settings.follow_keyboard_layout_lang {
+      self.services.keyboard_layout_lang()
+    } else {
+      None
     };
     loop {
-      match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(ev) if ev == stop_event => break,
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      let wait = if settings.live_streaming_preview {
+        remaining.min(Duration::from_millis(250))
+      } else {
+        remaining
+      };
+      match rx.recv_timeout(wait) {
+        Ok(HotkeyEvent::Cancel) => {
+          still_listening.store(false, Ordering::SeqCst);
+          take.cancel();
+          self.shared.apply(|m| m.finish(None));
+          if settings.cues {
+            self.audio.cue(Cue::Cancel);
+          }
+          self.pill.show(PillPhase::Hidden, None);
+          return;
+        }
+        Ok(HotkeyEvent::LockHandsFree) if !hands_free => {
+          hands_free = true;
+          self.pill.show(PillPhase::Listening, Some("Hands-free".to_owned()));
+        }
+        Ok(HotkeyEvent::Released) if !hands_free => break,
+        Ok(HotkeyEvent::Pressed) if hands_free => break,
         Ok(_) => {}
         Err(RecvTimeoutError::Timeout) => {
-          take.cancel();
-          return self.fail(format!("Recording exceeded {} s and was cancelled", self.timing.cap.as_secs()), &settings);
+          if Instant::now() >= deadline {
+            still_listening.store(false, Ordering::SeqCst);
+            take.cancel();
+            return self.fail(format!("Recording exceeded {} s and was cancelled", self.timing.cap.as_secs()), &settings);
+          }
+          if settings.live_streaming_preview
+            && started.elapsed() >= self.timing.preview_initial
+            && last_preview.is_none_or(|t| t.elapsed() >= self.timing.preview_interval)
+          {
+            let snap = take.snapshot();
+            if !is_silence(&snap) {
+              last_preview = Some(Instant::now());
+              self.stt.start_preview(snap, preview_lang.clone(), preview_prompt.clone(), still_listening.clone());
+            }
+          }
         }
         Err(RecvTimeoutError::Disconnected) => {
+          still_listening.store(false, Ordering::SeqCst);
           take.cancel();
           self.pill.show(PillPhase::Hidden, None);
           return;
         }
       }
     }
-    if settings.trigger_mode == TriggerMode::Hold
+    still_listening.store(false, Ordering::SeqCst);
+    drop(_session_guard);
+    if !hands_free
+      && settings.trigger_mode == TriggerMode::Hold
       && self.services.now().saturating_sub(pressed_at) < self.timing.min_hold_ms
     {
       take.cancel();
@@ -465,7 +704,12 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
       self.pill.show(PillPhase::Hidden, None);
       return;
     }
-    let Some(front) = self.services.frontmost() else {
+    let target_front = if settings.pin_target_window {
+      start_front.or_else(|| self.services.frontmost())
+    } else {
+      self.services.frontmost()
+    };
+    let Some(front) = target_front else {
       take.cancel();
       return self.fail("No focused app".to_owned(), &settings);
     };
@@ -475,31 +719,7 @@ impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P
       self.audio.cue(Cue::Stop);
     }
     log::info!("[system-voice] captured {} samples", samples.len());
-    let mut stage = |stage: Stage| match stage {
-      Stage::Transcribing => {
-        let ok = self.shared.apply(Machine::transcribe);
-        if ok {
-          self.pill.show(PillPhase::Transcribing, None);
-        }
-        ok
-      }
-      Stage::Executing => self.shared.apply(Machine::execute),
-    };
-    match process(&settings, front.pid, samples, &self.services, &self.stt, limiter, &mut stage) {
-      Ok(Outcome::Skipped) => {
-        self.shared.apply(|m| m.finish(None));
-        self.pill.show(PillPhase::Hidden, None);
-      }
-      Ok(Outcome::Done { command, pasted_pid }) => {
-        if let Some(pid) = pasted_pid {
-          *self.last_paste.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastPaste { pid, at_ms: self.services.now() });
-        }
-        log::info!("[system-voice] executed, command length {}", command.len());
-        self.shared.apply(|m| m.finish(Some(command)));
-        self.pill.show(PillPhase::Done, None);
-      }
-      Err(reason) => self.fail(reason, &settings),
-    }
+    self.execute_samples(&settings, front.pid, samples, limiter);
   }
 }
 
@@ -524,6 +744,8 @@ mod tests {
     front_bundle: Mutex<String>,
     front_name: Mutex<String>,
     front_url: Mutex<Option<String>>,
+    layout_lang: Mutex<Option<String>>,
+    can_reactivate: std::sync::atomic::AtomicBool,
     in_app_voice: std::sync::atomic::AtomicBool,
     selected: Mutex<Option<String>>,
     llm_reply: Mutex<Option<String>>,
@@ -544,6 +766,8 @@ mod tests {
         front_bundle: Mutex::new("com.example.app".to_owned()),
         front_name: Mutex::new("Example".to_owned()),
         front_url: Mutex::new(None),
+        layout_lang: Mutex::new(None),
+        can_reactivate: std::sync::atomic::AtomicBool::new(false),
         in_app_voice: std::sync::atomic::AtomicBool::new(false),
         selected: Mutex::new(None),
         llm_reply: Mutex::new(None),
@@ -582,6 +806,15 @@ mod tests {
       self.log(&format!("activate {}", app.name));
       Ok(())
     }
+    fn activate_pid(&self, pid: i32) -> Result<(), String> {
+      if self.can_reactivate.load(Ordering::SeqCst) {
+        self.log(&format!("activate_pid {pid}"));
+        self.front_pid.store(pid as u64, Ordering::SeqCst);
+        Ok(())
+      } else {
+        Err(format!("cannot activate {pid}"))
+      }
+    }
     fn paste(&self, text: &str, _: i32, _: &[String]) -> Result<(), InsertError> {
       self.log(&format!("paste {text}"));
       self.paste_result.lock().unwrap().clone()
@@ -602,6 +835,9 @@ mod tests {
     }
     fn active_url(&self, _: &FrontApp) -> Option<String> {
       self.front_url.lock().unwrap().clone()
+    }
+    fn keyboard_layout_lang(&self) -> Option<String> {
+      self.layout_lang.lock().unwrap().clone()
     }
     fn selected_text(&self) -> Option<String> {
       self.selected.lock().unwrap().clone()
@@ -624,13 +860,20 @@ mod tests {
   struct FakeStt {
     text: String,
     calls: Mutex<u32>,
+    last_lang: Mutex<Option<String>>,
     last_prompt: Mutex<Option<String>>,
+    fail_next: Mutex<Option<String>>,
+    previews: Mutex<u32>,
   }
 
   impl Stt for FakeStt {
-    fn transcribe(&self, _: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String> {
+    fn transcribe(&self, _: Vec<i16>, language: Option<&str>, prompt: Option<&str>) -> Result<SttOutput, String> {
       *self.calls.lock().unwrap() += 1;
+      *self.last_lang.lock().unwrap() = language.map(str::to_owned);
       *self.last_prompt.lock().unwrap() = prompt.map(str::to_owned);
+      if let Some(err) = self.fail_next.lock().unwrap().take() {
+        return Err(err);
+      }
       if self.text == "cloud" {
         local_engine_only("cloud")?;
       }
@@ -639,6 +882,9 @@ mod tests {
         model: Some("whisper-base".into()),
         infer_ms: 120,
       })
+    }
+    fn start_preview(&self, _: Vec<i16>, _: Option<String>, _: Option<String>, _: Arc<AtomicBool>) {
+      *self.previews.lock().unwrap() += 1;
     }
   }
 
@@ -655,7 +901,14 @@ mod tests {
   }
 
   fn stt(text: &str) -> FakeStt {
-    FakeStt { text: text.to_owned(), calls: Mutex::new(0), last_prompt: Mutex::new(None) }
+    FakeStt {
+      text: text.to_owned(),
+      calls: Mutex::new(0),
+      last_lang: Mutex::new(None),
+      last_prompt: Mutex::new(None),
+      fail_next: Mutex::new(None),
+      previews: Mutex::new(0),
+    }
   }
 
   #[test]
@@ -774,6 +1027,9 @@ mod tests {
   }
 
   impl Take for FakeTake {
+    fn snapshot(&self) -> Vec<i16> {
+      self.samples.clone()
+    }
     fn finish(self: Box<Self>) -> Vec<i16> {
       self.log.lock().unwrap().push("finish".into());
       self.samples
@@ -786,11 +1042,19 @@ mod tests {
   struct FakeAudio {
     log: Arc<Mutex<Vec<String>>>,
     starts: Mutex<VecDeque<Result<(), String>>>,
+    samples: Mutex<Vec<i16>>,
   }
 
   impl Audio for FakeAudio {
     fn start(&self, _: &str) -> Result<Box<dyn Take>, String> {
-      self.starts.lock().unwrap().pop_front().unwrap_or(Ok(())).map(|_| Box::new(FakeTake { samples: speech(), log: self.log.clone() }) as Box<dyn Take>)
+      let samples = self.samples.lock().unwrap().clone();
+      self
+        .starts
+        .lock()
+        .unwrap()
+        .pop_front()
+        .unwrap_or(Ok(()))
+        .map(|_| Box::new(FakeTake { samples, log: self.log.clone() }) as Box<dyn Take>)
     }
     fn cue(&self, cue: Cue) {
       self.log.lock().unwrap().push(format!("{cue:?}"));
@@ -814,11 +1078,13 @@ mod tests {
 
   struct FakePill {
     phases: Arc<Mutex<Vec<PillPhase>>>,
+    messages: Arc<Mutex<Vec<Option<String>>>>,
   }
 
   impl Pill for Arc<FakePill> {
-    fn show(&self, phase: PillPhase, _message: Option<String>) {
+    fn show(&self, phase: PillPhase, message: Option<String>) {
       self.phases.lock().unwrap().push(phase);
+      self.messages.lock().unwrap().push(message);
     }
   }
 
@@ -828,9 +1094,11 @@ mod tests {
     media: Arc<FakeMedia>,
     media_log: Arc<Mutex<Vec<String>>>,
     pill_phases: Arc<Mutex<Vec<PillPhase>>>,
+    pill_messages: Arc<Mutex<Vec<Option<String>>>>,
     shared: Arc<Shared>,
     settings: Arc<Mutex<SystemVoiceSettings>>,
     last_paste: Arc<Mutex<Option<LastPaste>>>,
+    failed_audio: Arc<FailedAudioCache>,
     worker: Worker<Arc<Fake>, Arc<FakeAudio>, Arc<FakeStt>, Arc<FakeMedia>, Arc<FakePill>>,
   }
 
@@ -844,8 +1112,11 @@ mod tests {
   }
 
   impl Stt for Arc<FakeStt> {
-    fn transcribe(&self, s: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String> {
-      (**self).transcribe(s, prompt)
+    fn transcribe(&self, s: Vec<i16>, language: Option<&str>, prompt: Option<&str>) -> Result<SttOutput, String> {
+      (**self).transcribe(s, language, prompt)
+    }
+    fn start_preview(&self, s: Vec<i16>, language: Option<String>, prompt: Option<String>, still_listening: Arc<AtomicBool>) {
+      (**self).start_preview(s, language, prompt, still_listening)
     }
   }
 
@@ -855,22 +1126,31 @@ mod tests {
     let media_log = Arc::new(Mutex::new(vec![]));
     let media = Arc::new(FakeMedia { was_playing: std::sync::atomic::AtomicBool::new(false), log: media_log.clone() });
     let pill_phases = Arc::new(Mutex::new(vec![]));
-    let pill = Arc::new(FakePill { phases: pill_phases.clone() });
+    let pill_messages = Arc::new(Mutex::new(vec![]));
+    let pill = Arc::new(FakePill { phases: pill_phases.clone(), messages: pill_messages.clone() });
     let shared = Arc::new(Shared::new(Box::new(|| {})));
     let settings = Arc::new(Mutex::new(settings(true)));
     let last_paste = Arc::new(Mutex::new(None));
+    let failed_audio = Arc::new(FailedAudioCache::default());
     let worker = Worker {
       settings: settings.clone(),
       shared: shared.clone(),
       last_paste: last_paste.clone(),
+      failed_audio: failed_audio.clone(),
       services: fake.clone(),
-      audio: Arc::new(FakeAudio { log: log.clone(), starts: Mutex::new(VecDeque::new()) }),
+      audio: Arc::new(FakeAudio { log: log.clone(), starts: Mutex::new(VecDeque::new()), samples: Mutex::new(speech()) }),
       stt: Arc::new(stt("hi")),
       media: media.clone(),
       pill,
-      timing: Timing { cap: Duration::from_millis(cap_ms), tail: Duration::ZERO, min_hold_ms: 250 },
+      timing: Timing {
+        cap: Duration::from_millis(cap_ms),
+        tail: Duration::ZERO,
+        min_hold_ms: 250,
+        preview_initial: Duration::from_secs(2),
+        preview_interval: Duration::from_millis(2_500),
+      },
     };
-    Rig { fake, log, media, media_log, pill_phases, shared, settings, last_paste, worker }
+    Rig { fake, log, media, media_log, pill_phases, pill_messages, shared, settings, last_paste, failed_audio, worker }
   }
 
   fn drive(rig: &Rig, events: &[HotkeyEvent]) {
@@ -1212,5 +1492,131 @@ mod tests {
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].0.contains("Use super casual tone."));
     assert!(prompts[0].0.contains("Translate the dictated text naturally into English."));
+  }
+
+  #[test]
+  fn silence_vad_guard_detects_silence_and_skips_stt_with_no_speech_pill() {
+    assert!(is_silence(&[]));
+    assert!(is_silence(&vec![0; 16_000]));
+    assert!(is_silence(&vec![20; 16_000]));
+    assert!(!is_silence(&speech()));
+
+    let rig = rig(Routed::Dictate("hallucination".into()), 5_000);
+    *rig.worker.audio.samples.lock().unwrap() = vec![15; 16_000];
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    let fake = rig.fake.clone();
+    let releaser = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(20));
+      fake.clock.fetch_add(600, Ordering::SeqCst);
+      tx.send(HotkeyEvent::Released).unwrap();
+    });
+    rig.worker.run(rx);
+    releaser.join().unwrap();
+
+    assert_eq!(*rig.worker.stt.calls.lock().unwrap(), 0);
+    assert!(rig.fake.calls().is_empty());
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert_eq!(*rig.pill_phases.lock().unwrap(), vec![PillPhase::Listening, PillPhase::Error]);
+    assert_eq!(rig.pill_messages.lock().unwrap().last().and_then(|m| m.as_deref()), Some("No speech detected"));
+  }
+
+  #[test]
+  fn pin_target_window_reactivates_record_start_pid_when_user_switches_apps() {
+    let rig = rig(Routed::Dictate("pinned text".into()), 5_000);
+    rig.fake.can_reactivate.store(true, Ordering::SeqCst);
+    rig.fake.front_pid.store(100, Ordering::SeqCst);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    let fake = rig.fake.clone();
+    let switcher = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(25));
+      fake.front_pid.store(200, Ordering::SeqCst);
+      fake.clock.fetch_add(600, Ordering::SeqCst);
+      tx.send(HotkeyEvent::Released).unwrap();
+    });
+    rig.worker.run(rx);
+    switcher.join().unwrap();
+
+    assert_eq!(rig.fake.calls(), vec!["activate_pid 100", "paste pinned text"]);
+    assert_eq!(rig.last_paste.lock().unwrap().as_ref().map(|p| p.pid), Some(100));
+  }
+
+  #[test]
+  fn hold_plus_lock_hands_free_ignores_release_and_stops_on_next_press() {
+    let rig = rig(Routed::Dictate("locked hands free".into()), 5_000);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    tx.send(HotkeyEvent::LockHandsFree).unwrap();
+    tx.send(HotkeyEvent::Released).unwrap();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    drop(tx);
+    rig.worker.run(rx);
+
+    assert_eq!(rig.fake.calls(), vec!["paste locked hands free"]);
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert!(rig.pill_messages.lock().unwrap().iter().any(|m| m.as_deref() == Some("Hands-free")));
+  }
+
+  #[test]
+  fn cancel_event_aborts_recording_cleanly_and_hides_pill() {
+    let rig = rig(Routed::Dictate("should not paste".into()), 5_000);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    tx.send(HotkeyEvent::Cancel).unwrap();
+    drop(tx);
+    rig.worker.run(rx);
+
+    assert_eq!(*rig.worker.stt.calls.lock().unwrap(), 0);
+    assert!(rig.fake.calls().is_empty());
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert_eq!(*rig.pill_phases.lock().unwrap(), vec![PillPhase::Listening, PillPhase::Hidden]);
+    assert!(rig.log.lock().unwrap().contains(&"cancel".to_owned()));
+    assert!(rig.log.lock().unwrap().contains(&"Cancel".to_owned()));
+  }
+
+  #[test]
+  fn failed_audio_cache_respects_ttl_and_retry_last_replays_and_clears() {
+    let cache = FailedAudioCache::default();
+    let samples = speech();
+    cache.store_i16(&samples, 100, 1_000);
+    assert!(cache.has_valid(1_000 + RETRY_AUDIO_TTL_MS));
+    assert!(!cache.has_valid(1_000 + RETRY_AUDIO_TTL_MS + 1));
+    assert!(cache.take_if_valid(1_000 + RETRY_AUDIO_TTL_MS + 1).is_none());
+
+    let rig = rig(Routed::Dictate("retried text".into()), 5_000);
+    *rig.worker.stt.fail_next.lock().unwrap() = Some("temporary stt error".into());
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    let fake = rig.fake.clone();
+    let driver = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(25));
+      fake.clock.fetch_add(600, Ordering::SeqCst);
+      tx.send(HotkeyEvent::Released).unwrap();
+      std::thread::sleep(Duration::from_millis(30));
+      tx.send(HotkeyEvent::RetryLast).unwrap();
+    });
+    rig.worker.run(rx);
+    driver.join().unwrap();
+
+    assert_eq!(rig.fake.calls(), vec!["paste retried text"]);
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert!(!rig.failed_audio.has_valid(rig.fake.now()));
+  }
+
+  #[test]
+  fn follow_keyboard_layout_lang_passes_hint_only_when_enabled() {
+    let fake = Fake::new(Routed::Dictate("привет".into()));
+    *fake.layout_lang.lock().unwrap() = Some("ru".into());
+
+    let off = settings(false);
+    let mock_off = stt("привет");
+    run(&fake, &off, speech(), &mock_off, &mut RateLimiter::default()).unwrap();
+    assert_eq!(*mock_off.last_lang.lock().unwrap(), None);
+
+    let on = SystemVoiceSettings { follow_keyboard_layout_lang: true, ..settings(false) };
+    let mock_on = stt("привет");
+    run(&fake, &on, speech(), &mock_on, &mut RateLimiter::default()).unwrap();
+    assert_eq!(mock_on.last_lang.lock().unwrap().as_deref(), Some("ru"));
   }
 }

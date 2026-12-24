@@ -1635,6 +1635,10 @@
 		"blockedAppsHint": "Bundle ids, one per line. Dictation and Enter are refused in these apps.",
 		"cues": "Sound cues when a command runs",
 		"pauseMedia": "Pause music and media while dictating",
+		"pinTargetWindow": "Pin target app when dictation starts",
+		"followKeyboardLayoutLang": "Follow keyboard layout language (RU/EN)",
+		"liveStreamingPreview": "Live preview words in pill while speaking",
+		"retryLast": "Retry last",
 		"microphone": "Microphone input",
 		"systemDefault": "System default",
 		"state": {
@@ -1732,6 +1736,7 @@
 			"step1": {
 				"title": "Grant macOS permissions",
 				"subtitle": "TMGR needs Microphone access to hear you and Accessibility access to type into other apps.",
+				"accessibilityAddHint": "If TMGR isn't in the list, click + and select /Applications/TMGR.app.",
 				"ready": "Both permissions are granted — you're ready for the next step."
 			},
 			"step2": {

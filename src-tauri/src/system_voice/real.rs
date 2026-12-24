@@ -1,11 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Runtime};
 
 use super::appmatch::{self, AppEntry, MatchOutcome};
 use super::capture::{LevelCallback, Recording};
+use super::hotkey::{self, HotkeyEvent};
 use super::insert::{self, FrontApp, InsertError};
 use super::pill::{self, PillPhase};
 use super::pipeline::{local_engine_only, Audio, Cue, Pill, Services, Stt, SttOutput, Take};
@@ -15,6 +17,22 @@ use super::types::DictEntry;
 use crate::manager::stt::{self, cloud};
 
 const POST_PROCESS_TIMEOUT_MS: u64 = 8_000;
+const ACTIVATE_WAIT: Duration = Duration::from_millis(250);
+const ACTIVATE_POLL: Duration = Duration::from_millis(20);
+const LAYOUT_LANG_TIMEOUT: Duration = Duration::from_millis(50);
+
+struct SessionHotkeysGuard<R: Runtime> {
+  app: AppHandle<R>,
+  shortcuts: Vec<tauri_plugin_global_shortcut::Shortcut>,
+}
+
+impl<R: Runtime> Drop for SessionHotkeysGuard<R> {
+  fn drop(&mut self) {
+    for shortcut in &self.shortcuts {
+      hotkey::unregister(&self.app, *shortcut);
+    }
+  }
+}
 
 pub fn now_ms() -> u64 {
   static START: OnceLock<Instant> = OnceLock::new();
@@ -24,11 +42,12 @@ pub fn now_ms() -> u64 {
 pub struct RealServices<R: Runtime> {
   app: AppHandle<R>,
   in_app_voice_active: Arc<AtomicBool>,
+  tx: Sender<HotkeyEvent>,
 }
 
 impl<R: Runtime> RealServices<R> {
-  pub fn new(app: AppHandle<R>, in_app_voice_active: Arc<AtomicBool>) -> Self {
-    Self { app, in_app_voice_active }
+  pub fn new(app: AppHandle<R>, in_app_voice_active: Arc<AtomicBool>, tx: Sender<HotkeyEvent>) -> Self {
+    Self { app, in_app_voice_active, tx }
   }
 }
 
@@ -53,6 +72,18 @@ impl<R: Runtime> Services for RealServices<R> {
     appmatch::activate(app)
   }
 
+  fn activate_pid(&self, pid: i32) -> Result<(), String> {
+    appmatch::activate_pid(pid)?;
+    let deadline = Instant::now() + ACTIVATE_WAIT;
+    while Instant::now() < deadline {
+      if insert::frontmost().is_some_and(|f| f.pid == pid) {
+        return Ok(());
+      }
+      std::thread::sleep(ACTIVATE_POLL);
+    }
+    Ok(())
+  }
+
   fn paste(&self, text: &str, pid: i32, blocked: &[String]) -> Result<(), InsertError> {
     insert::paste_text(text, pid, blocked)
   }
@@ -67,6 +98,32 @@ impl<R: Runtime> Services for RealServices<R> {
 
   fn active_url(&self, front: &FrontApp) -> Option<String> {
     insert::active_browser_url(front)
+  }
+
+  fn keyboard_layout_lang(&self) -> Option<String> {
+    if unsafe { libc::pthread_main_np() == 1 } {
+      return insert::current_keyboard_layout_lang();
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if self
+      .app
+      .run_on_main_thread(move || {
+        let _ = tx.send(insert::current_keyboard_layout_lang());
+      })
+      .is_err()
+    {
+      return None;
+    }
+    rx.recv_timeout(LAYOUT_LANG_TIMEOUT).ok().flatten()
+  }
+
+  fn bind_session_hotkeys(&self, enable_space_lock: bool) -> Option<Box<dyn Send>> {
+    let shortcuts = hotkey::register_session_keys(&self.app, self.tx.clone(), enable_space_lock);
+    if shortcuts.is_empty() {
+      None
+    } else {
+      Some(Box::new(SessionHotkeysGuard { app: self.app.clone(), shortcuts }) as Box<dyn Send>)
+    }
   }
 
   fn selected_text(&self) -> Option<String> {
@@ -113,6 +170,10 @@ impl<R: Runtime> Services for RealServices<R> {
 struct RecordingTake(Recording);
 
 impl Take for RecordingTake {
+  fn snapshot(&self) -> Vec<i16> {
+    self.0.snapshot_16k()
+  }
+
   fn finish(self: Box<Self>) -> Vec<i16> {
     self.0.finish()
   }
@@ -159,17 +220,34 @@ impl<R: Runtime> Pill for RealPill<R> {
   }
 }
 
-pub struct LocalStt<R: Runtime>(pub AppHandle<R>);
+pub struct LocalStt<R: Runtime> {
+  app: AppHandle<R>,
+  preview_busy: Arc<AtomicBool>,
+}
+
+impl<R: Runtime> LocalStt<R> {
+  pub fn new(app: AppHandle<R>) -> Self {
+    Self { app, preview_busy: Arc::new(AtomicBool::new(false)) }
+  }
+}
+
+struct BusyReset(Arc<AtomicBool>);
+
+impl Drop for BusyReset {
+  fn drop(&mut self) {
+    self.0.store(false, Ordering::SeqCst);
+  }
+}
 
 impl<R: Runtime> Stt for LocalStt<R> {
-  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<SttOutput, String> {
-    let settings = cloud::load_settings(&self.0)?;
+  fn transcribe(&self, samples: Vec<i16>, language: Option<&str>, prompt: Option<&str>) -> Result<SttOutput, String> {
+    let settings = cloud::load_settings(&self.app)?;
     local_engine_only(&settings.engine)?;
     let res = tauri::async_runtime::block_on(stt::transcribe_samples(
-      self.0.clone(),
+      self.app.clone(),
       samples,
       super::capture::TARGET_RATE,
-      None,
+      language.map(str::to_owned),
       prompt.map(str::to_owned),
     ))?;
     let model = res.engine.strip_prefix("local:").unwrap_or(&res.engine).trim().to_owned();
@@ -178,5 +256,49 @@ impl<R: Runtime> Stt for LocalStt<R> {
       model: if model.is_empty() { None } else { Some(model) },
       infer_ms: res.duration_ms,
     })
+  }
+
+  fn start_preview(
+    &self,
+    samples: Vec<i16>,
+    language: Option<String>,
+    prompt: Option<String>,
+    still_listening: Arc<AtomicBool>,
+  ) {
+    if self
+      .preview_busy
+      .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+      .is_err()
+    {
+      return;
+    }
+    let app = self.app.clone();
+    let busy = self.preview_busy.clone();
+    std::thread::spawn(move || {
+      let _reset = BusyReset(busy);
+      if !still_listening.load(Ordering::SeqCst) {
+        return;
+      }
+      let Ok(settings) = cloud::load_settings(&app) else { return };
+      if local_engine_only(&settings.engine).is_err() {
+        return;
+      }
+      let Ok(res) = tauri::async_runtime::block_on(stt::transcribe_samples(
+        app.clone(),
+        samples,
+        super::capture::TARGET_RATE,
+        language,
+        prompt,
+      )) else {
+        return;
+      };
+      if !still_listening.load(Ordering::SeqCst) {
+        return;
+      }
+      let trimmed = res.text.trim();
+      if !trimmed.is_empty() {
+        pill::show_phase(&app, PillPhase::Listening, Some(trimmed.to_owned()));
+      }
+    });
   }
 }

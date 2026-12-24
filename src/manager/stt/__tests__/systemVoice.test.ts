@@ -7,6 +7,7 @@ import {
 	canEnableSystemVoice,
 	defaultSystemVoiceSettings,
 	pushSystemVoiceSettings,
+	retryLastSystemVoice,
 	sanitizeSystemVoiceSettings,
 	setSystemVoiceInAppActive,
 	systemVoice,
@@ -31,6 +32,9 @@ describe('system voice settings defaults', () => {
 			blockedApps: [],
 			cues: true,
 			pauseMediaDuringDictation: true,
+			pinTargetWindow: true,
+			followKeyboardLayoutLang: false,
+			liveStreamingPreview: false,
 			inputDeviceName: '',
 			dictionaryTerms: [],
 			replacements: [],
@@ -67,6 +71,9 @@ describe('sanitizeSystemVoiceSettings', () => {
 			blockedApps: ['com.apple.Terminal'],
 			cues: false,
 			pauseMediaDuringDictation: false,
+			pinTargetWindow: false,
+			followKeyboardLayoutLang: true,
+			liveStreamingPreview: true,
 			inputDeviceName: 'MacBook Pro Microphone',
 			dictionaryTerms: ['TMGR', 'Hetzner', 'tmgr'],
 			replacements: [{ from: 'манул', to: 'Manul' }],
@@ -94,6 +101,9 @@ describe('sanitizeSystemVoiceSettings', () => {
 			blockedApps: ['com.apple.Terminal'],
 			cues: false,
 			pauseMediaDuringDictation: false,
+			pinTargetWindow: false,
+			followKeyboardLayoutLang: true,
+			liveStreamingPreview: true,
 			inputDeviceName: 'MacBook Pro Microphone',
 			dictionaryTerms: ['TMGR', 'Hetzner'],
 			replacements: [{ from: 'манул', to: 'Manul' }],
@@ -121,6 +131,9 @@ describe('sanitizeSystemVoiceSettings', () => {
 			switchCommandEnabled: null,
 			cues: 'no',
 			pauseMediaDuringDictation: 'nope',
+			pinTargetWindow: 'nope',
+			followKeyboardLayoutLang: 1,
+			liveStreamingPreview: 'yes',
 			aliases: 42,
 			inputDeviceName: {},
 		});
@@ -256,6 +269,12 @@ describe('pushSystemVoiceSettings and bootSystemVoice', () => {
 		expect(mockedInvoke).toHaveBeenCalledWith('system_voice_apply', {
 			settings: buildSystemVoiceSnapshot(),
 		});
+	});
+
+	it('invokes system_voice_retry_last via retryLastSystemVoice', async () => {
+		mockedInvoke.mockResolvedValue({ supported: true, state: 'idle' });
+		await retryLastSystemVoice();
+		expect(mockedInvoke).toHaveBeenCalledWith('system_voice_retry_last');
 	});
 
 	it('does nothing outside the desktop app', async () => {
