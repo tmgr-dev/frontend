@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::dictionary::build_llm_glossary;
 use super::types::{AppModeOverride, WritingMode};
 
@@ -173,24 +175,100 @@ pub fn mode_instruction(mode: WritingMode) -> &'static str {
   }
 }
 
-pub fn build_postprocess_system_prompt(mode: WritingMode, terms: &[String]) -> String {
+pub fn mode_instruction_with_override(
+  mode: WritingMode,
+  custom_prompts: &HashMap<String, String>,
+) -> &str {
+  if let Some(custom) = custom_prompts.get(mode.as_key()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    return custom;
+  }
+  mode_instruction(mode)
+}
+
+pub fn language_display_name(code: &str) -> Option<&'static str> {
+  match code.trim().to_lowercase().as_str() {
+    "en" => Some("English"),
+    "ru" => Some("Russian"),
+    "pl" => Some("Polish"),
+    "de" => Some("German"),
+    "es" => Some("Spanish"),
+    "fr" => Some("French"),
+    "uk" => Some("Ukrainian"),
+    "zh" => Some("Chinese"),
+    "ja" => Some("Japanese"),
+    _ => None,
+  }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PostprocessPromptOptions<'a> {
+  pub filler_cleanup_enabled: bool,
+  pub self_correction_enabled: bool,
+  pub translate_target_lang: &'a str,
+  pub custom_mode_prompts: &'a HashMap<String, String>,
+}
+
+pub fn build_postprocess_system_prompt_with_options(
+  mode: WritingMode,
+  terms: &[String],
+  opts: &PostprocessPromptOptions<'_>,
+) -> String {
   let mut parts = vec![
     "You clean up voice dictation transcripts.".to_owned(),
-    mode_instruction(mode).to_owned(),
+    mode_instruction_with_override(mode, opts.custom_mode_prompts).to_owned(),
   ];
+  match (opts.filler_cleanup_enabled, opts.self_correction_enabled) {
+    (true, true) => parts.push(
+      "Remove filler words (uh, um, erm, эээ, ну, типа). If the speaker corrects themselves ('Tuesday, no wait, Wednesday' / 'во вторник, ой нет, в среду'), output ONLY the corrected version.".to_owned(),
+    ),
+    (true, false) => parts.push(
+      "Remove filler words and hesitations (uh, um, erm, эээ, ну, типа).".to_owned(),
+    ),
+    (false, true) => parts.push(
+      "If the speaker corrects themselves ('Tuesday, no wait, Wednesday' / 'во вторник, ой нет, в среду'), output ONLY the corrected version.".to_owned(),
+    ),
+    (false, false) => {}
+  }
   if let Some(glossary) = build_llm_glossary(terms) {
     parts.push(glossary);
   }
-  parts.push(
-    "Keep the original language. Return ONLY the cleaned text with no quotes, labels, or explanations.".to_owned(),
-  );
+  let target_lang = opts.translate_target_lang.trim();
+  if !target_lang.is_empty() {
+    let lang_name = language_display_name(target_lang).unwrap_or(target_lang);
+    parts.push(format!(
+      "Translate the dictated text naturally into {lang_name}. Return ONLY the translated text with no quotes, labels, or explanations."
+    ));
+  } else {
+    parts.push(
+      "Keep the original language. Return ONLY the cleaned text with no quotes, labels, or explanations.".to_owned(),
+    );
+  }
   parts.join("\n")
 }
 
-pub fn build_rewrite_system_prompt(mode: WritingMode, terms: &[String]) -> String {
+#[allow(dead_code)]
+pub fn build_postprocess_system_prompt(mode: WritingMode, terms: &[String]) -> String {
+  let empty = HashMap::new();
+  build_postprocess_system_prompt_with_options(
+    mode,
+    terms,
+    &PostprocessPromptOptions {
+      filler_cleanup_enabled: true,
+      self_correction_enabled: true,
+      translate_target_lang: "",
+      custom_mode_prompts: &empty,
+    },
+  )
+}
+
+pub fn build_rewrite_system_prompt_with_overrides(
+  mode: WritingMode,
+  terms: &[String],
+  custom_mode_prompts: &HashMap<String, String>,
+) -> String {
   let mut parts = vec![
     "You edit or rewrite the user's selected text according to their spoken instruction.".to_owned(),
-    mode_instruction(mode).to_owned(),
+    mode_instruction_with_override(mode, custom_mode_prompts).to_owned(),
   ];
   if let Some(glossary) = build_llm_glossary(terms) {
     parts.push(glossary);
@@ -199,6 +277,11 @@ pub fn build_rewrite_system_prompt(mode: WritingMode, terms: &[String]) -> Strin
     "Apply the instruction to the selected text and return ONLY the resulting replacement text with no quotes, labels, or commentary.".to_owned(),
   );
   parts.join("\n")
+}
+
+#[allow(dead_code)]
+pub fn build_rewrite_system_prompt(mode: WritingMode, terms: &[String]) -> String {
+  build_rewrite_system_prompt_with_overrides(mode, terms, &HashMap::new())
 }
 
 pub fn build_rewrite_user_prompt(selected_text: &str, instruction: &str) -> String {
@@ -266,5 +349,41 @@ mod tests {
     let rewrite_usr = build_rewrite_user_prompt("hello world", "переведи на русский");
     assert!(rewrite_usr.contains("<selected_text>\nhello world\n</selected_text>"));
     assert!(rewrite_usr.contains("<instruction>\nпереведи на русский\n</instruction>"));
+  }
+
+  #[test]
+  fn prompt_builder_supports_translation_custom_prompts_and_cleanup_flags() {
+    let custom = HashMap::from([("chat".into(), "Reply in ultra-short bullet style.".into())]);
+    let prompt = build_postprocess_system_prompt_with_options(
+      WritingMode::Chat,
+      &["TMGR".into()],
+      &PostprocessPromptOptions {
+        filler_cleanup_enabled: true,
+        self_correction_enabled: true,
+        translate_target_lang: "en",
+        custom_mode_prompts: &custom,
+      },
+    );
+    assert!(prompt.contains("Reply in ultra-short bullet style."));
+    assert!(!prompt.contains("Mode: Chat."));
+    assert!(prompt.contains("Remove filler words"));
+    assert!(prompt.contains("corrects themselves"));
+    assert!(prompt.contains("Translate the dictated text naturally into English."));
+    assert!(!prompt.contains("Keep the original language."));
+
+    let no_cleanup = build_postprocess_system_prompt_with_options(
+      WritingMode::Formal,
+      &[],
+      &PostprocessPromptOptions {
+        filler_cleanup_enabled: false,
+        self_correction_enabled: false,
+        translate_target_lang: "pl",
+        custom_mode_prompts: &custom,
+      },
+    );
+    assert!(no_cleanup.contains("Mode: Formal."));
+    assert!(!no_cleanup.contains("Remove filler words"));
+    assert!(!no_cleanup.contains("corrects themselves"));
+    assert!(no_cleanup.contains("Translate the dictated text naturally into Polish."));
   }
 }

@@ -34,6 +34,11 @@ describe('system voice settings defaults', () => {
 			autoModesEnabled: true,
 			appModeOverrides: [],
 			selectedTextRewriteEnabled: true,
+			snippets: [],
+			fillerCleanupEnabled: true,
+			selfCorrectionEnabled: true,
+			translateTargetLang: '',
+			customModePrompts: {},
 		});
 	});
 
@@ -64,6 +69,16 @@ describe('sanitizeSystemVoiceSettings', () => {
 			autoModesEnabled: false,
 			appModeOverrides: [{ app: 'ru.keepcoder.Telegram', mode: 'formal' }],
 			selectedTextRewriteEnabled: false,
+			snippets: [
+				{
+					trigger: 'my calendar',
+					content: 'https://cal.example.com/u/me\nMon-Fri',
+				},
+			],
+			fillerCleanupEnabled: false,
+			selfCorrectionEnabled: false,
+			translateTargetLang: 'en',
+			customModePrompts: { chat: 'Keep it brief.' },
 		});
 		expect(out).toEqual({
 			enabled: true,
@@ -80,6 +95,16 @@ describe('sanitizeSystemVoiceSettings', () => {
 			autoModesEnabled: false,
 			appModeOverrides: [{ app: 'ru.keepcoder.Telegram', mode: 'formal' }],
 			selectedTextRewriteEnabled: false,
+			snippets: [
+				{
+					trigger: 'my calendar',
+					content: 'https://cal.example.com/u/me\nMon-Fri',
+				},
+			],
+			fillerCleanupEnabled: false,
+			selfCorrectionEnabled: false,
+			translateTargetLang: 'en',
+			customModePrompts: { chat: 'Keep it brief.' },
 		});
 	});
 
@@ -138,6 +163,30 @@ describe('sanitizeSystemVoiceSettings', () => {
 		expect(
 			sanitizeSystemVoiceSettings({ blockedApps: 'com.x' }).blockedApps,
 		).toEqual([]);
+	});
+
+	it('sanitizes snippets, translation language, and custom mode prompts', () => {
+		const out = sanitizeSystemVoiceSettings({
+			snippets: [
+				{ trigger: '  ', content: 'ignored' },
+				{ trigger: 'cal', content: 'x'.repeat(4500) },
+			],
+			translateTargetLang: '  de  ',
+			customModePrompts: {
+				chat: '  Short replies  ',
+				code: '   ',
+				unknown: 'dropped',
+				formal: 'p'.repeat(1200),
+			},
+		});
+		expect(out.snippets).toHaveLength(1);
+		expect(out.snippets[0].trigger).toBe('cal');
+		expect(out.snippets[0].content).toHaveLength(4000);
+		expect(out.translateTargetLang).toBe('de');
+		expect(out.customModePrompts).toEqual({
+			chat: 'Short replies',
+			formal: 'p'.repeat(1000),
+		});
 	});
 });
 

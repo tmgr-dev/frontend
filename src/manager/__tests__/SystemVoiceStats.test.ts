@@ -5,6 +5,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
 import { createSSRApp } from 'vue';
+import { defaultSystemVoiceSettings, systemVoice } from '../stt/systemVoice';
 import {
 	formatLatencyMs,
 	formatTimeSaved,
@@ -84,6 +85,7 @@ const sampleStats: DictationStats = {
 
 beforeEach(async () => {
 	mockInvoke.mockReset();
+	systemVoice.update(defaultSystemVoiceSettings());
 	await setLocale('en', { persist: false });
 });
 
@@ -123,6 +125,8 @@ describe('SystemVoiceStats', () => {
 			'Please run the tests before merging this pull request.',
 		);
 		expect(htmlEn).toContain('data-testid="svs-copy-42"');
+		expect(htmlEn).toContain('data-testid="svs-dict-42"');
+		expect(htmlEn).toContain('+ Dictionary');
 		expect(htmlEn).toContain('data-testid="svs-clear-btn"');
 
 		await setLocale('ru', { persist: false });
@@ -132,6 +136,7 @@ describe('SystemVoiceStats', () => {
 		expect(htmlRu).toContain('Статистика и история диктовки');
 		expect(htmlRu).toContain('Сегодня');
 		expect(htmlRu).toContain('Копировать');
+		expect(htmlRu).toContain('+ Словарь');
 		expect(htmlRu).toContain('Очистить историю');
 	});
 
@@ -205,5 +210,43 @@ describe('SystemVoiceStats', () => {
 		});
 		expect(ctx.stats.totalSessions).toBe(0);
 		expect(ctx.stats.recent).toEqual([]);
+	});
+
+	it('adds a term or replacement from recent dictation history and syncs via system_voice_apply', async () => {
+		mockInvoke.mockResolvedValue({ supported: true });
+		const Comp = loadComponent();
+		const ctx: Record<string, any> = {
+			...Comp.data.call({ initialStats: sampleStats }),
+		};
+		ctx.closeDictPopover = Comp.methods.closeDictPopover.bind(ctx);
+
+		Comp.methods.toggleDictPopover.call(ctx, sampleStats.recent[0]);
+		expect(ctx.dictItemId).toBe(42);
+		expect(ctx.dictMode).toBe('term');
+		expect(ctx.dictText).toBe(sampleStats.recent[0].textPreview);
+
+		ctx.dictText = 'Infisical';
+		await Comp.methods.saveDictEntry.call(ctx);
+		expect(systemVoice.settings.dictionaryTerms).toEqual(['Infisical']);
+		expect(mockInvoke).toHaveBeenCalledWith(
+			'system_voice_apply',
+			expect.objectContaining({
+				settings: expect.objectContaining({
+					dictionaryTerms: ['Infisical'],
+				}),
+			}),
+		);
+		expect(ctx.dictItemId).toBeNull();
+		expect(ctx.addedDictId).toBe(42);
+
+		Comp.methods.toggleDictPopover.call(ctx, sampleStats.recent[0]);
+		ctx.dictMode = 'replacement';
+		ctx.dictText = 'манул';
+		ctx.dictTo = 'Manul';
+		await Comp.methods.saveDictEntry.call(ctx);
+		expect(systemVoice.settings.replacements).toEqual([
+			{ from: 'манул', to: 'Manul' },
+		]);
+		expect(mockInvoke).toHaveBeenCalledTimes(2);
 	});
 });

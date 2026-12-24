@@ -141,19 +141,107 @@
 								}}</span>
 							</div>
 							<p class="svs-recent-text">{{ item.textPreview }}</p>
+							<div
+								v-if="dictItemId === item.id"
+								class="svs-dict-popover"
+								data-testid="svs-dict-popover"
+							>
+								<div class="svs-dict-modes">
+									<label class="svs-dict-mode">
+										<input
+											v-model="dictMode"
+											type="radio"
+											value="term"
+											data-testid="svs-dict-mode-term"
+										/>
+										<span>{{
+											$t('manager.systemVoiceStats.dictModeTerm')
+										}}</span>
+									</label>
+									<label class="svs-dict-mode">
+										<input
+											v-model="dictMode"
+											type="radio"
+											value="replacement"
+											data-testid="svs-dict-mode-replacement"
+										/>
+										<span>{{
+											$t('manager.systemVoiceStats.dictModeReplacement')
+										}}</span>
+									</label>
+								</div>
+								<div class="svs-dict-fields">
+									<input
+										v-model="dictText"
+										type="text"
+										class="svs-dict-input"
+										data-testid="svs-dict-input"
+										:placeholder="
+											dictMode === 'term'
+												? $t('manager.systemVoiceStats.dictTermPlaceholder')
+												: $t('manager.systemVoiceStats.dictFromPlaceholder')
+										"
+										@keydown.enter.prevent="saveDictEntry"
+									/>
+									<input
+										v-if="dictMode === 'replacement'"
+										v-model="dictTo"
+										type="text"
+										class="svs-dict-to"
+										data-testid="svs-dict-to"
+										:placeholder="
+											$t('manager.systemVoiceStats.dictToPlaceholder')
+										"
+										@keydown.enter.prevent="saveDictEntry"
+									/>
+								</div>
+								<div class="svs-dict-actions">
+									<button
+										type="button"
+										class="btn sm"
+										data-testid="svs-dict-save"
+										:disabled="!dictText.trim() || savingDict"
+										@click="saveDictEntry"
+									>
+										{{ $t('manager.systemVoiceStats.dictSave') }}
+									</button>
+									<button
+										type="button"
+										class="btn sm"
+										data-testid="svs-dict-cancel"
+										@click="closeDictPopover"
+									>
+										{{ $t('manager.systemVoiceStats.dictCancel') }}
+									</button>
+								</div>
+							</div>
 						</div>
-						<button
-							type="button"
-							class="btn sm svs-copy"
-							:data-testid="`svs-copy-${item.id}`"
-							@click="copyItem(item)"
-						>
-							{{
-								copiedId === item.id
-									? $t('manager.systemVoiceStats.copied')
-									: $t('manager.systemVoiceStats.copy')
-							}}
-						</button>
+						<div class="svs-recent-actions">
+							<button
+								type="button"
+								class="btn sm svs-dict-btn"
+								:data-testid="`svs-dict-${item.id}`"
+								@click="toggleDictPopover(item)"
+							>
+								{{
+									addedDictId === item.id
+										? $t('manager.systemVoiceStats.addedToDictionary')
+										: $t('manager.systemVoiceStats.addToDictionary')
+								}}
+							</button>
+							<button
+								type="button"
+								class="btn sm svs-copy"
+								:data-testid="`svs-copy-${item.id}`"
+								@click="copyItem(item)"
+							>
+								{{
+									copiedId === item.id
+										? $t('manager.systemVoiceStats.copied')
+										: $t('manager.systemVoiceStats.copy')
+								}}
+							</button>
+						</div>
 					</li>
 				</ul>
 			</div>
@@ -168,7 +256,11 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { desktopPlatform, isDesktopApp } from '../../utils/desktop';
-	import { subscribeSystemVoiceState } from '../stt/systemVoice';
+	import {
+		pushSystemVoiceSettings,
+		subscribeSystemVoiceState,
+		systemVoice,
+	} from '../stt/systemVoice';
 	import {
 		clearSystemVoiceHistory,
 		fetchSystemVoiceStats,
@@ -201,6 +293,13 @@
 				error: null as string | null,
 				copiedId: null as number | null,
 				copiedTimer: null as ReturnType<typeof setTimeout> | null,
+				dictItemId: null as number | null,
+				dictMode: 'term' as 'term' | 'replacement',
+				dictText: '',
+				dictTo: '',
+				savingDict: false,
+				addedDictId: null as number | null,
+				addedDictTimer: null as ReturnType<typeof setTimeout> | null,
 				unlisten: null as (() => void) | null,
 			};
 		},
@@ -234,6 +333,10 @@
 			if (this.copiedTimer) {
 				clearTimeout(this.copiedTimer);
 				this.copiedTimer = null;
+			}
+			if (this.addedDictTimer) {
+				clearTimeout(this.addedDictTimer);
+				this.addedDictTimer = null;
 			}
 		},
 		methods: {
@@ -277,6 +380,53 @@
 					}, COPIED_FEEDBACK_MS);
 				} catch (err) {
 					this.error = err instanceof Error ? err.message : String(err);
+				}
+			},
+			toggleDictPopover(item: RecentDictation): void {
+				if (this.dictItemId === item.id) {
+					this.closeDictPopover();
+					return;
+				}
+				this.dictItemId = item.id;
+				this.dictMode = 'term';
+				this.dictText = item.textPreview.trim();
+				this.dictTo = '';
+			},
+			closeDictPopover(): void {
+				this.dictItemId = null;
+				this.dictText = '';
+				this.dictTo = '';
+			},
+			async saveDictEntry(): Promise<void> {
+				const text = this.dictText.trim();
+				if (!text) return;
+				const itemId = this.dictItemId;
+				this.savingDict = true;
+				this.error = null;
+				try {
+					if (this.dictMode === 'replacement') {
+						systemVoice.update({
+							replacements: [
+								...systemVoice.settings.replacements,
+								{ from: text, to: this.dictTo },
+							],
+						});
+					} else {
+						systemVoice.update({
+							dictionaryTerms: [...systemVoice.settings.dictionaryTerms, text],
+						});
+					}
+					await pushSystemVoiceSettings();
+					this.closeDictPopover();
+					this.addedDictId = itemId;
+					if (this.addedDictTimer) clearTimeout(this.addedDictTimer);
+					this.addedDictTimer = setTimeout(() => {
+						if (this.addedDictId === itemId) this.addedDictId = null;
+					}, COPIED_FEEDBACK_MS);
+				} catch (err) {
+					this.error = err instanceof Error ? err.message : String(err);
+				} finally {
+					this.savingDict = false;
 				}
 			},
 			appBarWidth(words: number): string {
@@ -476,8 +626,51 @@
 		-webkit-box-orient: vertical;
 		overflow: hidden;
 	}
-	.svs-copy {
+	.svs-recent-actions {
+		display: flex;
+		align-items: center;
+		gap: 4px;
 		flex-shrink: 0;
+	}
+	.svs-copy,
+	.svs-dict-btn {
+		flex-shrink: 0;
+	}
+	.svs-dict-popover {
+		margin-top: 6px;
+		padding: 8px;
+		border-radius: 6px;
+		background: var(--raised);
+		border: 1px solid var(--line);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.svs-dict-modes {
+		display: flex;
+		gap: 10px;
+		font-size: 11px;
+	}
+	.svs-dict-mode {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		cursor: pointer;
+	}
+	.svs-dict-fields {
+		display: flex;
+		gap: 6px;
+	}
+	.svs-dict-input,
+	.svs-dict-to {
+		flex: 1;
+		min-width: 0;
+		font-size: 12px;
+	}
+	.svs-dict-actions {
+		display: flex;
+		gap: 6px;
+		justify-content: flex-end;
 	}
 	.svs-local-note {
 		margin-top: 10px;

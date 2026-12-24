@@ -105,6 +105,110 @@
 		</div>
 
 		<div class="svpf-block">
+			<p class="svpf-label">
+				{{ $t('manager.systemVoice.power.snippetsTitle') }}
+			</p>
+			<p class="hint">{{ $t('manager.systemVoice.power.snippetsHint') }}</p>
+			<div class="svpf-snippet-form">
+				<div class="svpf-add-row">
+					<input
+						v-model="newSnippetTrigger"
+						class="svpf-snippet-trigger"
+						type="text"
+						:placeholder="
+							$t('manager.systemVoice.power.snippetTriggerPlaceholder')
+						"
+						@keydown.enter.prevent="addSnippet"
+					/>
+					<button
+						type="button"
+						class="btn sm svpf-snippet-add"
+						:disabled="!newSnippetTrigger.trim() || !newSnippetContent.trim()"
+						@click="addSnippet"
+					>
+						{{ $t('manager.systemVoice.power.add') }}
+					</button>
+				</div>
+				<textarea
+					v-model="newSnippetContent"
+					class="svpf-snippet-content"
+					rows="2"
+					:placeholder="
+						$t('manager.systemVoice.power.snippetContentPlaceholder')
+					"
+				></textarea>
+			</div>
+			<table v-if="systemVoice.settings.snippets.length" class="svpf-table">
+				<tbody>
+					<tr
+						v-for="(snippet, idx) in systemVoice.settings.snippets"
+						:key="`${snippet.trigger}-${idx}`"
+						class="svpf-snippet-row"
+					>
+						<td class="svpf-mono">{{ snippet.trigger }}</td>
+						<td class="svpf-arrow-cell">→</td>
+						<td class="svpf-mono svpf-snippet-val">{{ snippet.content }}</td>
+						<td class="svpf-act-cell">
+							<button
+								type="button"
+								class="btn sm svpf-snippet-rm"
+								@click="removeSnippet(idx)"
+							>
+								{{ $t('manager.systemVoice.power.remove') }}
+							</button>
+						</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+
+		<div class="svpf-block">
+			<label class="vt-row">
+				<input
+					class="svpf-filler-cleanup"
+					type="checkbox"
+					:checked="systemVoice.settings.fillerCleanupEnabled"
+					@change="onFlag('fillerCleanupEnabled', $event)"
+				/>
+				<span>{{ $t('manager.systemVoice.power.fillerCleanupTitle') }}</span>
+			</label>
+			<p class="hint">
+				{{ $t('manager.systemVoice.power.fillerCleanupHint') }}
+			</p>
+			<label class="vt-row svpf-sub-toggle">
+				<input
+					class="svpf-self-correction"
+					type="checkbox"
+					:checked="systemVoice.settings.selfCorrectionEnabled"
+					@change="onFlag('selfCorrectionEnabled', $event)"
+				/>
+				<span>{{ $t('manager.systemVoice.power.selfCorrectionTitle') }}</span>
+			</label>
+			<p class="hint">
+				{{ $t('manager.systemVoice.power.selfCorrectionHint') }}
+			</p>
+		</div>
+
+		<div class="svpf-block">
+			<label class="vt-row">
+				<span>{{ $t('manager.systemVoice.power.translateTitle') }}</span>
+				<select
+					class="svpf-translate-lang"
+					:value="systemVoice.settings.translateTargetLang"
+					@change="onTranslateLang"
+				>
+					<option value="">
+						{{ $t('manager.systemVoice.power.translateOff') }}
+					</option>
+					<option v-for="lang in translateLangs" :key="lang" :value="lang">
+						{{ $t(`manager.systemVoice.power.translateLangs.${lang}`) }}
+					</option>
+				</select>
+			</label>
+			<p class="hint">{{ $t('manager.systemVoice.power.translateHint') }}</p>
+		</div>
+
+		<div class="svpf-block">
 			<label class="vt-row">
 				<input
 					class="svpf-auto-modes"
@@ -131,6 +235,16 @@
 					<div class="hint svpf-mode-desc">
 						{{ $t(`manager.systemVoice.power.modes.${mode}.desc`) }}
 					</div>
+					<textarea
+						class="svpf-mode-prompt"
+						rows="2"
+						:data-mode-prompt="mode"
+						:value="systemVoice.settings.customModePrompts[mode] ?? ''"
+						:placeholder="
+							$t('manager.systemVoice.power.customPromptPlaceholder')
+						"
+						@change="onCustomPrompt(mode, $event)"
+					></textarea>
 				</div>
 			</div>
 		</div>
@@ -163,11 +277,16 @@
 		fetchSystemVoiceStatus,
 		pushSystemVoiceSettings,
 		systemVoice,
+		TRANSLATE_TARGET_LANGS,
 		type SystemVoiceSettings,
 		type WritingMode,
 	} from '../stt/systemVoice';
 
-	type PowerFlagKey = 'autoModesEnabled' | 'selectedTextRewriteEnabled';
+	type PowerFlagKey =
+		| 'autoModesEnabled'
+		| 'selectedTextRewriteEnabled'
+		| 'fillerCleanupEnabled'
+		| 'selfCorrectionEnabled';
 
 	export default defineComponent({
 		name: 'SystemVoicePowerFeatures',
@@ -178,8 +297,11 @@
 				newTerm: '',
 				newFrom: '',
 				newTo: '',
+				newSnippetTrigger: '',
+				newSnippetContent: '',
 				saveError: null as string | null,
 				builtInModes: ['chat', 'code', 'formal', 'default'] as WritingMode[],
+				translateLangs: TRANSLATE_TARGET_LANGS,
 			};
 		},
 		computed: {
@@ -242,6 +364,38 @@
 					(_, i) => i !== index,
 				);
 				void this.save({ replacements: next });
+			},
+			addSnippet(): void {
+				const trigger = this.newSnippetTrigger.trim();
+				const content = this.newSnippetContent;
+				if (!trigger || !content.trim()) return;
+				const next = [
+					...this.systemVoice.settings.snippets,
+					{ trigger, content },
+				];
+				this.newSnippetTrigger = '';
+				this.newSnippetContent = '';
+				void this.save({ snippets: next });
+			},
+			removeSnippet(index: number): void {
+				const next = this.systemVoice.settings.snippets.filter(
+					(_, i) => i !== index,
+				);
+				void this.save({ snippets: next });
+			},
+			onTranslateLang(event: Event): void {
+				const value = (event.target as HTMLSelectElement).value;
+				void this.save({ translateTargetLang: value });
+			},
+			onCustomPrompt(mode: WritingMode, event: Event): void {
+				const value = (event.target as HTMLTextAreaElement).value.trim();
+				const next = { ...this.systemVoice.settings.customModePrompts };
+				if (value) {
+					next[mode] = value;
+				} else {
+					delete next[mode];
+				}
+				void this.save({ customModePrompts: next });
 			},
 		},
 	});
@@ -342,5 +496,29 @@
 	.svpf-mode-desc {
 		margin-top: 4px;
 		font-size: 11px;
+	}
+	.svpf-mode-prompt {
+		width: 100%;
+		margin-top: 6px;
+		font-size: 11px;
+		resize: vertical;
+	}
+	.svpf-snippet-form {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.svpf-snippet-content {
+		width: 100%;
+		font-family: var(--mono, ui-monospace, monospace);
+		font-size: 12px;
+		resize: vertical;
+	}
+	.svpf-snippet-val {
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.svpf-sub-toggle {
+		margin-top: 6px;
 	}
 </style>

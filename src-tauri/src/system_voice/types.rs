@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -14,6 +16,13 @@ pub struct ReplacementRule {
   pub to: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSnippet {
+  pub trigger: String,
+  pub content: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WritingMode {
@@ -22,6 +31,17 @@ pub enum WritingMode {
   Chat,
   Code,
   Formal,
+}
+
+impl WritingMode {
+  pub fn as_key(self) -> &'static str {
+    match self {
+      WritingMode::Default => "default",
+      WritingMode::Chat => "chat",
+      WritingMode::Code => "code",
+      WritingMode::Formal => "formal",
+    }
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +75,13 @@ pub struct SystemVoiceSettings {
   pub auto_modes_enabled: bool,
   pub app_mode_overrides: Vec<AppModeOverride>,
   pub selected_text_rewrite_enabled: bool,
+  pub snippets: Vec<VoiceSnippet>,
+  #[serde(default = "default_true")]
+  pub filler_cleanup_enabled: bool,
+  #[serde(default = "default_true")]
+  pub self_correction_enabled: bool,
+  pub translate_target_lang: String,
+  pub custom_mode_prompts: HashMap<String, String>,
 }
 
 pub const DEFAULT_HOTKEY: &str = "Control+Shift+Space";
@@ -78,6 +105,11 @@ impl Default for SystemVoiceSettings {
       auto_modes_enabled: true,
       app_mode_overrides: Vec::new(),
       selected_text_rewrite_enabled: true,
+      snippets: Vec::new(),
+      filler_cleanup_enabled: true,
+      self_correction_enabled: true,
+      translate_target_lang: String::new(),
+      custom_mode_prompts: HashMap::new(),
     }
   }
 }
