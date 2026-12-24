@@ -6100,3 +6100,99 @@ fn can_pty_flag_and_pty_open_close_work_over_relay() {
   assert_eq!(mgr_stream.state, "blocked");
   a.pty_close(&mgr_stream.stream_id);
 }
+
+#[test]
+fn ghost_remote_session_is_marked_exited_with_can_close_and_purges_without_runner_ack() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let aid = my_id(&a);
+  let rid = my_id(&r);
+  let mx = "mx_0123456789abcdef";
+  let ghost = RoomRef { kind: RoomKind::Session, machine: mx.into(), session: Some("s_ghost1".into()) };
+  let mut m = msg_n(2, "session");
+  m.room = ghost.clone();
+  post_chat(&r, &aid, &m);
+  post_rooms(&r, &aid, IDX_ID, &rooms_payload(mx, "top", json!([manager_room(mx), session_room(mx, "s_ghost1")])));
+  a.poll_once().unwrap();
+  post_rooms(&r, &aid, "i_fedcba9876543210fedcba9876543211", &rooms_payload(mx, "top", json!([manager_room(mx)])));
+  a.poll_once().unwrap();
+
+  let rooms = a.rooms().unwrap();
+  let gone = rooms.iter().find(|x| x.room == ghost).unwrap();
+  assert_eq!(gone.state.as_deref(), Some("exited"));
+  assert!(gone.can_close);
+
+  let sent_before = bodies_to(&fake, &rid).len();
+  a.remove_room(&ghost).unwrap();
+  assert_eq!(bodies_to(&fake, &rid).len(), sent_before);
+  assert!(!a.rooms().unwrap().iter().any(|x| x.room == ghost));
+  assert!(a.history(&HistoryParams { room: ghost.clone(), before: None, limit: Some(10) }).unwrap().is_empty());
+  a.remove_room(&ghost).unwrap();
+}
+
+#[test]
+fn remove_room_refuses_active_remote_session_and_manager_room() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = lifecycle_pair(&fake, &clock, true, Some("claude-code"), "working");
+  let rid = my_id(&r);
+  let mgr = RoomRef { kind: RoomKind::Manager, machine: sess.machine.clone(), session: None };
+
+  let rooms = a.rooms().unwrap();
+  assert!(!rooms.iter().find(|x| x.room == sess).unwrap().can_close);
+  assert!(!rooms.iter().find(|x| x.room == mgr).unwrap().can_close);
+
+  let sent_before = bodies_to(&fake, &rid).len();
+  assert!(a.remove_room(&sess).is_err());
+  assert!(a.remove_room(&mgr).is_err());
+  assert_eq!(bodies_to(&fake, &rid).len(), sent_before);
+  assert!(a.rooms().unwrap().iter().any(|x| x.room == sess));
+}
+
+#[test]
+fn remove_room_of_indexed_exited_session_closes_remotely_and_purges_local_cache() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = lifecycle_pair(&fake, &clock, true, Some("claude-code"), "exited");
+  let aid = my_id(&a);
+  let rid = my_id(&r);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == rid).unwrap().fp.clone();
+  let mut m = msg_n(9, "session");
+  m.room = sess.clone();
+  post_chat(&r, &aid, &m);
+  a.poll_once().unwrap();
+  assert!(a.rooms().unwrap().iter().any(|x| x.room == sess && x.can_close));
+
+  let before = bodies_to(&fake, &rid).len();
+  std::thread::scope(|s| {
+    let call = s.spawn(|| a.remove_room(&sess));
+    let started = std::time::Instant::now();
+    let req = loop {
+      let found = bodies_to(&fake, &rid).into_iter().skip(before).map(|m| open_as(&r, &m)).find(|o| o.kind == "session_ctrl_req");
+      if let Some(o) = found {
+        break o;
+      }
+      assert!(started.elapsed() < Duration::from_secs(5), "no session_ctrl_req was posted");
+      std::thread::sleep(Duration::from_millis(10));
+    };
+    let parsed: tmgr_ipc::session_ctrl::SessionCtrlReq = serde_json::from_value(req.payload.clone()).unwrap();
+    assert_eq!(parsed.op, tmgr_ipc::session_ctrl::SessionCtrlOp::Close);
+    let res = tmgr_ipc::session_ctrl::SessionCtrlRes::ok_close(&parsed.req_id);
+    let opened = Opened {
+      from: rid.clone(),
+      from_fp: rfp.clone(),
+      kind: "session_ctrl_res".into(),
+      id: "d_close_01".into(),
+      sent_at: T0,
+      seq: 1,
+      trusted: true,
+      payload: serde_json::to_value(res).unwrap(),
+    };
+    let mut g = a.lock();
+    assert!(a.handle(&mut g, &opened, T0).is_some());
+    drop(g);
+    call.join().unwrap().unwrap();
+  });
+
+  assert!(!a.rooms().unwrap().iter().any(|x| x.room == sess));
+  assert!(a.history(&HistoryParams { room: sess, before: None, limit: Some(10) }).unwrap().is_empty());
+}

@@ -2751,6 +2751,75 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.session_ctrl_rpc_full(room, op, CtrlArgs { no_sandbox, bypass, ..Default::default() })
   }
 
+  fn purge_room(&self, room: &RoomRef) -> Result<(), String> {
+    let ipc_room = tmgr_ipc::chat::RoomRef {
+      kind: match room.kind {
+        RoomKind::Manager => tmgr_ipc::chat::RoomKind::Manager,
+        RoomKind::Session => tmgr_ipc::chat::RoomKind::Session,
+      },
+      machine: room.machine.clone(),
+      session: room.session.clone(),
+    };
+    let mut g = self.lock();
+    let before_log = g.log.len();
+    g.log.retain(|e| &e.msg.room != room);
+    if g.log.len() != before_log {
+      self.mark_log();
+    }
+    if let Some(stored) = g.st.rooms.get_mut(&room.machine) {
+      let before_rooms = stored.index.rooms.len();
+      stored.index.rooms.retain(|ir| &ir.room != room);
+      if stored.index.rooms.len() != before_rooms {
+        g.rooms_persist_rev = g.rooms_persist_rev.saturating_add(1);
+      }
+    }
+    g.activities.retain(|a| a.room != ipc_room);
+    g.pending_secret_caps.retain(|(_, cap, _, _)| &cap.room != room);
+    drop(self.persist_out(g, true)?);
+    Ok(())
+  }
+
+  pub fn remove_room(&self, room: &RoomRef) -> Result<(), String> {
+    if room.kind != RoomKind::Session {
+      return Err("only agent sessions can be deleted".into());
+    }
+    if !self.owns(room) {
+      return Err("unknown room".into());
+    }
+    enum Target {
+      IndexedExited,
+      Ghost,
+      Absent,
+    }
+    let target = {
+      let g = self.lock();
+      let live_indexes = self.live_indexes(&g);
+      if let Some(ir) = live_indexes.iter().flat_map(|s| s.index.rooms.iter()).find(|ir| &ir.room == room) {
+        if ir.state.as_deref() != Some("exited") {
+          return Err("session is still active".into());
+        }
+        Target::IndexedExited
+      } else {
+        let has_log = g.log.iter().any(|e| &e.msg.room == room);
+        if !has_log {
+          Target::Absent
+        } else if live_indexes.iter().any(|s| s.index.machine == room.machine) {
+          Target::Ghost
+        } else {
+          return Err("session is not exited".into());
+        }
+      }
+    };
+    match target {
+      Target::IndexedExited => {
+        self.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Close, None)?;
+        self.purge_room(room)
+      }
+      Target::Ghost => self.purge_room(room),
+      Target::Absent => Ok(()),
+    }
+  }
+
   pub fn rename_rpc(&self, room: &RoomRef, name: &str) -> Result<(), String> {
     self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Rename, CtrlArgs { name: Some(name), ..Default::default() }).map(drop)
   }
@@ -3356,6 +3425,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::session_ctrl_rpc(self, room, op, question_id)
   }
+  fn remove_room(&self, room: &RoomRef) -> Result<(), String> {
+    RelayEngine::remove_room(self, room)
+  }
   fn lifecycle_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, no_sandbox: Option<bool>, bypass: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::lifecycle_rpc(self, room, op, no_sandbox, bypass)
   }
@@ -3556,6 +3628,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
     for r in &mut rooms {
       if r.room.kind == RoomKind::Session && indexed_machines.contains(r.room.machine.as_str()) && !indexed_rooms.contains(&&r.room) {
         r.state = Some("exited".to_owned());
+        r.can_close = true;
       }
     }
     let ts_of = |r: &RoomInfo| r.last.as_ref().map(|m| m.ts_ms).or_else(|| index_ts.iter().find(|(room, _)| *room == r.room).map(|(_, ts)| *ts));

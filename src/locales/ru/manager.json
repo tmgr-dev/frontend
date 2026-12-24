@@ -1,6 +1,10 @@
 {
 	"list": {
 		"active": "Активные ({n})",
+		"closed": "Закрытые ({n})",
+		"clearClosed": "Очистить",
+		"clearClosedHint": "Удалить все закрытые сессии в этом разделе",
+		"clearClosedAria": "Очистить все закрытые сессии ({n})",
 		"openInSeparateWindow": "Открыто в отдельном окне"
 	},
 	"activity": {
@@ -213,6 +217,11 @@
 		"unpin": "Открепить",
 		"openInWindow": "Открыть в новом окне",
 		"toggleSidebar": "Показать/скрыть список чатов"
+	},
+	"control": {
+		"clearClosedTitle": "Удалить {n} закрытых сессий?",
+		"clearClosedBody": "Все доступные для удаления закрытые сессии в этом разделе будут удалены. Это действие нельзя отменить.",
+		"confirmClearClosed": "Удалить все"
 	},
 	"silentFiles": {
 		"title": "Файлы",

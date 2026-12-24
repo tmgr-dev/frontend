@@ -7580,6 +7580,29 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 .manager .gl.gh .gplus:hover {
 	background: var(--pill, rgba(127, 127, 127, 0.15));
 }
+.manager .gl.gh .gclear {
+	padding: 2px 6px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: 0;
+	text-transform: none;
+	line-height: 1.2;
+	opacity: 0.75;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+.manager .gl.gh .gclear:hover:not(:disabled) {
+	opacity: 1;
+	background: var(--pill, rgba(127, 127, 127, 0.15));
+}
+.manager .gl.gh .gclear:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
 
 /* voice settings: talk + tts + cmd */
 .manager .vs-stack {

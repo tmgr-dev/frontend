@@ -10,8 +10,12 @@
 			:aria-busy="busy"
 			@keydown="onKey"
 		>
-			<h2 id="mgr-control-title">{{ $t(`manager.control.${mode}Title`) }}</h2>
-			<p id="mgr-control-body">{{ $t(`manager.control.${mode}Body`) }}</p>
+			<h2 id="mgr-control-title">
+				{{ $t(`manager.control.${mode}Title`, { n: count }) }}
+			</h2>
+			<p id="mgr-control-body">
+				{{ $t(`manager.control.${mode}Body`, { n: count }) }}
+			</p>
 			<p v-if="mode === 'delete'">
 				<b>{{ $t('manager.control.deleteTarget', { title }) }}</b>
 			</p>
@@ -84,13 +88,14 @@
 	const CONFIRM_KEYS = {
 		force: 'manager.control.confirmForce',
 		delete: 'manager.control.confirmDelete',
+		clearClosed: 'manager.control.confirmClearClosed',
 		resume: 'manager.control.confirmResume',
 		restart: 'manager.control.confirmRestart',
 		interrupt: 'manager.control.confirmInterrupt',
 		stop: 'manager.control.confirmStop',
 		fork: 'manager.control.confirmFork',
 	} as const;
-	const DANGER_MODES: string[] = ['stop', 'force', 'delete'];
+	const DANGER_MODES: string[] = ['stop', 'force', 'delete', 'clearClosed'];
 
 	export default defineComponent({
 		name: 'ManagerControlDialog',
@@ -100,6 +105,7 @@
 				required: true,
 			},
 			title: { type: String, default: '' },
+			count: { type: Number, default: 0 },
 			showNoSandbox: { type: Boolean, default: false },
 			showBypass: { type: Boolean, default: false },
 			noSandbox: { type: Boolean, default: false },

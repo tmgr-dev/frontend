@@ -277,10 +277,7 @@ impl ManagerBackend for CompositeBackend {
   fn remove(&self, room: &RoomRef) -> Result<(), String> {
     match self.route(room)? {
       Route::Local => self.local.remove(room),
-      Route::Relay => {
-        self.relay.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Close, None)?;
-        Ok(())
-      }
+      Route::Relay => self.relay.remove_room(room),
     }
   }
 
