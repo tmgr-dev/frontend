@@ -58,6 +58,7 @@ pub mod task;
 pub mod time;
 pub mod timer;
 pub mod today;
+pub mod transcribe;
 pub mod ui;
 pub mod usage;
 pub mod worker;

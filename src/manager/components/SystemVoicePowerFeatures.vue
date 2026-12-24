@@ -264,6 +264,54 @@
 			</p>
 		</div>
 
+		<div class="svpf-block svpf-sync-block">
+			<p class="svpf-label">
+				{{ $t('manager.systemVoice.power.sync.title') }}
+			</p>
+			<p class="hint">{{ $t('manager.systemVoice.power.sync.hint') }}</p>
+			<div class="svpf-sync-actions">
+				<button
+					type="button"
+					class="btn sm svpf-sync-now"
+					:disabled="syncing"
+					@click="syncNow(false)"
+				>
+					{{
+						syncing
+							? $t('manager.systemVoice.power.sync.syncing')
+							: $t('manager.systemVoice.power.sync.syncNow')
+					}}
+				</button>
+				<button
+					type="button"
+					class="btn sm svpf-export-json"
+					@click="exportJson"
+				>
+					{{ $t('manager.systemVoice.power.sync.exportJson') }}
+				</button>
+				<button
+					type="button"
+					class="btn sm svpf-import-json"
+					@click="triggerImport"
+				>
+					{{ $t('manager.systemVoice.power.sync.importJson') }}
+				</button>
+				<input
+					ref="importFileInput"
+					type="file"
+					accept="application/json,.json"
+					class="svpf-file-input"
+					@change="onImportFile"
+				/>
+			</div>
+			<p v-if="syncMessage" class="hint svpf-sync-status">
+				{{ syncMessage }}
+			</p>
+			<p v-if="syncError" class="mgr-error" role="alert">
+				{{ syncError }}
+			</p>
+		</div>
+
 		<p v-if="saveError" class="mgr-error" role="alert">
 			{{ $t('manager.systemVoice.saveFailed', { error: saveError }) }}
 		</p>
@@ -281,6 +329,14 @@
 		type SystemVoiceSettings,
 		type WritingMode,
 	} from '../stt/systemVoice';
+	import {
+		exportSystemVoiceJson,
+		hasPortablePatch,
+		importSystemVoiceJson,
+		markLocalPortableChange,
+		pullAndMergeSystemVoiceSettings,
+		pushSystemVoiceCloudSync,
+	} from '../stt/systemVoiceSync';
 
 	type PowerFlagKey =
 		| 'autoModesEnabled'
@@ -300,6 +356,9 @@
 				newSnippetTrigger: '',
 				newSnippetContent: '',
 				saveError: null as string | null,
+				syncing: false,
+				syncMessage: null as string | null,
+				syncError: null as string | null,
 				builtInModes: ['chat', 'code', 'formal', 'default'] as WritingMode[],
 				translateLangs: TRANSLATE_TARGET_LANGS,
 			};
@@ -314,6 +373,9 @@
 			try {
 				const status = await fetchSystemVoiceStatus();
 				this.supported = status.supported === true;
+				if (this.supported) {
+					void this.syncNow(true);
+				}
 			} catch {
 				this.supported = false;
 			}
@@ -321,11 +383,88 @@
 		methods: {
 			async save(patch: Partial<SystemVoiceSettings>): Promise<void> {
 				systemVoice.update(patch);
+				const portableChanged = hasPortablePatch(patch);
+				if (portableChanged) {
+					markLocalPortableChange();
+				}
 				this.saveError = null;
 				try {
 					await pushSystemVoiceSettings();
 				} catch (e) {
 					this.saveError = String(e);
+				}
+				if (portableChanged) {
+					void pushSystemVoiceCloudSync().catch(() => undefined);
+				}
+			},
+			async syncNow(silent: boolean = false): Promise<void> {
+				if (this.syncing) return;
+				this.syncing = true;
+				if (!silent) {
+					this.syncError = null;
+				}
+				try {
+					const res = await pullAndMergeSystemVoiceSettings();
+					if (res.status === 'pulled' || res.status === 'merged') {
+						await pushSystemVoiceSettings();
+					}
+					if (!silent) {
+						if (res.status === 'offline') {
+							this.syncMessage = this.$t(
+								'manager.systemVoice.power.sync.offline',
+							);
+						} else {
+							this.syncMessage = this.$t(
+								'manager.systemVoice.power.sync.synced',
+							);
+						}
+					}
+				} catch (e) {
+					if (!silent) {
+						this.syncError = this.$t('manager.systemVoice.power.sync.failed', {
+							error: String(e),
+						});
+					}
+				} finally {
+					this.syncing = false;
+				}
+			},
+			exportJson(): void {
+				this.syncError = null;
+				const content = exportSystemVoiceJson(systemVoice.settings);
+				const blob = new Blob([content], { type: 'application/json' });
+				const url = URL.createObjectURL(blob);
+				const a = document.createElement('a');
+				a.href = url;
+				a.download = 'tmgr-voice-settings.json';
+				document.body.appendChild(a);
+				a.click();
+				a.remove();
+				URL.revokeObjectURL(url);
+				this.syncMessage = this.$t('manager.systemVoice.power.sync.exported');
+			},
+			triggerImport(): void {
+				const input = this.$refs.importFileInput as
+					HTMLInputElement | undefined;
+				input?.click();
+			},
+			async onImportFile(event: Event): Promise<void> {
+				const input = event.target as HTMLInputElement;
+				const file = input.files?.[0];
+				input.value = '';
+				if (!file) return;
+				this.syncError = null;
+				try {
+					const text = await file.text();
+					importSystemVoiceJson(text);
+					await pushSystemVoiceSettings();
+					void pushSystemVoiceCloudSync().catch(() => undefined);
+					this.syncMessage = this.$t('manager.systemVoice.power.sync.imported');
+				} catch (e) {
+					this.syncError = this.$t(
+						'manager.systemVoice.power.sync.importFailed',
+						{ error: String(e) },
+					);
 				}
 			},
 			onFlag(key: PowerFlagKey, event: Event): void {
@@ -519,6 +658,18 @@
 		word-break: break-word;
 	}
 	.svpf-sub-toggle {
+		margin-top: 6px;
+	}
+	.svpf-sync-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 6px;
+	}
+	.svpf-file-input {
+		display: none;
+	}
+	.svpf-sync-status {
 		margin-top: 6px;
 	}
 </style>

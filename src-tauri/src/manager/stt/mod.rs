@@ -1,5 +1,7 @@
 pub mod cloud;
 pub mod denoiser_pack;
+#[cfg(unix)]
+pub mod ipc;
 pub mod llm_runtime;
 pub mod pack;
 
@@ -70,7 +72,7 @@ pub struct TranscribeResult {
   pub duration_ms: u64,
 }
 
-fn dir_of<R: Runtime>(app: &AppHandle<R>, model: ModelId) -> Result<PathBuf, String> {
+pub(super) fn dir_of<R: Runtime>(app: &AppHandle<R>, model: ModelId) -> Result<PathBuf, String> {
   app.path().app_data_dir().map(|d| pack::pack_dir(&d, model)).map_err(|e| e.to_string())
 }
 
@@ -78,7 +80,7 @@ fn denoiser_dir_of<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
   app.path().app_data_dir().map(|d| denoiser_pack::denoiser_dir(&d)).map_err(|e| e.to_string())
 }
 
-fn denoiser_installed<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
+pub(super) fn denoiser_installed<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
   if !denoiser::SUPPORTED {
     return Ok(false);
   }
@@ -87,7 +89,7 @@ fn denoiser_installed<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     || dir.join(denoiser_pack::DENOISER_FAST_OVERRIDE_FILE).is_file())
 }
 
-fn offline_denoiser_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<denoiser::OfflineDenoiser>, String> {
+pub(super) fn offline_denoiser_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<denoiser::OfflineDenoiser>, String> {
   let state = app.state::<SttState>();
   {
     let guard = state.denoiser_offline.lock().unwrap_or_else(|e| e.into_inner());
@@ -160,7 +162,7 @@ fn decode_pcm16_b64(b64: &str, sample_rate: u32) -> Result<Vec<i16>, String> {
   Ok(samples)
 }
 
-fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
+pub(super) fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
   samples.iter().map(|&s| f32::from(s) / 32768.0).collect()
 }
 
@@ -185,7 +187,7 @@ fn maybe_denoise_samples(
   }
 }
 
-fn engine_of<R: Runtime>(app: &AppHandle<R>, model: ModelId, lang: LangMode) -> Result<Arc<engine::Engine>, String> {
+pub(super) fn engine_of<R: Runtime>(app: &AppHandle<R>, model: ModelId, lang: LangMode) -> Result<Arc<engine::Engine>, String> {
   let lang = cache_lang_for(model, lang);
   let state = app.state::<SttState>();
   {

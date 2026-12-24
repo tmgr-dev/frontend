@@ -853,6 +853,10 @@ pub fn run() {
       if let Err(error) = outbox::setup(app.handle()) {
         log::error!("[outbox] failed to start: {error}");
       }
+      #[cfg(unix)]
+      if let Err(error) = manager::stt::ipc::setup(app.handle()) {
+        log::error!("[stt-ipc] failed to start: {error}");
+      }
       screens::restore_popped(app.handle());
       manager::setup(app.handle());
       if let Ok(dir) = app.path().app_data_dir() {

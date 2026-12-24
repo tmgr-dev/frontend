@@ -105,6 +105,12 @@ fn standalone(cli: &Cli) -> Option<i32> {
         Some(Command::Link {
             command: LinkCommand::Shell(args),
         }) => Some(cmd::link_shell::run(args)),
+        Some(Command::Transcribe(args)) => Some(cmd::transcribe::run(
+            args,
+            cli.json,
+            cli.no_color,
+            cli.verbose,
+        )),
         _ => None,
     }
 }
@@ -188,6 +194,7 @@ fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<Output> {
         #[cfg(unix)]
         Some(Command::Outbox { command }) => cmd::outbox::run(command),
         Some(Command::Secret { command }) => cmd::secret::run(command, cli.json),
+        Some(Command::Transcribe(_)) => Err(Error::internal("handled before the session starts")),
         Some(Command::Notify(args)) => cmd::notify::notify(ctx, args),
         Some(Command::Alarm(args)) => cmd::notify::alarm(ctx, args),
         #[cfg(feature = "runner")]
