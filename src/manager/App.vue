@@ -84,6 +84,7 @@
 					@room-action="onSidebarRoomAction"
 					@rename="onSidebarRename"
 					@toggle-pin="togglePinRoom"
+					@clear-closed="store.openClearClosed($event)"
 					@ptt-start="onSidebarPttStart"
 					@ptt-end="onSidebarPttEnd"
 				/>
@@ -688,6 +689,7 @@
 			v-else-if="store.control.open"
 			:mode="store.control.open"
 			:title="controlTitle"
+			:count="store.control.keys.length"
 			:show-no-sandbox="store.control.showNoSandbox"
 			:show-bypass="store.control.showBypass"
 			:no-sandbox="store.control.noSandbox"

@@ -278,6 +278,22 @@
 							>{{ g.closedUnread }}</span
 						>
 					</button>
+					<button
+						v-if="deletableClosedKeys(g).length > 0"
+						type="button"
+						class="gclear"
+						data-act="clear-closed"
+						:disabled="busy"
+						:title="$t('manager.list.clearClosedHint')"
+						:aria-label="
+							$t('manager.list.clearClosedAria', {
+								n: deletableClosedKeys(g).length,
+							})
+						"
+						@click.stop="$emit('clear-closed', deletableClosedKeys(g))"
+					>
+						{{ $t('manager.list.clearClosed') }}
+					</button>
 				</div>
 				<ChatListRow
 					v-for="info in list"
@@ -546,6 +562,7 @@
 			'room-action',
 			'rename',
 			'toggle-pin',
+			'clear-closed',
 			'ptt-start',
 			'ptt-end',
 		],
@@ -972,6 +989,11 @@
 				if (g.closed.some((r) => this.keyOf(r) === this.activeKey)) return;
 				this.closedOpenIds = toggleCollapsed(this.closedOpenIds, g.key);
 				saveExpandedClosed(this.closedOpenIds);
+			},
+			deletableClosedKeys(g: ChatGroup): string[] {
+				return g.closed
+					.filter((r) => roomCapabilities(r).canDelete)
+					.map((r) => roomKey(r.room));
 			},
 			keyOf(info: RoomInfo): string {
 				return roomKey(info.room);

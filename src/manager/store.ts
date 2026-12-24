@@ -238,7 +238,14 @@ const LIFECYCLE_SHOW_POLLS = 25;
 const LIFECYCLE_SHOW_WAIT_MS = 400;
 type LifecycleOp = 'resume' | 'restart' | 'fork';
 type ControlMode =
-	'force' | 'delete' | 'resume' | 'restart' | 'interrupt' | 'stop' | 'fork';
+	| 'force'
+	| 'delete'
+	| 'clearClosed'
+	| 'resume'
+	| 'restart'
+	| 'interrupt'
+	| 'stop'
+	| 'fork';
 const LIFECYCLE_FLAG = {
 	resume: 'can_resume',
 	restart: 'can_restart',
@@ -1092,6 +1099,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		control: {
 			open: null as ControlMode | null,
 			key: null as string | null,
+			keys: [] as string[],
 			busy: false,
 			error: '',
 			stillRunning: false,
@@ -3323,6 +3331,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (mode === 'resume' && info.state !== 'exited') return;
 			const inheritOpts = mode === 'resume' || mode === 'restart';
 			store.control.key = roomKey(info.room);
+			store.control.keys = [];
 			store.control.error = '';
 			store.control.stillRunning = false;
 			store.control.showNoSandbox = inheritOpts && info.no_sandbox === true;
@@ -3330,6 +3339,28 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.control.noSandbox = inheritOpts && info.no_sandbox === true;
 			store.control.bypass = inheritOpts && info.bypass === true;
 			store.control.open = mode;
+		},
+
+		openClearClosed(keys: string[]) {
+			if (store.control.busy) return;
+			const valid: string[] = [];
+			const seen = new Set<string>();
+			for (const key of keys) {
+				if (seen.has(key)) continue;
+				seen.add(key);
+				const info = store.controllable(key, false, false, true);
+				if (info && info.state === 'exited') valid.push(key);
+			}
+			if (valid.length === 0) return;
+			store.control.key = null;
+			store.control.keys = valid;
+			store.control.error = '';
+			store.control.stillRunning = false;
+			store.control.showNoSandbox = false;
+			store.control.showBypass = false;
+			store.control.noSandbox = false;
+			store.control.bypass = false;
+			store.control.open = 'clearClosed';
 		},
 
 		setControlNoSandbox(value: boolean) {
@@ -3354,6 +3385,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		async confirmControl() {
 			const mode = store.control.open;
 			if (mode === 'delete') await store.deleteActive();
+			else if (mode === 'clearClosed') await store.clearClosedConfirmed();
 			else if (mode === 'force') await store.forceStopActive();
 			else if (mode === 'resume') await store.resumeConfirmed();
 			else if (mode === 'restart') await store.restartActive();
@@ -3371,6 +3403,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		closeControl() {
 			if (store.control.busy) return;
 			store.control.open = null;
+			store.control.keys = [];
 			store.control.error = '';
 			store.control.showNoSandbox = false;
 			store.control.showBypass = false;
@@ -3457,6 +3490,60 @@ export const createManagerStore = (api: ManagerApi) => {
 				}
 				return true;
 			});
+		},
+
+		async clearClosedConfirmed() {
+			const ctl = store.control;
+			if (ctl.open !== 'clearClosed' || ctl.busy) return;
+			const targets = [...ctl.keys];
+			ctl.busy = true;
+			ctl.error = '';
+			ctl.stillRunning = false;
+			const failedKeys: string[] = [];
+			let firstError = '';
+			let activeDeleted = false;
+			try {
+				for (const key of targets) {
+					const info = store.controllable(key, false, false, true);
+					if (!info || info.state !== 'exited') continue;
+					try {
+						await api.remove(info.room);
+						store.rooms = store.rooms.filter((r) => roomKey(r.room) !== key);
+						delete store.messagesByRoom[key];
+						delete store.draftsByRoom[key];
+						savedDraftRevByRoom.delete(key);
+						draftRevByRoom.delete(key);
+						store.shownRooms.delete(key);
+						if (store.activeKey === key) {
+							activeDeleted = true;
+							store.setReply(null);
+							store.draftEpoch += 1;
+							store.draft.text = '';
+							trackedDraft = '';
+							store.draft.attachments = [];
+							store.activeKey = null;
+						}
+					} catch (e) {
+						failedKeys.push(key);
+						if (!firstError) firstError = errorText(e);
+					}
+				}
+				pruneUnusedHeldFiles();
+				revokeUnusedPreviews();
+				if (activeDeleted && !lockedRoomKey && store.rooms[0]) {
+					await store.select(roomKey(store.rooms[0].room));
+				}
+				if (failedKeys.length > 0) {
+					ctl.keys = failedKeys;
+					ctl.error = firstError;
+				} else {
+					ctl.open = null;
+					ctl.keys = [];
+				}
+			} finally {
+				ctl.busy = false;
+			}
+			await store.loadRooms().catch(() => undefined);
 		},
 
 		lifecycleRoom(key: string | null, op: LifecycleOp): RoomInfo | null {
