@@ -1,3 +1,10 @@
+## 0.9.367 — 2026-12-25
+
+- Dictation Power Pack: add Voice Snippets (`trigger → verbatim multiline/URL`), RU/EN filler cleanup & self-correction, on-the-fly translation (`translateTargetLang`), custom per-mode prompts, 1-click `+ Dictionary` from history, and fix stray template lines in `RecorderConsent.vue` (#1401).
+- Global Voice Inbox (`Control+Shift+A`): second global hotkey to create Tasks, Routines, append timestamped bullets to matching Pages, or save to Quick Notes from any app without touching the focused text field (#1402).
+- Dictation Reliability & Power Pack: fix clipboard race with 180ms settle + `NSPasteboard.changeCount` guard, add Chromium AX `Edit > Paste` fallback, silence VAD guard, target-window pinning at record-start, `Hold + Space` hands-free lock, safe `Esc` cancel, `Retry last` failed audio cache, opt-in keyboard-layout language & live pill streaming preview toggles, and macOS Accessibility `+` setup hint (#1403).
+- Local STT IPC & Cross-Mac Voice Sync: expose Desktop's installed GigaAM v4 + DPDFNet engine over local Unix socket for `tmgr transcribe <file>`, and sync portable dictionary/snippets/mode settings across Macs via TMGR `user/settings` with 1-click JSON Export/Import (#1404).
+
 ## 0.9.366 — 2026-12-24
 
 - System-Wide Voice inside TMGR Desktop: allow the global dictation hotkey to work inside TMGR Desktop itself (Manager Chat composer, task forms, comments, search inputs) while automatically suppressing it whenever an in-app voice session (Hands-Free Talk, in-app PTT, Walk Mode, or Voice Call) is active (#1398).
