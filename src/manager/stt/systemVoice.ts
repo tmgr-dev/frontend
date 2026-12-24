@@ -27,6 +27,7 @@ export interface SystemVoiceSettings {
 	aliases: string;
 	blockedApps: string[];
 	cues: boolean;
+	pauseMediaDuringDictation: boolean;
 	inputDeviceName: string;
 	dictionaryTerms: string[];
 	replacements: ReplacementRule[];
@@ -85,6 +86,7 @@ export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	aliases: '',
 	blockedApps: [],
 	cues: true,
+	pauseMediaDuringDictation: true,
 	inputDeviceName: '',
 	dictionaryTerms: [],
 	replacements: [],
@@ -194,6 +196,9 @@ export const sanitizeSystemVoiceSettings = (
 				: base.aliases,
 		blockedApps: sanitizeBlockedApps(src.blockedApps, base.blockedApps),
 		cues: isBoolean(src.cues) ? src.cues : base.cues,
+		pauseMediaDuringDictation: isBoolean(src.pauseMediaDuringDictation)
+			? src.pauseMediaDuringDictation
+			: base.pauseMediaDuringDictation,
 		inputDeviceName:
 			typeof src.inputDeviceName === 'string'
 				? src.inputDeviceName.slice(0, MAX_DEVICE_NAME_LENGTH)

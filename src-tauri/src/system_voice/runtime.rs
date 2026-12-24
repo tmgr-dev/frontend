@@ -7,8 +7,10 @@ use tauri_plugin_global_shortcut::Shortcut;
 
 use super::hotkey::{self, HotkeyEvent};
 use super::insert;
+use super::media_pause::RealMediaPause;
+use super::pill;
 use super::pipeline::{LastPaste, Timing, Worker, UNDO_WINDOW_MS};
-use super::real::{now_ms, LocalStt, RealAudio, RealServices};
+use super::real::{now_ms, LocalStt, RealAudio, RealPill, RealServices};
 use super::state::{Machine, Shared, VoiceState};
 use super::types::SystemVoiceSettings;
 use super::{capture, permission, settings, SystemVoiceStatus, STATE_EVENT};
@@ -166,6 +168,9 @@ fn set_paused<R: Runtime>(app: &AppHandle<R>, paused: bool) {
 
 pub fn setup<R: Runtime>(app: &AppHandle<R>) {
   let _ = super::insert::v_key_code();
+  if let Err(error) = pill::setup(app) {
+    log::error!("[system-voice] pill unavailable: {error}");
+  }
   let inner = inner(app);
   let handle = app.clone();
   let _ = inner.hook.set(Box::new(move || publish(&handle)));
@@ -176,8 +181,10 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     shared: inner.shared.clone(),
     last_paste: inner.last_paste.clone(),
     services: RealServices(app.clone()),
-    audio: RealAudio,
+    audio: RealAudio::new(app.clone()),
     stt: LocalStt(app.clone()),
+    media: RealMediaPause::default(),
+    pill: RealPill(app.clone()),
     timing: Timing::default(),
   };
   std::thread::spawn(move || worker.run(rx));

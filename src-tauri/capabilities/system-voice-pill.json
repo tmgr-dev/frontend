@@ -1,0 +1,7 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "system-voice-pill",
+	"description": "Floating Manul dictation pill window: receives phase and audio level events only.",
+	"windows": ["system-voice-pill"],
+	"permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

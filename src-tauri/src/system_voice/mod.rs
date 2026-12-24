@@ -4,6 +4,8 @@ pub mod appmatch;
 pub mod dictionary;
 #[cfg(any(target_os = "macos", test))]
 pub mod insert;
+pub mod media_pause;
+pub mod pill;
 #[cfg(any(target_os = "macos", test))]
 pub mod modes;
 #[cfg(any(target_os = "macos", test))]

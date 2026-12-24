@@ -7,7 +7,9 @@ use super::capture::speech_ms;
 use super::dictionary;
 use super::hotkey::HotkeyEvent;
 use super::insert::{FrontApp, InsertError};
+use super::media_pause::MediaPause;
 use super::modes;
+use super::pill::PillPhase;
 use super::router::{RouteOptions, Routed};
 use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
 use super::types::{DictEntry, SystemVoiceSettings};
@@ -136,6 +138,23 @@ pub trait Audio: Send + Sync {
 
 pub trait Stt: Send + Sync {
   fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<String, String>;
+}
+
+pub trait Pill: Send + Sync {
+  fn show(&self, phase: PillPhase, message: Option<String>);
+}
+
+struct MediaResumeGuard<'a, M: MediaPause> {
+  media: &'a M,
+  should_resume: bool,
+}
+
+impl<M: MediaPause> Drop for MediaResumeGuard<'_, M> {
+  fn drop(&mut self) {
+    if self.should_resume {
+      self.media.resume();
+    }
+  }
 }
 
 pub fn local_engine_only(engine: &str) -> Result<(), String> {
@@ -291,17 +310,19 @@ impl Default for Timing {
   }
 }
 
-pub struct Worker<S, A, T> {
+pub struct Worker<S, A, T, M, P> {
   pub settings: Arc<Mutex<SystemVoiceSettings>>,
   pub shared: Arc<Shared>,
   pub last_paste: Arc<Mutex<Option<LastPaste>>>,
   pub services: S,
   pub audio: A,
   pub stt: T,
+  pub media: M,
+  pub pill: P,
   pub timing: Timing,
 }
 
-impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
+impl<S: Services, A: Audio, T: Stt, M: MediaPause, P: Pill> Worker<S, A, T, M, P> {
   pub fn run(&self, rx: Receiver<HotkeyEvent>) {
     let mut limiter = RateLimiter::default();
     while let Ok(event) = rx.recv() {
@@ -318,6 +339,7 @@ impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
 
   fn fail(&self, reason: String, settings: &SystemVoiceSettings) {
     log::warn!("[system-voice] failed, reason length {}", reason.len());
+    self.pill.show(PillPhase::Error, Some(reason.clone()));
     if self.shared.apply(|m| m.fail(reason)) && settings.cues {
       self.audio.cue(Cue::Cancel);
     }
@@ -334,10 +356,15 @@ impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
     if !self.shared.apply(Machine::listen) {
       return;
     }
+    let _media_guard = MediaResumeGuard {
+      media: &self.media,
+      should_resume: settings.pause_media_during_dictation && self.media.pause_if_playing(),
+    };
     let take = match self.audio.start(&settings.input_device_name) {
       Ok(take) => take,
       Err(e) => return self.fail(format!("Microphone unavailable: {e}"), &settings),
     };
+    self.pill.show(PillPhase::Listening, None);
     if settings.cues {
       self.audio.cue(Cue::Start);
     }
@@ -353,6 +380,7 @@ impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
         }
         Err(RecvTimeoutError::Disconnected) => {
           take.cancel();
+          self.pill.show(PillPhase::Hidden, None);
           return;
         }
       }
@@ -360,6 +388,7 @@ impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
     if self.services.now().saturating_sub(pressed_at) < self.timing.min_hold_ms {
       take.cancel();
       self.shared.apply(|m| m.finish(None));
+      self.pill.show(PillPhase::Hidden, None);
       return;
     }
     let Some(front) = self.services.frontmost() else {
@@ -373,12 +402,19 @@ impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
     }
     log::info!("[system-voice] captured {} samples", samples.len());
     let mut stage = |stage: Stage| match stage {
-      Stage::Transcribing => self.shared.apply(Machine::transcribe),
+      Stage::Transcribing => {
+        let ok = self.shared.apply(Machine::transcribe);
+        if ok {
+          self.pill.show(PillPhase::Transcribing, None);
+        }
+        ok
+      }
       Stage::Executing => self.shared.apply(Machine::execute),
     };
     match process(&settings, front.pid, samples, &self.services, &self.stt, limiter, &mut stage) {
       Ok(Outcome::Skipped) => {
         self.shared.apply(|m| m.finish(None));
+        self.pill.show(PillPhase::Hidden, None);
       }
       Ok(Outcome::Done { command, pasted_pid }) => {
         if let Some(pid) = pasted_pid {
@@ -386,6 +422,7 @@ impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
         }
         log::info!("[system-voice] executed, command length {}", command.len());
         self.shared.apply(|m| m.finish(Some(command)));
+        self.pill.show(PillPhase::Done, None);
       }
       Err(reason) => self.fail(reason, &settings),
     }
@@ -659,13 +696,41 @@ mod tests {
     }
   }
 
+  struct FakeMedia {
+    was_playing: std::sync::atomic::AtomicBool,
+    log: Arc<Mutex<Vec<String>>>,
+  }
+
+  impl MediaPause for Arc<FakeMedia> {
+    fn pause_if_playing(&self) -> bool {
+      self.log.lock().unwrap().push("media:pause".into());
+      self.was_playing.load(Ordering::SeqCst)
+    }
+    fn resume(&self) {
+      self.log.lock().unwrap().push("media:resume".into());
+    }
+  }
+
+  struct FakePill {
+    phases: Arc<Mutex<Vec<PillPhase>>>,
+  }
+
+  impl Pill for Arc<FakePill> {
+    fn show(&self, phase: PillPhase, _message: Option<String>) {
+      self.phases.lock().unwrap().push(phase);
+    }
+  }
+
   struct Rig {
     fake: Arc<Fake>,
     log: Arc<Mutex<Vec<String>>>,
+    media: Arc<FakeMedia>,
+    media_log: Arc<Mutex<Vec<String>>>,
+    pill_phases: Arc<Mutex<Vec<PillPhase>>>,
     shared: Arc<Shared>,
     settings: Arc<Mutex<SystemVoiceSettings>>,
     last_paste: Arc<Mutex<Option<LastPaste>>>,
-    worker: Worker<Arc<Fake>, Arc<FakeAudio>, Arc<FakeStt>>,
+    worker: Worker<Arc<Fake>, Arc<FakeAudio>, Arc<FakeStt>, Arc<FakeMedia>, Arc<FakePill>>,
   }
 
   impl Audio for Arc<FakeAudio> {
@@ -686,6 +751,10 @@ mod tests {
   fn rig(routed: Routed, cap_ms: u64) -> Rig {
     let fake = Fake::new(routed);
     let log = Arc::new(Mutex::new(vec![]));
+    let media_log = Arc::new(Mutex::new(vec![]));
+    let media = Arc::new(FakeMedia { was_playing: std::sync::atomic::AtomicBool::new(false), log: media_log.clone() });
+    let pill_phases = Arc::new(Mutex::new(vec![]));
+    let pill = Arc::new(FakePill { phases: pill_phases.clone() });
     let shared = Arc::new(Shared::new(Box::new(|| {})));
     let settings = Arc::new(Mutex::new(settings(true)));
     let last_paste = Arc::new(Mutex::new(None));
@@ -696,9 +765,11 @@ mod tests {
       services: fake.clone(),
       audio: Arc::new(FakeAudio { log: log.clone(), starts: Mutex::new(VecDeque::new()) }),
       stt: Arc::new(stt("hi")),
+      media: media.clone(),
+      pill,
       timing: Timing { cap: Duration::from_millis(cap_ms), tail: Duration::ZERO, min_hold_ms: 250 },
     };
-    Rig { fake, log, shared, settings, last_paste, worker }
+    Rig { fake, log, media, media_log, pill_phases, shared, settings, last_paste, worker }
   }
 
   fn drive(rig: &Rig, events: &[HotkeyEvent]) {
@@ -791,6 +862,40 @@ mod tests {
     assert_eq!(rig.shared.state(), VoiceState::Error);
     assert!(rig.shared.with(|m| m.last_error().unwrap().contains("denied")));
     assert!(rig.fake.calls().is_empty());
+    assert_eq!(*rig.pill_phases.lock().unwrap(), vec![PillPhase::Error]);
+  }
+
+  #[test]
+  fn pill_follows_listening_transcribing_done_and_media_resumes_only_when_playing() {
+    let rig = rig(Routed::Dictate("hello".into()), 5_000);
+    rig.media.was_playing.store(true, Ordering::SeqCst);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    let fake = rig.fake.clone();
+    let releaser = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(30));
+      fake.clock.fetch_add(600, Ordering::SeqCst);
+      tx.send(HotkeyEvent::Released).unwrap();
+    });
+    rig.worker.run(rx);
+    releaser.join().unwrap();
+    assert_eq!(*rig.pill_phases.lock().unwrap(), vec![PillPhase::Listening, PillPhase::Transcribing, PillPhase::Done]);
+    assert_eq!(*rig.media_log.lock().unwrap(), vec!["media:pause", "media:resume"]);
+  }
+
+  #[test]
+  fn media_is_not_resumed_when_nothing_was_playing_and_skipped_when_setting_off() {
+    let rig_idle = rig(Routed::Dictate("hello".into()), 5_000);
+    rig_idle.media.was_playing.store(false, Ordering::SeqCst);
+    drive(&rig_idle, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
+    assert_eq!(*rig_idle.media_log.lock().unwrap(), vec!["media:pause"]);
+    assert_eq!(*rig_idle.pill_phases.lock().unwrap(), vec![PillPhase::Listening, PillPhase::Hidden]);
+
+    let rig_off = rig(Routed::Dictate("hello".into()), 5_000);
+    rig_off.media.was_playing.store(true, Ordering::SeqCst);
+    rig_off.settings.lock().unwrap().pause_media_during_dictation = false;
+    drive(&rig_off, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
+    assert!(rig_off.media_log.lock().unwrap().is_empty());
   }
 
   #[test]

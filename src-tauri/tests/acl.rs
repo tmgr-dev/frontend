@@ -1128,8 +1128,9 @@ fn system_voice_commands_are_allowed_for_main_and_manager_only() {
     for child in ["decisions", "outbox", "terminal"] {
       assert!(denied(child, cmd), "{cmd} on child {child}");
     }
-    for label in ["task-1", "page-1", "decisions", "quick-add", "popover"] {
+    for label in ["task-1", "page-1", "decisions", "quick-add", "popover", "system-voice-pill"] {
       assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
     }
   }
+  assert!(call("system-voice-pill", "local_db_select").unwrap_err().contains("not allowed on window"));
 }

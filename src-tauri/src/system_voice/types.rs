@@ -31,6 +31,10 @@ pub struct AppModeOverride {
   pub mode: WritingMode,
 }
 
+fn default_true() -> bool {
+  true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SystemVoiceSettings {
@@ -41,6 +45,8 @@ pub struct SystemVoiceSettings {
   pub aliases: String,
   pub blocked_apps: Vec<String>,
   pub cues: bool,
+  #[serde(default = "default_true")]
+  pub pause_media_during_dictation: bool,
   pub input_device_name: String,
   pub dictionary: Vec<DictEntry>,
   pub send_phrases: Vec<String>,
@@ -63,6 +69,7 @@ impl Default for SystemVoiceSettings {
       aliases: String::new(),
       blocked_apps: Vec::new(),
       cues: true,
+      pause_media_during_dictation: true,
       input_device_name: String::new(),
       dictionary: Vec::new(),
       send_phrases: Vec::new(),

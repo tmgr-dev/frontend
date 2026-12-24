@@ -75,6 +75,16 @@ pub fn input_device_names() -> Vec<String> {
   names
 }
 
+pub type LevelCallback = Arc<dyn Fn(f32) + Send + Sync>;
+
+pub fn normalized_rms(mono: &[f32]) -> f32 {
+  if mono.is_empty() {
+    return 0.0;
+  }
+  let rms = (mono.iter().map(|&s| s * s).sum::<f32>() / mono.len() as f32).sqrt();
+  (rms * 6.0).clamp(0.0, 1.0)
+}
+
 pub struct Recording {
   stream: cpal::Stream,
   buffer: Arc<Mutex<Vec<f32>>>,
@@ -82,7 +92,7 @@ pub struct Recording {
 }
 
 impl Recording {
-  pub fn start(device_name: &str) -> Result<Self, String> {
+  pub fn start_with_level(device_name: &str, on_level: Option<LevelCallback>) -> Result<Self, String> {
     let host = cpal::default_host();
     let named = (!device_name.is_empty())
       .then(|| host.input_devices().ok())
@@ -95,10 +105,11 @@ impl Recording {
     let config = supported.config();
     let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
     let max = rate as usize * MAX_BUFFER_SECONDS;
+    let emit_every = (rate as usize / 20).max(1);
     let stream = match supported.sample_format() {
-      SampleFormat::F32 => build::<f32>(&device, &config, channels, max, &buffer),
-      SampleFormat::I16 => build::<i16>(&device, &config, channels, max, &buffer),
-      SampleFormat::U16 => build::<u16>(&device, &config, channels, max, &buffer),
+      SampleFormat::F32 => build::<f32>(&device, &config, channels, max, emit_every, &buffer, on_level),
+      SampleFormat::I16 => build::<i16>(&device, &config, channels, max, emit_every, &buffer, on_level),
+      SampleFormat::U16 => build::<u16>(&device, &config, channels, max, emit_every, &buffer, on_level),
       other => Err(format!("unsupported microphone format: {other:?}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -121,18 +132,31 @@ fn build<T: SizedSample + Send + 'static>(
   config: &cpal::StreamConfig,
   channels: usize,
   max: usize,
+  emit_every: usize,
   buffer: &Arc<Mutex<Vec<f32>>>,
+  on_level: Option<LevelCallback>,
 ) -> Result<cpal::Stream, String>
 where
   f32: cpal::FromSample<T>,
 {
   let sink = buffer.clone();
+  let mut since_emit: usize = 0;
+  let mut peak: f32 = 0.0;
   device
     .build_input_stream(
       config,
       move |data: &[T], _| {
         let floats: Vec<f32> = data.iter().map(|s| s.to_sample::<f32>()).collect();
         let mono = downmix_mono(&floats, channels);
+        if let Some(cb) = &on_level {
+          peak = peak.max(normalized_rms(&mono));
+          since_emit += mono.len();
+          if since_emit >= emit_every {
+            cb(peak);
+            peak = 0.0;
+            since_emit = 0;
+          }
+        }
         let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() < max {
           guard.extend_from_slice(&mono);
