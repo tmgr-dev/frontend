@@ -288,6 +288,7 @@
 		"sttModelSmall": "Whisper Small (~375 МБ) — хорошее качество",
 		"sttModelMedium": "Whisper Medium (~946 МБ) — высокая точность",
 		"sttModelTurbo": "Whisper large-v3-turbo (~1.04 ГБ) — лучшее качество для RU + EN",
+		"sttModelGigaam": "GigaAM v4 (~236 МБ) — быстрое офлайн-распознавание RU + IT-термины и пунктуация",
 		"sttApiKey": "API-ключ",
 		"sttApiKeyOptional": "Необязательно (пусто для локального LAN/Spark сервера)",
 		"sttApiKeySaved": "Сохранён в связке ключей (введите новый для замены)",

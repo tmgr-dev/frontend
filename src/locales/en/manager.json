@@ -968,6 +968,7 @@
 		"sttModelSmall": "Whisper Small (~375 MB) — good quality",
 		"sttModelMedium": "Whisper Medium (~946 MB) — high accuracy",
 		"sttModelTurbo": "Whisper large-v3-turbo (~1.04 GB) — best quality for RU + EN",
+		"sttModelGigaam": "GigaAM v4 (~236 MB) — fast offline Russian + IT terms with punctuation",
 		"sttApiKey": "API key",
 		"sttApiKeyOptional": "Optional (leave blank for private LAN/Spark servers)",
 		"sttApiKeySaved": "Saved in keychain (enter new value to replace)",
@@ -1025,14 +1026,16 @@
 				"base": "Whisper Base",
 				"small": "Whisper Small",
 				"medium": "Whisper Medium",
-				"turbo": "Whisper large-v3-turbo"
+				"turbo": "Whisper large-v3-turbo",
+				"gigaam": "GigaAM v4 (Russian + IT, offline)"
 			},
 			"modelHint": {
 				"tiny": "Fastest, basic quality",
 				"base": "Fast, balanced",
 				"small": "Good quality",
 				"medium": "High accuracy",
-				"turbo": "Best for Russian and English"
+				"turbo": "Best for Russian and English",
+				"gigaam": "Fast offline Russian + English IT terms, punctuation"
 			},
 			"useModel": "Use {model}",
 			"deleteModel": "Delete {model}",

@@ -13,10 +13,18 @@ pub enum ModelId {
   Small,
   Medium,
   Turbo,
+  GigaAm,
 }
 
 impl ModelId {
-  pub const ALL: [Self; 5] = [Self::Tiny, Self::Base, Self::Small, Self::Medium, Self::Turbo];
+  pub const ALL: [Self; 6] = [
+    Self::Tiny,
+    Self::Base,
+    Self::Small,
+    Self::Medium,
+    Self::Turbo,
+    Self::GigaAm,
+  ];
 
   pub fn parse(code: Option<&str>) -> Result<Self, String> {
     match code {
@@ -25,6 +33,7 @@ impl ModelId {
       Some("small") => Ok(Self::Small),
       Some("medium") => Ok(Self::Medium),
       Some("turbo") => Ok(Self::Turbo),
+      Some("gigaam") => Ok(Self::GigaAm),
       Some(other) => Err(format!("unknown speech model: {other}")),
     }
   }
@@ -36,6 +45,7 @@ impl ModelId {
       Self::Small => "small",
       Self::Medium => "medium",
       Self::Turbo => "turbo",
+      Self::GigaAm => "gigaam",
     }
   }
 
@@ -46,6 +56,7 @@ impl ModelId {
       Self::Small => "Whisper Small (multilingual)",
       Self::Medium => "Whisper Medium (multilingual)",
       Self::Turbo => "Whisper large-v3-turbo (multilingual)",
+      Self::GigaAm => "GigaAM v4 (Russian + IT, offline)",
     }
   }
 }
@@ -56,12 +67,25 @@ pub struct PackFile {
   pub size: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PackKind {
+  Whisper {
+    encoder: &'static str,
+    decoder: &'static str,
+    tokens: &'static str,
+  },
+  NemoTransducer {
+    encoder: &'static str,
+    decoder: &'static str,
+    joiner: &'static str,
+    tokens: &'static str,
+  },
+}
+
 pub struct PackSpec {
   pub id: &'static str,
   pub base_url: &'static str,
-  pub encoder: &'static str,
-  pub decoder: &'static str,
-  pub tokens: &'static str,
+  pub kind: PackKind,
   pub files: &'static [PackFile],
 }
 
@@ -72,52 +96,75 @@ pub fn spec(model: ModelId) -> &'static PackSpec {
     ModelId::Small => &SMALL_SPEC,
     ModelId::Medium => &MEDIUM_SPEC,
     ModelId::Turbo => &TURBO_SPEC,
+    ModelId::GigaAm => &GIGAAM_SPEC,
   }
 }
 
 static TINY_SPEC: PackSpec = PackSpec {
   id: "whisper-tiny-int8-1",
   base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main",
-  encoder: "tiny-encoder.int8.onnx",
-  decoder: "tiny-decoder.int8.onnx",
-  tokens: "tiny-tokens.txt",
+  kind: PackKind::Whisper {
+    encoder: "tiny-encoder.int8.onnx",
+    decoder: "tiny-decoder.int8.onnx",
+    tokens: "tiny-tokens.txt",
+  },
   files: &TINY_FILES,
 };
 
 static BASE_SPEC: PackSpec = PackSpec {
   id: "whisper-base-int8-1",
   base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main",
-  encoder: "base-encoder.int8.onnx",
-  decoder: "base-decoder.int8.onnx",
-  tokens: "base-tokens.txt",
+  kind: PackKind::Whisper {
+    encoder: "base-encoder.int8.onnx",
+    decoder: "base-decoder.int8.onnx",
+    tokens: "base-tokens.txt",
+  },
   files: &BASE_FILES,
 };
 
 static SMALL_SPEC: PackSpec = PackSpec {
   id: "whisper-small-int8-1",
   base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main",
-  encoder: "small-encoder.int8.onnx",
-  decoder: "small-decoder.int8.onnx",
-  tokens: "small-tokens.txt",
+  kind: PackKind::Whisper {
+    encoder: "small-encoder.int8.onnx",
+    decoder: "small-decoder.int8.onnx",
+    tokens: "small-tokens.txt",
+  },
   files: &SMALL_FILES,
 };
 
 static MEDIUM_SPEC: PackSpec = PackSpec {
   id: "whisper-medium-int8-1",
   base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-medium/resolve/main",
-  encoder: "medium-encoder.int8.onnx",
-  decoder: "medium-decoder.int8.onnx",
-  tokens: "medium-tokens.txt",
+  kind: PackKind::Whisper {
+    encoder: "medium-encoder.int8.onnx",
+    decoder: "medium-decoder.int8.onnx",
+    tokens: "medium-tokens.txt",
+  },
   files: &MEDIUM_FILES,
 };
 
 static TURBO_SPEC: PackSpec = PackSpec {
   id: "whisper-turbo-int8-1",
   base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/main",
-  encoder: "turbo-encoder.int8.onnx",
-  decoder: "turbo-decoder.int8.onnx",
-  tokens: "turbo-tokens.txt",
+  kind: PackKind::Whisper {
+    encoder: "turbo-encoder.int8.onnx",
+    decoder: "turbo-decoder.int8.onnx",
+    tokens: "turbo-tokens.txt",
+  },
   files: &TURBO_FILES,
+};
+
+static GIGAAM_SPEC: PackSpec = PackSpec {
+  id: "gigaam-v4-ru-en-int8-1",
+  base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/resolve/main",
+  kind: PackKind::NemoTransducer {
+    encoder: "encoder.int8.onnx",
+    decoder: "decoder.onnx",
+    joiner: "joiner.onnx",
+    tokens: "tokens.txt",
+  },
+  files: &GIGAAM_FILES,
 };
 
 pub const TINY_FILES: [PackFile; 3] = [
@@ -207,6 +254,29 @@ pub const TURBO_FILES: [PackFile; 3] = [
     name: "turbo-tokens.txt",
     sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
     size: 816_730,
+  },
+];
+
+pub const GIGAAM_FILES: [PackFile; 4] = [
+  PackFile {
+    name: "encoder.int8.onnx",
+    sha256: "fb46dc31e87e4984dae9a2505dceb2cb9bf7b45dc12992dd09425dc0a773ce9d",
+    size: 240_077_125,
+  },
+  PackFile {
+    name: "decoder.onnx",
+    sha256: "af4b2b18119edd8886f7f1707e425fdf6d33b04fecee10694946c097b75073d2",
+    size: 4_600_143,
+  },
+  PackFile {
+    name: "joiner.onnx",
+    sha256: "5dd00da87105cefba92ee239a04d6e1fdb8b22c3e8240223aa435da732828aee",
+    size: 2_712_927,
+  },
+  PackFile {
+    name: "tokens.txt",
+    sha256: "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+    size: 9_982,
   },
 ];
 
@@ -491,15 +561,37 @@ mod tests {
 
   #[test]
   fn pinned_manifests_are_valid_multilingual_packs() {
-    assert_eq!(ModelId::ALL, [ModelId::Tiny, ModelId::Base, ModelId::Small, ModelId::Medium, ModelId::Turbo]);
+    assert_eq!(
+      ModelId::ALL,
+      [
+        ModelId::Tiny,
+        ModelId::Base,
+        ModelId::Small,
+        ModelId::Medium,
+        ModelId::Turbo,
+        ModelId::GigaAm,
+      ]
+    );
     for model in ModelId::ALL {
       let s = spec(model);
-      assert_eq!(s.files.len(), 3);
       assert!(s.files.iter().all(|f| f.sha256.len() == 64 && f.sha256.bytes().all(|b| b.is_ascii_hexdigit()) && f.size > 0));
-      assert!(s.files.iter().any(|f| f.name == s.encoder));
-      assert!(s.files.iter().any(|f| f.name == s.decoder));
-      assert!(s.files.iter().any(|f| f.name == s.tokens));
-      assert!(s.base_url.starts_with("https://huggingface.co/csukuangfj/sherpa-onnx-whisper-"));
+      match s.kind {
+        PackKind::Whisper { encoder, decoder, tokens } => {
+          assert_eq!(s.files.len(), 3);
+          assert!(s.files.iter().any(|f| f.name == encoder));
+          assert!(s.files.iter().any(|f| f.name == decoder));
+          assert!(s.files.iter().any(|f| f.name == tokens));
+          assert!(s.base_url.starts_with("https://huggingface.co/csukuangfj/sherpa-onnx-whisper-"));
+        }
+        PackKind::NemoTransducer { encoder, decoder, joiner, tokens } => {
+          assert_eq!(s.files.len(), 4);
+          assert!(s.files.iter().any(|f| f.name == encoder));
+          assert!(s.files.iter().any(|f| f.name == decoder));
+          assert!(s.files.iter().any(|f| f.name == joiner));
+          assert!(s.files.iter().any(|f| f.name == tokens));
+          assert!(s.base_url.starts_with("https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-"));
+        }
+      }
       assert!(!s.id.contains(".en"));
       assert!(total_size(s.files) > 0);
     }
@@ -520,11 +612,35 @@ mod tests {
       assert_eq!(parsed.code(), code);
       let s = spec(parsed);
       assert_eq!(s.id, id);
-      assert_eq!(s.encoder, format!("{prefix}-encoder.int8.onnx"));
-      assert_eq!(s.decoder, format!("{prefix}-decoder.int8.onnx"));
-      assert_eq!(s.tokens, format!("{prefix}-tokens.txt"));
+      assert_eq!(
+        s.kind,
+        PackKind::Whisper {
+          encoder: s.files[0].name,
+          decoder: s.files[1].name,
+          tokens: s.files[2].name,
+        }
+      );
+      assert_eq!(s.files[0].name, format!("{prefix}-encoder.int8.onnx"));
+      assert_eq!(s.files[1].name, format!("{prefix}-decoder.int8.onnx"));
+      assert_eq!(s.files[2].name, format!("{prefix}-tokens.txt"));
       assert_eq!(s.base_url, format!("https://huggingface.co/csukuangfj/sherpa-onnx-whisper-{prefix}/resolve/main"));
     }
+    let gigaam = ModelId::parse(Some("gigaam")).unwrap();
+    assert_eq!(gigaam, ModelId::GigaAm);
+    assert_eq!(gigaam.code(), "gigaam");
+    assert!(gigaam.label().contains("GigaAM"));
+    let gs = spec(gigaam);
+    assert_eq!(gs.id, "gigaam-v4-ru-en-int8-1");
+    assert_eq!(
+      gs.kind,
+      PackKind::NemoTransducer {
+        encoder: "encoder.int8.onnx",
+        decoder: "decoder.onnx",
+        joiner: "joiner.onnx",
+        tokens: "tokens.txt",
+      }
+    );
+    assert_eq!(total_size(gs.files), 247_400_177);
     assert!(ModelId::parse(Some("large-v3")).is_err());
   }
 }
