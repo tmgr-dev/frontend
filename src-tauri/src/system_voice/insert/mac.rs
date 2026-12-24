@@ -79,6 +79,7 @@ pub fn frontmost() -> Option<FrontApp> {
   Some(FrontApp {
     pid: app.processIdentifier(),
     bundle_id: app.bundleIdentifier().map(|b| b.to_string()).unwrap_or_default(),
+    app_name: app.localizedName().map(|n| n.to_string()).unwrap_or_default(),
   })
 }
 
@@ -93,24 +94,45 @@ fn ax_string(element: CFTypeRef, attribute: &str) -> Option<String> {
   value.downcast::<CFString>().map(|s| s.to_string())
 }
 
-pub fn focused_element_is_secure() -> bool {
+fn ax_focused_element() -> Option<CFType> {
   unsafe {
     let system = AXUIElementCreateSystemWide();
     if system.is_null() {
-      return false;
+      return None;
     }
     let attr = CFString::from_static_string("AXFocusedUIElement");
     let mut focused: CFTypeRef = std::ptr::null();
     let err = AXUIElementCopyAttributeValue(system, attr.as_concrete_TypeRef(), &mut focused);
     CFRelease(system);
     if err != 0 || focused.is_null() {
-      return false;
+      return None;
     }
-    let focused = CFType::wrap_under_create_rule(focused);
-    let element = focused.as_CFTypeRef();
-    ax_string(element, "AXRole").as_deref() == Some("AXTextField")
-      && ax_string(element, "AXSubrole").as_deref() == Some("AXSecureTextField")
+    Some(CFType::wrap_under_create_rule(focused))
   }
+}
+
+pub fn focused_element_is_secure() -> bool {
+  let Some(focused) = ax_focused_element() else {
+    return false;
+  };
+  let element = focused.as_CFTypeRef();
+  ax_string(element, "AXRole").as_deref() == Some("AXTextField")
+    && ax_string(element, "AXSubrole").as_deref() == Some("AXSecureTextField")
+}
+
+pub fn selected_text() -> Option<String> {
+  if !accessibility_trusted() {
+    return None;
+  }
+  if (unsafe { IsSecureEventInputEnabled() }) || focused_element_is_secure() {
+    return None;
+  }
+  let focused = ax_focused_element()?;
+  let text = ax_string(focused.as_CFTypeRef(), "AXSelectedText")?;
+  if text.trim().is_empty() {
+    return None;
+  }
+  Some(text.chars().take(super::MAX_CHARS).collect())
 }
 
 struct MacSystem;

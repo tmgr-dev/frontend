@@ -7,6 +7,18 @@ import { sttSettings } from './talkMode';
 import { talkV4 } from './talkV4Settings';
 import { parseDictionary, type DictionaryEntry } from './textPipeline';
 
+export interface ReplacementRule {
+	from: string;
+	to: string;
+}
+
+export type WritingMode = 'default' | 'chat' | 'code' | 'formal';
+
+export interface AppModeOverride {
+	app: string;
+	mode: WritingMode;
+}
+
 export interface SystemVoiceSettings {
 	enabled: boolean;
 	hotkey: string;
@@ -16,6 +28,11 @@ export interface SystemVoiceSettings {
 	blockedApps: string[];
 	cues: boolean;
 	inputDeviceName: string;
+	dictionaryTerms: string[];
+	replacements: ReplacementRule[];
+	autoModesEnabled: boolean;
+	appModeOverrides: AppModeOverride[];
+	selectedTextRewriteEnabled: boolean;
 }
 
 export interface SystemVoiceSnapshot extends SystemVoiceSettings {
@@ -49,6 +66,16 @@ const MAX_HOTKEY_LENGTH = 64;
 const MAX_ALIASES_LENGTH = 4_000;
 const MAX_BLOCKED_APPS = 50;
 const MAX_DEVICE_NAME_LENGTH = 256;
+const MAX_DICTIONARY_TERMS = 500;
+const MAX_REPLACEMENTS = 500;
+const MAX_MODE_OVERRIDES = 200;
+const MAX_FIELD_LENGTH = 200;
+const WRITING_MODES: ReadonlySet<WritingMode> = new Set([
+	'default',
+	'chat',
+	'code',
+	'formal',
+]);
 
 export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	enabled: false,
@@ -59,10 +86,18 @@ export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	blockedApps: [],
 	cues: true,
 	inputDeviceName: '',
+	dictionaryTerms: [],
+	replacements: [],
+	autoModesEnabled: true,
+	appModeOverrides: [],
+	selectedTextRewriteEnabled: true,
 });
 
 const isBoolean = (value: unknown): value is boolean =>
 	typeof value === 'boolean';
+
+const isWritingMode = (value: unknown): value is WritingMode =>
+	typeof value === 'string' && WRITING_MODES.has(value as WritingMode);
 
 const sanitizeHotkey = (value: unknown, fallback: string): string => {
 	if (typeof value !== 'string') return fallback;
@@ -79,6 +114,63 @@ const sanitizeBlockedApps = (value: unknown, fallback: string[]): string[] => {
 		.map((item) => item.trim())
 		.filter((item) => item !== '')
 		.slice(0, MAX_BLOCKED_APPS);
+};
+
+const sanitizeDictionaryTerms = (
+	value: unknown,
+	fallback: string[],
+): string[] => {
+	if (!Array.isArray(value)) return fallback;
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const item of value) {
+		if (typeof item !== 'string') continue;
+		const term = item.trim().slice(0, MAX_FIELD_LENGTH);
+		if (!term) continue;
+		const key = term.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(term);
+		if (out.length >= MAX_DICTIONARY_TERMS) break;
+	}
+	return out;
+};
+
+const sanitizeReplacements = (
+	value: unknown,
+	fallback: ReplacementRule[],
+): ReplacementRule[] => {
+	if (!Array.isArray(value)) return fallback;
+	const out: ReplacementRule[] = [];
+	for (const item of value) {
+		if (!item || typeof item !== 'object') continue;
+		const rec = item as Partial<Record<keyof ReplacementRule, unknown>>;
+		if (typeof rec.from !== 'string' || typeof rec.to !== 'string') continue;
+		const from = rec.from.trim().slice(0, MAX_FIELD_LENGTH);
+		if (!from) continue;
+		const to = rec.to.slice(0, MAX_FIELD_LENGTH);
+		out.push({ from, to });
+		if (out.length >= MAX_REPLACEMENTS) break;
+	}
+	return out;
+};
+
+const sanitizeAppModeOverrides = (
+	value: unknown,
+	fallback: AppModeOverride[],
+): AppModeOverride[] => {
+	if (!Array.isArray(value)) return fallback;
+	const out: AppModeOverride[] = [];
+	for (const item of value) {
+		if (!item || typeof item !== 'object') continue;
+		const rec = item as Partial<Record<keyof AppModeOverride, unknown>>;
+		if (typeof rec.app !== 'string' || !isWritingMode(rec.mode)) continue;
+		const app = rec.app.trim().slice(0, MAX_FIELD_LENGTH);
+		if (!app) continue;
+		out.push({ app, mode: rec.mode });
+		if (out.length >= MAX_MODE_OVERRIDES) break;
+	}
+	return out;
 };
 
 export const sanitizeSystemVoiceSettings = (
@@ -106,6 +198,21 @@ export const sanitizeSystemVoiceSettings = (
 			typeof src.inputDeviceName === 'string'
 				? src.inputDeviceName.slice(0, MAX_DEVICE_NAME_LENGTH)
 				: base.inputDeviceName,
+		dictionaryTerms: sanitizeDictionaryTerms(
+			src.dictionaryTerms,
+			base.dictionaryTerms,
+		),
+		replacements: sanitizeReplacements(src.replacements, base.replacements),
+		autoModesEnabled: isBoolean(src.autoModesEnabled)
+			? src.autoModesEnabled
+			: base.autoModesEnabled,
+		appModeOverrides: sanitizeAppModeOverrides(
+			src.appModeOverrides,
+			base.appModeOverrides,
+		),
+		selectedTextRewriteEnabled: isBoolean(src.selectedTextRewriteEnabled)
+			? src.selectedTextRewriteEnabled
+			: base.selectedTextRewriteEnabled,
 	};
 };
 
@@ -143,6 +250,11 @@ export const canEnableSystemVoice = (
 export const buildSystemVoiceSnapshot = (): SystemVoiceSnapshot => ({
 	...systemVoice.settings,
 	blockedApps: [...systemVoice.settings.blockedApps],
+	dictionaryTerms: [...systemVoice.settings.dictionaryTerms],
+	replacements: systemVoice.settings.replacements.map((r) => ({ ...r })),
+	appModeOverrides: systemVoice.settings.appModeOverrides.map((o) => ({
+		...o,
+	})),
 	dictionary: parseDictionary(talkV4.settings.dictionary),
 	sendPhrases: parseCustomPhrases(sttSettings.settings.sendPhrases),
 });

@@ -1616,6 +1616,44 @@
 		"lastCommand": "Last command: {command}",
 		"lastError": "Last error: {error}",
 		"privacyNote": "Audio stays on this device and works only while TMGR runs. Start TMGR at login to keep it available.",
-		"saveFailed": "Could not apply the settings: {error}"
+		"saveFailed": "Could not apply the settings: {error}",
+		"power": {
+			"title": "Smart dictation & context",
+			"add": "Add",
+			"remove": "Remove",
+			"dictionaryTitle": "Personal dictionary",
+			"dictionaryHint": "Custom IT terms, product names, and people. Sent to speech recognition and Voice LLM so spelling stays accurate.",
+			"dictionaryPlaceholder": "TMGR, Hetzner, Infisical, R2DBC...",
+			"replacementsTitle": "Smart replacements",
+			"replacementsHint": "Case-insensitive whole-word replacements applied automatically after transcription (e.g. manul → Manul, dash → —).",
+			"replacementFromPlaceholder": "Spoken phrase",
+			"replacementToPlaceholder": "Replacement text",
+			"autoModesTitle": "Context-aware app modes",
+			"autoModesHint": "Automatically adjusts Voice LLM cleanup style based on the active app.",
+			"modes": {
+				"chat": {
+					"name": "Chat",
+					"apps": "Telegram, Slack, Discord, WhatsApp, Messages",
+					"desc": "Concise, natural conversational tone."
+				},
+				"code": {
+					"name": "Code",
+					"apps": "Cursor, VS Code, Zed, Xcode, Terminal, iTerm2, Ghostty, Warp",
+					"desc": "Preserves technical terms and identifiers; avoids trailing periods on short commands."
+				},
+				"formal": {
+					"name": "Formal",
+					"apps": "Mail, Spark, Gmail, Jira, Linear, Notion",
+					"desc": "Clear, well-punctuated professional prose."
+				},
+				"default": {
+					"name": "Default",
+					"apps": "All other apps",
+					"desc": "Balanced punctuation and light cleanup."
+				}
+			},
+			"selectedRewriteTitle": "Rewrite selected text by voice",
+			"selectedRewriteHint": "Select text in any app → hold the hotkey → say \"translate / shorten / make formal\" to rewrite it in place (uses Voice LLM)."
+		}
 	}
 }

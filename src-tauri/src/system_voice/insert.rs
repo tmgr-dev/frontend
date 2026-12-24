@@ -22,9 +22,10 @@ pub enum InsertError {
 pub struct FrontApp {
   pub pid: i32,
   pub bundle_id: String,
+  pub app_name: String,
 }
 
-const MAX_CHARS: usize = 8000;
+pub(crate) const MAX_CHARS: usize = 8000;
 const MODIFIER_WAIT: Duration = Duration::from_millis(600);
 const PASTE_MIN: Duration = Duration::from_millis(150);
 const PASTE_MAX: Duration = Duration::from_millis(400);
@@ -193,7 +194,7 @@ pub(crate) fn undo_with(
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-  accessibility_trusted, frontmost, paste_text, press_enter, request_accessibility, undo_paste, v_key_code,
+  accessibility_trusted, frontmost, paste_text, press_enter, request_accessibility, selected_text, undo_paste, v_key_code,
 };
 
 #[cfg(test)]
@@ -224,6 +225,7 @@ mod tests {
       front: Some(FrontApp {
         pid: 42,
         bundle_id: "com.example.app".into(),
+        app_name: "Example".into(),
       }),
       modifiers_clear: true,
       steal_clipboard_on_post: false,
@@ -428,6 +430,7 @@ mod tests {
         Some(FrontApp {
           pid,
           bundle_id: "x".into(),
+          app_name: "X".into(),
         })
       }
       fn sleep(&mut self, d: Duration) {

@@ -641,6 +641,44 @@
 		"lastCommand": "Последняя команда: {command}",
 		"lastError": "Последняя ошибка: {error}",
 		"privacyNote": "Аудио остаётся на этом устройстве и работает только пока запущен TMGR. Запускайте TMGR при входе в систему, чтобы он был доступен.",
-		"saveFailed": "Не удалось применить настройки: {error}"
+		"saveFailed": "Не удалось применить настройки: {error}",
+		"power": {
+			"title": "Умная диктовка и контекст",
+			"add": "Добавить",
+			"remove": "Удалить",
+			"dictionaryTitle": "Личный словарь",
+			"dictionaryHint": "IT-термины, названия сервисов и имена коллег. Передаются в распознавание и Voice LLM для точного написания.",
+			"dictionaryPlaceholder": "TMGR, Hetzner, Infisical, R2DBC...",
+			"replacementsTitle": "Умные автозамены",
+			"replacementsHint": "Точные замены целых слов и фраз без учёта регистра после расшифровки (например, манул → Manul, тире → —).",
+			"replacementFromPlaceholder": "Что сказали",
+			"replacementToPlaceholder": "На что заменить",
+			"autoModesTitle": "Контекстные режимы по приложению",
+			"autoModesHint": "Автоматически подбирает стиль обработки Voice LLM под активное приложение.",
+			"modes": {
+				"chat": {
+					"name": "Чат",
+					"apps": "Telegram, Slack, Discord, WhatsApp, Сообщения",
+					"desc": "Краткий, живой разговорный стиль."
+				},
+				"code": {
+					"name": "Код",
+					"apps": "Cursor, VS Code, Zed, Xcode, Terminal, iTerm2, Ghostty, Warp",
+					"desc": "Сохраняет IT-термины и идентификаторы, без лишних точек в конце коротких команд."
+				},
+				"formal": {
+					"name": "Деловой",
+					"apps": "Mail, Spark, Gmail, Jira, Linear, Notion",
+					"desc": "Чёткий деловой текст с аккуратной пунктуацией."
+				},
+				"default": {
+					"name": "Обычный",
+					"apps": "Остальные приложения",
+					"desc": "Сбалансированная пунктуация и лёгкая чистка."
+				}
+			},
+			"selectedRewriteTitle": "Редактировать выделенный текст голосом",
+			"selectedRewriteHint": "Выделите текст в любой аппке → зажмите хоткей → скажите «переведи / сократи / сделай вежливее» (работает через Voice LLM)."
+		}
 	}
 }

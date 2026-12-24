@@ -28,6 +28,11 @@ describe('system voice settings defaults', () => {
 			blockedApps: [],
 			cues: true,
 			inputDeviceName: '',
+			dictionaryTerms: [],
+			replacements: [],
+			autoModesEnabled: true,
+			appModeOverrides: [],
+			selectedTextRewriteEnabled: true,
 		});
 	});
 
@@ -52,6 +57,11 @@ describe('sanitizeSystemVoiceSettings', () => {
 			blockedApps: ['com.apple.Terminal'],
 			cues: false,
 			inputDeviceName: 'MacBook Pro Microphone',
+			dictionaryTerms: ['TMGR', 'Hetzner', 'tmgr'],
+			replacements: [{ from: 'манул', to: 'Manul' }],
+			autoModesEnabled: false,
+			appModeOverrides: [{ app: 'ru.keepcoder.Telegram', mode: 'formal' }],
+			selectedTextRewriteEnabled: false,
 		});
 		expect(out).toEqual({
 			enabled: true,
@@ -62,6 +72,11 @@ describe('sanitizeSystemVoiceSettings', () => {
 			blockedApps: ['com.apple.Terminal'],
 			cues: false,
 			inputDeviceName: 'MacBook Pro Microphone',
+			dictionaryTerms: ['TMGR', 'Hetzner'],
+			replacements: [{ from: 'манул', to: 'Manul' }],
+			autoModesEnabled: false,
+			appModeOverrides: [{ app: 'ru.keepcoder.Telegram', mode: 'formal' }],
+			selectedTextRewriteEnabled: false,
 		});
 	});
 

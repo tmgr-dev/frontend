@@ -11,6 +11,9 @@ const MAX_FIELD_CHARS: usize = 200;
 const MAX_PHRASES: usize = 50;
 const MAX_PHRASE_CHARS: usize = 64;
 const MAX_BLOCKED: usize = 200;
+const MAX_TERMS: usize = 500;
+const MAX_REPLACEMENTS: usize = 500;
+const MAX_MODE_OVERRIDES: usize = 200;
 
 pub fn validate(input: SystemVoiceSettings) -> Result<SystemVoiceSettings, String> {
   let mut s = input;
@@ -32,6 +35,17 @@ pub fn validate(input: SystemVoiceSettings) -> Result<SystemVoiceSettings, Strin
   }
   if s.input_device_name.chars().count() > MAX_FIELD_CHARS {
     return Err("the input device name is too long".to_owned());
+  }
+  if s.dictionary_terms.len() > MAX_TERMS || s.dictionary_terms.iter().any(|t| t.chars().count() > MAX_FIELD_CHARS) {
+    return Err(format!("dictionary terms are limited to {MAX_TERMS} entries of {MAX_FIELD_CHARS} characters"));
+  }
+  if s.replacements.len() > MAX_REPLACEMENTS
+    || s.replacements.iter().any(|r| r.from.chars().count() > MAX_FIELD_CHARS || r.to.chars().count() > MAX_FIELD_CHARS)
+  {
+    return Err(format!("replacements are limited to {MAX_REPLACEMENTS} entries of {MAX_FIELD_CHARS} characters"));
+  }
+  if s.app_mode_overrides.len() > MAX_MODE_OVERRIDES || s.app_mode_overrides.iter().any(|o| o.app.chars().count() > MAX_FIELD_CHARS) {
+    return Err(format!("app mode overrides are limited to {MAX_MODE_OVERRIDES} entries of {MAX_FIELD_CHARS} characters"));
   }
   Ok(s)
 }
@@ -72,7 +86,7 @@ pub fn save<R: Runtime>(app: &AppHandle<R>, settings: &SystemVoiceSettings) -> R
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::system_voice::types::DictEntry;
+  use crate::system_voice::types::{AppModeOverride, DictEntry, ReplacementRule, WritingMode};
 
   #[test]
   fn the_full_snapshot_round_trips_through_the_file() {
@@ -87,6 +101,11 @@ mod tests {
       input_device_name: "USB Mic".into(),
       dictionary: vec![DictEntry { said: "тмгр".into(), insert: "TMGR".into() }],
       send_phrases: vec!["поехали".into()],
+      dictionary_terms: vec!["TMGR".into(), "Hetzner".into(), "Infisical".into()],
+      replacements: vec![ReplacementRule { from: "манул".into(), to: "Manul".into() }],
+      auto_modes_enabled: true,
+      app_mode_overrides: vec![AppModeOverride { app: "ru.keepcoder.Telegram".into(), mode: WritingMode::Formal }],
+      selected_text_rewrite_enabled: false,
       ..SystemVoiceSettings::default()
     };
     save_to(&file, &settings).unwrap();

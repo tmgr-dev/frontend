@@ -11,9 +11,16 @@ use super::router::{self, RouteOptions, Routed};
 use super::types::DictEntry;
 use crate::manager::stt::{self, cloud};
 
-pub struct RealServices;
+const POST_PROCESS_TIMEOUT_MS: u64 = 8_000;
 
-impl Services for RealServices {
+pub fn now_ms() -> u64 {
+  static START: OnceLock<Instant> = OnceLock::new();
+  START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+pub struct RealServices<R: Runtime>(pub AppHandle<R>);
+
+impl<R: Runtime> Services for RealServices<R> {
   fn route(&self, utterance: &str, opts: &RouteOptions) -> Routed {
     router::route(utterance, opts)
   }
@@ -46,9 +53,31 @@ impl Services for RealServices {
     insert::frontmost()
   }
 
+  fn selected_text(&self) -> Option<String> {
+    insert::selected_text()
+  }
+
+  fn post_process(&self, system_prompt: &str, user_prompt: &str) -> Result<Option<String>, String> {
+    let settings = cloud::load_settings(&self.0)?;
+    if !settings.llm.enabled {
+      return Ok(None);
+    }
+    let reply = tauri::async_runtime::block_on(stt::manager_stt_llm_chat(
+      self.0.clone(),
+      system_prompt.to_owned(),
+      user_prompt.to_owned(),
+      Some(POST_PROCESS_TIMEOUT_MS),
+    ))?;
+    let cleaned = cloud::strip_think(&reply);
+    if cleaned.is_empty() {
+      Ok(None)
+    } else {
+      Ok(Some(cleaned))
+    }
+  }
+
   fn now(&self) -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+    now_ms()
   }
 }
 
@@ -86,9 +115,16 @@ impl Audio for RealAudio {
 pub struct LocalStt<R: Runtime>(pub AppHandle<R>);
 
 impl<R: Runtime> Stt for LocalStt<R> {
-  fn transcribe(&self, samples: Vec<i16>) -> Result<String, String> {
+  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<String, String> {
     let settings = cloud::load_settings(&self.0)?;
     local_engine_only(&settings.engine)?;
-    tauri::async_runtime::block_on(stt::transcribe_samples(self.0.clone(), samples, super::capture::TARGET_RATE, None, None)).map(|r| r.text)
+    tauri::async_runtime::block_on(stt::transcribe_samples(
+      self.0.clone(),
+      samples,
+      super::capture::TARGET_RATE,
+      None,
+      prompt.map(str::to_owned),
+    ))
+    .map(|r| r.text)
   }
 }

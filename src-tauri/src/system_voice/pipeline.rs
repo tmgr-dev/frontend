@@ -4,8 +4,10 @@ use std::time::{Duration, Instant};
 
 use super::appmatch::{AppEntry, MatchOutcome};
 use super::capture::speech_ms;
+use super::dictionary;
 use super::hotkey::HotkeyEvent;
 use super::insert::{FrontApp, InsertError};
+use super::modes;
 use super::router::{RouteOptions, Routed};
 use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
 use super::types::{DictEntry, SystemVoiceSettings};
@@ -13,6 +15,93 @@ use super::types::{DictEntry, SystemVoiceSettings};
 pub const OWN_BUNDLE_ID: &str = "dev.tmgr.desktop";
 pub const MIN_SPEECH_MS: u32 = 250;
 pub const UNDO_WINDOW_MS: u64 = 10_000;
+
+const REWRITE_PREFIXES: &[&str] = &[
+  "translate",
+  "shorten",
+  "shorter",
+  "summarize",
+  "summarise",
+  "rewrite",
+  "rephrase",
+  "paraphrase",
+  "fix",
+  "correct",
+  "improve",
+  "polish",
+  "proofread",
+  "expand",
+  "elaborate",
+  "format",
+  "reformat",
+  "clean up",
+  "simplify",
+  "make it",
+  "make this",
+  "turn this",
+  "convert",
+  "change",
+  "replace",
+  "remove",
+  "delete",
+  "add ",
+  "explain",
+  "reply",
+  "bullet",
+  "переведи",
+  "перевести",
+  "перевод",
+  "сократи",
+  "сократить",
+  "короче",
+  "сделай",
+  "перепиши",
+  "переформулируй",
+  "исправь",
+  "поправь",
+  "улучши",
+  "вычитай",
+  "почисти",
+  "отформатируй",
+  "оформи",
+  "резюмируй",
+  "тезисно",
+  "подробнее",
+  "раскрой",
+  "упрости",
+  "поменяй",
+  "замени",
+  "убери",
+  "удали",
+  "добавь",
+  "объясни",
+  "списком",
+  "пунктами",
+  "вежливее",
+  "формальнее",
+  "дружелюбнее",
+  "проще",
+];
+
+pub fn looks_like_rewrite_instruction(utterance: &str) -> bool {
+  let normalized = utterance
+    .trim()
+    .to_lowercase()
+    .replace('ё', "е");
+  if normalized.is_empty() {
+    return false;
+  }
+  REWRITE_PREFIXES.iter().any(|prefix| {
+    if prefix.ends_with(' ') {
+      normalized.starts_with(prefix)
+    } else {
+      normalized == *prefix
+        || normalized
+          .strip_prefix(prefix)
+          .is_some_and(|rest| rest.starts_with(|c: char| !c.is_alphanumeric()))
+    }
+  })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cue {
@@ -30,6 +119,8 @@ pub trait Services: Send + Sync {
   fn paste(&self, text: &str, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
   fn enter(&self, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
   fn frontmost(&self) -> Option<FrontApp>;
+  fn selected_text(&self) -> Option<String>;
+  fn post_process(&self, system_prompt: &str, user_prompt: &str) -> Result<Option<String>, String>;
   fn now(&self) -> u64;
 }
 
@@ -44,7 +135,7 @@ pub trait Audio: Send + Sync {
 }
 
 pub trait Stt: Send + Sync {
-  fn transcribe(&self, samples: Vec<i16>) -> Result<String, String>;
+  fn transcribe(&self, samples: Vec<i16>, prompt: Option<&str>) -> Result<String, String>;
 }
 
 pub fn local_engine_only(engine: &str) -> Result<(), String> {
@@ -89,8 +180,16 @@ pub fn process(
   if !on_stage(Stage::Transcribing) {
     return Ok(Outcome::Skipped);
   }
-  let heard = stt.transcribe(samples)?;
+  let initial_front = svc.frontmost().filter(|f| f.pid == release_pid);
+  let selected = if settings.selected_text_rewrite_enabled && initial_front.is_some() {
+    svc.selected_text().filter(|s| !s.trim().is_empty())
+  } else {
+    None
+  };
+  let stt_prompt = dictionary::build_stt_prompt(&settings.dictionary_terms);
+  let heard = stt.transcribe(samples, stt_prompt.as_deref())?;
   let text = svc.apply_dictionary(&heard, &settings.dictionary);
+  let text = dictionary::apply_replacements(&text, &settings.replacements);
   let opts = RouteOptions {
     switch_enabled: settings.switch_command_enabled,
     send_enabled: settings.send_command_enabled,
@@ -137,11 +236,34 @@ pub fn process(
       if clean.is_empty() {
         return Ok(Outcome::Skipped);
       }
+      let (bundle_id, app_name) = initial_front
+        .as_ref()
+        .map(|f| (f.bundle_id.as_str(), f.app_name.as_str()))
+        .unwrap_or(("", ""));
+      let mode = modes::resolve_mode(bundle_id, app_name, settings.auto_modes_enabled, &settings.app_mode_overrides);
+      let final_text = if let Some(ref sel) = selected.filter(|_| looks_like_rewrite_instruction(&clean)) {
+        let sys = modes::build_rewrite_system_prompt(mode, &settings.dictionary_terms);
+        let usr = modes::build_rewrite_user_prompt(sel, &clean);
+        match svc.post_process(&sys, &usr) {
+          Ok(Some(rewritten)) if !rewritten.trim().is_empty() => {
+            dictionary::apply_replacements(rewritten.trim(), &settings.replacements)
+          }
+          _ => clean,
+        }
+      } else {
+        let sys = modes::build_postprocess_system_prompt(mode, &settings.dictionary_terms);
+        match svc.post_process(&sys, &clean) {
+          Ok(Some(polished)) if !polished.trim().is_empty() => {
+            dictionary::apply_replacements(polished.trim(), &settings.replacements)
+          }
+          _ => clean,
+        }
+      };
       if !still_front() {
         return Err(describe(&InsertError::FrontmostChanged));
       }
-      svc.paste(&clean, release_pid, blocked).map_err(|e| describe(&e))?;
-      Ok(Outcome::Done { command: clean, pasted_pid: Some(release_pid) })
+      svc.paste(&final_text, release_pid, blocked).map_err(|e| describe(&e))?;
+      Ok(Outcome::Done { command: final_text, pasted_pid: Some(release_pid) })
     }
   }
 }
@@ -285,8 +407,14 @@ mod tests {
 
   struct Fake {
     routed: Mutex<Routed>,
+    route_passthrough: Mutex<bool>,
     resolve: Mutex<MatchOutcome>,
     front_pid: AtomicU64,
+    front_bundle: Mutex<String>,
+    front_name: Mutex<String>,
+    selected: Mutex<Option<String>>,
+    llm_reply: Mutex<Option<String>>,
+    llm_prompts: Mutex<Vec<(String, String)>>,
     clock: AtomicU64,
     calls: Mutex<Vec<String>>,
     paste_result: Mutex<Result<(), InsertError>>,
@@ -296,8 +424,14 @@ mod tests {
     fn new(routed: Routed) -> Arc<Self> {
       Arc::new(Self {
         routed: Mutex::new(routed),
+        route_passthrough: Mutex::new(false),
         resolve: Mutex::new(MatchOutcome::NoMatch),
         front_pid: AtomicU64::new(100),
+        front_bundle: Mutex::new("com.example.app".to_owned()),
+        front_name: Mutex::new("Example".to_owned()),
+        selected: Mutex::new(None),
+        llm_reply: Mutex::new(None),
+        llm_prompts: Mutex::new(vec![]),
         clock: AtomicU64::new(1_000),
         calls: Mutex::new(vec![]),
         paste_result: Mutex::new(Ok(())),
@@ -312,7 +446,10 @@ mod tests {
   }
 
   impl Services for Arc<Fake> {
-    fn route(&self, _: &str, _: &RouteOptions) -> Routed {
+    fn route(&self, utterance: &str, _: &RouteOptions) -> Routed {
+      if *self.route_passthrough.lock().unwrap() {
+        return Routed::Dictate(utterance.to_owned());
+      }
       self.routed.lock().unwrap().clone()
     }
     fn apply_dictionary(&self, text: &str, _: &[DictEntry]) -> String {
@@ -338,8 +475,20 @@ mod tests {
     }
     fn frontmost(&self) -> Option<FrontApp> {
       let pid = self.front_pid.load(Ordering::SeqCst) as i32;
-      let bundle_id = if pid == 1 { OWN_BUNDLE_ID } else { "com.example.app" };
-      Some(FrontApp { pid, bundle_id: bundle_id.to_owned() })
+      let bundle_id = if pid == 1 {
+        OWN_BUNDLE_ID.to_owned()
+      } else {
+        self.front_bundle.lock().unwrap().clone()
+      };
+      let app_name = self.front_name.lock().unwrap().clone();
+      Some(FrontApp { pid, bundle_id, app_name })
+    }
+    fn selected_text(&self) -> Option<String> {
+      self.selected.lock().unwrap().clone()
+    }
+    fn post_process(&self, system_prompt: &str, user_prompt: &str) -> Result<Option<String>, String> {
+      self.llm_prompts.lock().unwrap().push((system_prompt.to_owned(), user_prompt.to_owned()));
+      Ok(self.llm_reply.lock().unwrap().clone())
     }
     fn now(&self) -> u64 {
       self.clock.load(Ordering::SeqCst)
@@ -349,11 +498,13 @@ mod tests {
   struct FakeStt {
     text: String,
     calls: Mutex<u32>,
+    last_prompt: Mutex<Option<String>>,
   }
 
   impl Stt for FakeStt {
-    fn transcribe(&self, _: Vec<i16>) -> Result<String, String> {
+    fn transcribe(&self, _: Vec<i16>, prompt: Option<&str>) -> Result<String, String> {
       *self.calls.lock().unwrap() += 1;
+      *self.last_prompt.lock().unwrap() = prompt.map(str::to_owned);
       if self.text == "cloud" {
         local_engine_only("cloud")?;
       }
@@ -374,7 +525,7 @@ mod tests {
   }
 
   fn stt(text: &str) -> FakeStt {
-    FakeStt { text: text.to_owned(), calls: Mutex::new(0) }
+    FakeStt { text: text.to_owned(), calls: Mutex::new(0), last_prompt: Mutex::new(None) }
   }
 
   #[test]
@@ -527,8 +678,8 @@ mod tests {
   }
 
   impl Stt for Arc<FakeStt> {
-    fn transcribe(&self, s: Vec<i16>) -> Result<String, String> {
-      (**self).transcribe(s)
+    fn transcribe(&self, s: Vec<i16>, prompt: Option<&str>) -> Result<String, String> {
+      (**self).transcribe(s, prompt)
     }
   }
 
@@ -640,5 +791,111 @@ mod tests {
     assert_eq!(rig.shared.state(), VoiceState::Error);
     assert!(rig.shared.with(|m| m.last_error().unwrap().contains("denied")));
     assert!(rig.fake.calls().is_empty());
+  }
+
+  #[test]
+  fn dictionary_terms_reach_stt_prompt_and_replacements_run_deterministically() {
+    use crate::system_voice::types::ReplacementRule;
+    let fake = Fake::new(Routed::Dictate(String::new()));
+    *fake.route_passthrough.lock().unwrap() = true;
+    let s = SystemVoiceSettings {
+      dictionary_terms: vec!["TMGR".into(), "Hetzner".into(), "Infisical".into()],
+      replacements: vec![
+        ReplacementRule { from: "манул".into(), to: "Manul".into() },
+        ReplacementRule { from: "тире".into(), to: "—".into() },
+      ],
+      ..settings(false)
+    };
+    let mock_stt = stt("Привет манул тире тест");
+    let out = run(&fake, &s, speech(), &mock_stt, &mut RateLimiter::default()).unwrap();
+    assert_eq!(mock_stt.last_prompt.lock().unwrap().as_deref(), Some("TMGR, Hetzner, Infisical"));
+    assert_eq!(out, Outcome::Done { command: "Привет Manul — тест".into(), pasted_pid: Some(100) });
+    assert_eq!(fake.calls(), vec!["paste Привет Manul — тест"]);
+  }
+
+  #[test]
+  fn app_mode_and_terms_are_passed_into_llm_post_processing() {
+    let fake = Fake::new(Routed::Dictate("run cargo test".into()));
+    *fake.front_bundle.lock().unwrap() = "com.todesktop.230313mzl4w4u92".into();
+    *fake.front_name.lock().unwrap() = "Cursor".into();
+    *fake.llm_reply.lock().unwrap() = Some("cargo test".into());
+    let s = SystemVoiceSettings {
+      dictionary_terms: vec!["R2DBC".into()],
+      auto_modes_enabled: true,
+      ..settings(false)
+    };
+    let out = run(&fake, &s, speech(), &stt("run cargo test"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(out, Outcome::Done { command: "cargo test".into(), pasted_pid: Some(100) });
+    let prompts = fake.llm_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].0.contains("Mode: Code / Terminal"));
+    assert!(prompts[0].0.contains("R2DBC"));
+    assert_eq!(prompts[0].1, "run cargo test");
+  }
+
+  #[test]
+  fn selected_text_rewrite_routes_selection_and_instruction_to_llm() {
+    let fake = Fake::new(Routed::Dictate("переведи на английский".into()));
+    *fake.front_bundle.lock().unwrap() = "com.apple.mail".into();
+    *fake.front_name.lock().unwrap() = "Mail".into();
+    *fake.selected.lock().unwrap() = Some("Привет, коллеги!".into());
+    *fake.llm_reply.lock().unwrap() = Some("Hello, colleagues!".into());
+    let s = SystemVoiceSettings {
+      selected_text_rewrite_enabled: true,
+      ..settings(false)
+    };
+    let out = run(&fake, &s, speech(), &stt("переведи на английский"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(out, Outcome::Done { command: "Hello, colleagues!".into(), pasted_pid: Some(100) });
+    assert_eq!(fake.calls(), vec!["paste Hello, colleagues!"]);
+    let prompts = fake.llm_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].0.contains("Mode: Formal"));
+    assert!(prompts[0].1.contains("<selected_text>\nПривет, коллеги!\n</selected_text>"));
+    assert!(prompts[0].1.contains("<instruction>\nпереведи на английский\n</instruction>"));
+  }
+
+  #[test]
+  fn selected_text_rewrite_falls_back_cleanly_when_disabled_or_not_instruction() {
+    let fake = Fake::new(Routed::Dictate("обычный текст".into()));
+    *fake.selected.lock().unwrap() = Some("old text".into());
+    *fake.llm_reply.lock().unwrap() = Some("обычный текст".into());
+    let s = SystemVoiceSettings {
+      selected_text_rewrite_enabled: true,
+      ..settings(false)
+    };
+    let _ = run(&fake, &s, speech(), &stt("обычный текст"), &mut RateLimiter::default()).unwrap();
+    let prompts = fake.llm_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].1.contains("<selected_text>"));
+
+    let fake_off = Fake::new(Routed::Dictate("сократи".into()));
+    *fake_off.selected.lock().unwrap() = Some("very long text".into());
+    let s_off = SystemVoiceSettings {
+      selected_text_rewrite_enabled: false,
+      ..settings(false)
+    };
+    let out = run(&fake_off, &s_off, speech(), &stt("сократи"), &mut RateLimiter::default()).unwrap();
+    assert_eq!(out, Outcome::Done { command: "сократи".into(), pasted_pid: Some(100) });
+    assert!(!fake_off.llm_prompts.lock().unwrap()[0].1.contains("<selected_text>"));
+  }
+
+  #[test]
+  fn looks_like_rewrite_instruction_distinguishes_edits_from_dictation() {
+    for yes in [
+      "переведи на английский",
+      "Сократи это",
+      "сделай вежливее",
+      "исправь ошибки",
+      "Translate to Spanish",
+      "shorten",
+      "make it more formal",
+      "fix grammar",
+      "rewrite as bullet points",
+    ] {
+      assert!(looks_like_rewrite_instruction(yes), "expected rewrite: {yes}");
+    }
+    for no in ["", "привет как дела", "hello world", "собрание в три часа", "meeting at 3pm"] {
+      assert!(!looks_like_rewrite_instruction(no), "expected dictation: {no}");
+    }
   }
 }

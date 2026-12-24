@@ -7,6 +7,30 @@ pub struct DictEntry {
   pub insert: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplacementRule {
+  pub from: String,
+  pub to: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WritingMode {
+  #[default]
+  Default,
+  Chat,
+  Code,
+  Formal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppModeOverride {
+  pub app: String,
+  pub mode: WritingMode,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SystemVoiceSettings {
@@ -20,6 +44,11 @@ pub struct SystemVoiceSettings {
   pub input_device_name: String,
   pub dictionary: Vec<DictEntry>,
   pub send_phrases: Vec<String>,
+  pub dictionary_terms: Vec<String>,
+  pub replacements: Vec<ReplacementRule>,
+  pub auto_modes_enabled: bool,
+  pub app_mode_overrides: Vec<AppModeOverride>,
+  pub selected_text_rewrite_enabled: bool,
 }
 
 pub const DEFAULT_HOTKEY: &str = "Control+Shift+Space";
@@ -37,6 +66,11 @@ impl Default for SystemVoiceSettings {
       input_device_name: String::new(),
       dictionary: Vec::new(),
       send_phrases: Vec::new(),
+      dictionary_terms: Vec::new(),
+      replacements: Vec::new(),
+      auto_modes_enabled: true,
+      app_mode_overrides: Vec::new(),
+      selected_text_rewrite_enabled: true,
     }
   }
 }

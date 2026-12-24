@@ -8,7 +8,7 @@ use tauri_plugin_global_shortcut::Shortcut;
 use super::hotkey::{self, HotkeyEvent};
 use super::insert;
 use super::pipeline::{LastPaste, Timing, Worker, UNDO_WINDOW_MS};
-use super::real::{LocalStt, RealAudio, RealServices};
+use super::real::{now_ms, LocalStt, RealAudio, RealServices};
 use super::state::{Machine, Shared, VoiceState};
 use super::types::SystemVoiceSettings;
 use super::{capture, permission, settings, SystemVoiceStatus, STATE_EVENT};
@@ -175,7 +175,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     settings: inner.settings.clone(),
     shared: inner.shared.clone(),
     last_paste: inner.last_paste.clone(),
-    services: RealServices,
+    services: RealServices(app.clone()),
     audio: RealAudio,
     stt: LocalStt(app.clone()),
     timing: Timing::default(),
@@ -211,7 +211,7 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
     }
     ID_UNDO => {
       let last = lock(&inner(app).last_paste).take();
-      let now = super::pipeline::Services::now(&RealServices);
+      let now = now_ms();
       match last.filter(|p| now.saturating_sub(p.at_ms) <= UNDO_WINDOW_MS) {
         Some(paste) => {
           std::thread::spawn(move || {
