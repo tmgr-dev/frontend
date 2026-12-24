@@ -166,7 +166,10 @@ mod tests {
 
     #[test]
     fn stt_ipc_round_trip() {
+        use std::os::unix::fs::PermissionsExt;
+
         let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let stt_path = tmp.path().join("stt");
         let token = prepare_server_dir(&stt_path).unwrap();
         let listener = endpoint::bind(&socket_endpoint(&stt_path)).unwrap();
