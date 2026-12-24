@@ -164,7 +164,29 @@ fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
   samples.iter().map(|&s| f32::from(s) / 32768.0).collect()
 }
 
+fn cache_lang_for(model: ModelId, lang: LangMode) -> LangMode {
+  match pack::spec(model).kind {
+    pack::PackKind::Whisper { .. } => lang,
+    pack::PackKind::NemoTransducer { .. } => LangMode::Auto,
+  }
+}
+
+fn maybe_denoise_samples(
+  samples: Vec<i16>,
+  enabled: bool,
+  denoise: impl FnOnce(&[i16]) -> Result<Vec<i16>, String>,
+) -> Vec<i16> {
+  if !enabled {
+    return samples;
+  }
+  match denoise(&samples) {
+    Ok(clean) if !clean.is_empty() => clean,
+    _ => samples,
+  }
+}
+
 fn engine_of<R: Runtime>(app: &AppHandle<R>, model: ModelId, lang: LangMode) -> Result<Arc<engine::Engine>, String> {
+  let lang = cache_lang_for(model, lang);
   let state = app.state::<SttState>();
   {
     let guard = state.active_engine.lock().unwrap_or_else(|e| e.into_inner());
@@ -512,12 +534,10 @@ pub(crate) async fn transcribe_samples<R: Runtime>(
   let samples_i16 = if settings.denoise_enabled && denoiser::SUPPORTED {
     let app_for_denoise = app.clone();
     let raw_for_denoise = samples_i16;
-    tauri::async_runtime::spawn_blocking(move || match offline_denoiser_of(&app_for_denoise) {
-      Ok(d) => match d.denoise_pcm16(&raw_for_denoise, sample_rate) {
-        Ok(clean) if !clean.is_empty() => clean,
-        _ => raw_for_denoise,
-      },
-      Err(_) => raw_for_denoise,
+    tauri::async_runtime::spawn_blocking(move || {
+      maybe_denoise_samples(raw_for_denoise, true, |raw| {
+        offline_denoiser_of(&app_for_denoise)?.denoise_pcm16(raw, sample_rate)
+      })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -617,5 +637,29 @@ mod tests {
     let valid = base64::engine::general_purpose::STANDARD.encode([0u8, 0u8, 0x00, 0x40]);
     let samples = decode_pcm16_b64(&valid, 16000).unwrap();
     assert_eq!(samples, vec![0i16, 16384i16]);
+  }
+
+  #[test]
+  fn cache_lang_is_language_independent_for_gigaam() {
+    assert_eq!(cache_lang_for(ModelId::Base, LangMode::Ru), LangMode::Ru);
+    assert_eq!(cache_lang_for(ModelId::Turbo, LangMode::En), LangMode::En);
+    assert_eq!(cache_lang_for(ModelId::GigaAm, LangMode::Ru), LangMode::Auto);
+    assert_eq!(cache_lang_for(ModelId::GigaAm, LangMode::En), LangMode::Auto);
+  }
+
+  #[test]
+  fn denoiser_runs_before_stt_when_enabled_and_falls_back_safely() {
+    let raw = vec![100i16, -200, 300];
+    let cleaned = maybe_denoise_samples(raw.clone(), true, |_| Ok(vec![10, -20, 30]));
+    assert_eq!(cleaned, vec![10, -20, 30]);
+
+    let skipped = maybe_denoise_samples(raw.clone(), false, |_| panic!("denoiser must not run when disabled"));
+    assert_eq!(skipped, raw);
+
+    let on_err = maybe_denoise_samples(raw.clone(), true, |_| Err("not installed".to_owned()));
+    assert_eq!(on_err, raw);
+
+    let on_empty = maybe_denoise_samples(raw.clone(), true, |_| Ok(Vec::new()));
+    assert_eq!(on_empty, raw);
   }
 }

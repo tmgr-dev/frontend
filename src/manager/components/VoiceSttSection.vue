@@ -463,13 +463,21 @@
 	import VoiceSegmented from './VoiceSegmented.vue';
 	import VoiceSwitch from './VoiceSwitch.vue';
 
-	const MODEL_IDS: SttModelId[] = ['tiny', 'base', 'small', 'medium', 'turbo'];
+	const MODEL_IDS: SttModelId[] = [
+		'tiny',
+		'base',
+		'small',
+		'medium',
+		'turbo',
+		'gigaam',
+	];
 	const FALLBACK_BYTES: Record<SttModelId, number> = {
 		tiny: 103_609_903,
 		base: 160_609_290,
 		small: 375_485_327,
 		medium: 946_072_270,
 		turbo: 1_036_613_791,
+		gigaam: 247_400_177,
 	};
 	const MB = 1024 * 1024;
 

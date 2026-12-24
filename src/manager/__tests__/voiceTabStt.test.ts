@@ -137,6 +137,7 @@ const MODELS = [
 	['small', 'Whisper Small (multilingual)', 375_485_327],
 	['medium', 'Whisper Medium (multilingual)', 946_072_270],
 	['turbo', 'Whisper large-v3-turbo (multilingual)', 1_036_613_791],
+	['gigaam', 'GigaAM v4 (Russian + IT, offline)', 247_400_177],
 ] as const;
 
 const modelList = (over: Record<string, Record<string, unknown>> = {}) =>
@@ -454,7 +455,7 @@ describe('VoiceSttSection', () => {
 		m.unmount();
 	});
 
-	it('lists all five Whisper models even with an empty catalog', async () => {
+	it('lists all six local STT models including GigaAM even with an empty catalog', async () => {
 		setup({}, { models: [] });
 		const m = await mountDom();
 		const radios = Array.from(
@@ -466,10 +467,32 @@ describe('VoiceSttSection', () => {
 			'small',
 			'medium',
 			'turbo',
+			'gigaam',
 		]);
 		expect(q(m.el, '.vt-stt-pack-turbo')!.textContent).toContain(
 			'large-v3-turbo',
 		);
+		expect(q(m.el, '.vt-stt-pack-gigaam')!.textContent).toContain('GigaAM');
+		m.unmount();
+	});
+
+	it('selects, installs, and removes GigaAM offline model', async () => {
+		setup({}, { models: modelList({ gigaam: { installed: false } }) as never });
+		const m = await mountDom();
+		await click(q(m.el, '.vt-stt-pack-gigaam .vt-stt-model'));
+		expect(sets()).toHaveLength(1);
+		expect(sets()[0].localModel).toBe('gigaam');
+		expect(q(m.el, '.vt-stt-pack-gigaam .vt-stt-missing')).not.toBeNull();
+		await click(q(m.el, '.vt-stt-pack-gigaam .vt-stt-download'));
+		expect(invoke).toHaveBeenCalledWith('manager_stt_install', {
+			model: 'gigaam',
+		});
+		sttModels.items = modelList({ gigaam: { installed: true } }) as never;
+		await flush();
+		await click(q(m.el, '.vt-stt-pack-gigaam .vt-stt-delete'));
+		expect(invoke).toHaveBeenCalledWith('manager_stt_remove', {
+			model: 'gigaam',
+		});
 		m.unmount();
 	});
 
