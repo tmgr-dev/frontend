@@ -2,6 +2,8 @@
 pub mod appmatch;
 #[cfg(any(target_os = "macos", test))]
 pub mod insert;
+pub mod media_pause;
+pub mod pill;
 #[cfg(any(target_os = "macos", test))]
 pub mod router;
 pub mod types;

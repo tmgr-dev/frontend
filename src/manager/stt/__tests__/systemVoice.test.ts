@@ -27,6 +27,7 @@ describe('system voice settings defaults', () => {
 			aliases: '',
 			blockedApps: [],
 			cues: true,
+			pauseMediaDuringDictation: true,
 			inputDeviceName: '',
 		});
 	});
@@ -51,6 +52,7 @@ describe('sanitizeSystemVoiceSettings', () => {
 			aliases: 'Telegram = телеграм',
 			blockedApps: ['com.apple.Terminal'],
 			cues: false,
+			pauseMediaDuringDictation: false,
 			inputDeviceName: 'MacBook Pro Microphone',
 		});
 		expect(out).toEqual({
@@ -61,6 +63,7 @@ describe('sanitizeSystemVoiceSettings', () => {
 			aliases: 'Telegram = телеграм',
 			blockedApps: ['com.apple.Terminal'],
 			cues: false,
+			pauseMediaDuringDictation: false,
 			inputDeviceName: 'MacBook Pro Microphone',
 		});
 	});
@@ -71,6 +74,7 @@ describe('sanitizeSystemVoiceSettings', () => {
 			sendCommandEnabled: 1,
 			switchCommandEnabled: null,
 			cues: 'no',
+			pauseMediaDuringDictation: 'nope',
 			aliases: 42,
 			inputDeviceName: {},
 		});

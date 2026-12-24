@@ -105,6 +105,7 @@ const standaloneDevPages = [
 	'/popover.html',
 	'/toast.html',
 	'/recorder-overlay.html',
+	'/system-voice-pill.html',
 ];
 
 const runnerTerminalDevCsp = (): Plugin => ({
@@ -229,6 +230,9 @@ export default defineConfig({
 				toast: fileURLToPath(new URL('./toast.html', import.meta.url)),
 				'recorder-overlay': fileURLToPath(
 					new URL('./recorder-overlay.html', import.meta.url),
+				),
+				'system-voice-pill': fileURLToPath(
+					new URL('./system-voice-pill.html', import.meta.url),
 				),
 			},
 			output: {

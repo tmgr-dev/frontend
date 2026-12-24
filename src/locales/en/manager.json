@@ -1602,6 +1602,7 @@
 		"blockedAppsPlaceholder": "com.apple.Terminal",
 		"blockedAppsHint": "Bundle ids, one per line. Dictation and Enter are refused in these apps.",
 		"cues": "Sound cues when a command runs",
+		"pauseMedia": "Pause music and media while dictating",
 		"microphone": "Microphone input",
 		"systemDefault": "System default",
 		"state": {

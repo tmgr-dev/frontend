@@ -136,6 +136,16 @@
 		</label>
 
 		<label class="vt-row">
+			<input
+				class="svc-pause-media"
+				type="checkbox"
+				:checked="systemVoice.settings.pauseMediaDuringDictation"
+				@change="onFlag('pauseMediaDuringDictation', $event)"
+			/>
+			<span>{{ $t('manager.systemVoice.pauseMedia') }}</span>
+		</label>
+
+		<label class="vt-row">
 			<span>{{ $t('manager.systemVoice.microphone') }}</span>
 			<select
 				class="svc-device"
@@ -195,7 +205,11 @@
 	const RESTART_HINT_POLLS = 3;
 
 	type FlagKey =
-		'enabled' | 'switchCommandEnabled' | 'sendCommandEnabled' | 'cues';
+		| 'enabled'
+		| 'switchCommandEnabled'
+		| 'sendCommandEnabled'
+		| 'cues'
+		| 'pauseMediaDuringDictation';
 
 	export default defineComponent({
 		name: 'SystemVoiceCard',

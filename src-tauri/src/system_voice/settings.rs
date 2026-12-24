@@ -103,6 +103,20 @@ mod tests {
   }
 
   #[test]
+  fn pause_media_defaults_to_true_for_legacy_files_and_persists_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE_NAME);
+    std::fs::write(&file, br#"{"enabled":true}"#).unwrap();
+    let loaded = load_from(&file);
+    assert!(loaded.enabled);
+    assert!(loaded.pause_media_during_dictation);
+
+    let disabled = SystemVoiceSettings { pause_media_during_dictation: false, ..SystemVoiceSettings::default() };
+    save_to(&file, &disabled).unwrap();
+    assert!(!load_from(&file).pause_media_during_dictation);
+  }
+
+  #[test]
   fn oversized_input_is_rejected() {
     let long = SystemVoiceSettings { aliases: "a".repeat(MAX_ALIASES_CHARS + 1), ..SystemVoiceSettings::default() };
     assert!(validate(long).is_err());

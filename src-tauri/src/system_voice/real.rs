@@ -1,12 +1,13 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use tauri::{AppHandle, Runtime};
 
 use super::appmatch::{self, AppEntry, MatchOutcome};
-use super::capture::Recording;
+use super::capture::{LevelCallback, Recording};
 use super::insert::{self, FrontApp, InsertError};
-use super::pipeline::{local_engine_only, Audio, Cue, Services, Stt, Take};
+use super::pill::{self, PillPhase};
+use super::pipeline::{local_engine_only, Audio, Cue, Pill, Services, Stt, Take};
 use super::router::{self, RouteOptions, Routed};
 use super::types::DictEntry;
 use crate::manager::stt::{self, cloud};
@@ -64,11 +65,21 @@ impl Take for RecordingTake {
   }
 }
 
-pub struct RealAudio;
+pub struct RealAudio {
+  on_level: Option<LevelCallback>,
+}
+
+impl RealAudio {
+  pub fn new<R: Runtime>(app: AppHandle<R>) -> Self {
+    Self {
+      on_level: Some(Arc::new(move |level| pill::emit_level(&app, level))),
+    }
+  }
+}
 
 impl Audio for RealAudio {
   fn start(&self, device_name: &str) -> Result<Box<dyn Take>, String> {
-    Recording::start(device_name).map(|r| Box::new(RecordingTake(r)) as Box<dyn Take>)
+    Recording::start_with_level(device_name, self.on_level.clone()).map(|r| Box::new(RecordingTake(r)) as Box<dyn Take>)
   }
 
   fn cue(&self, cue: Cue) {
@@ -80,6 +91,14 @@ impl Audio for RealAudio {
     if let Ok(mut child) = std::process::Command::new("/usr/bin/afplay").arg(sound).spawn() {
       std::thread::spawn(move || child.wait());
     }
+  }
+}
+
+pub struct RealPill<R: Runtime>(pub AppHandle<R>);
+
+impl<R: Runtime> Pill for RealPill<R> {
+  fn show(&self, phase: PillPhase, message: Option<String>) {
+    pill::show_phase(&self.0, phase, message);
   }
 }
 
