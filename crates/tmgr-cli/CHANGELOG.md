@@ -1,3 +1,7 @@
+## 1.0.282 — 2026-12-25
+
+- CLI: add `tmgr transcribe <file> [--json]` to transcribe audio and video files locally via Desktop's installed GigaAM v4 + DPDFNet engine over IPC (with native 16 kHz WAV reader, `ffmpeg` fallback for MP3/M4A/MP4/WebM/etc., and `TMGR_STT_URL` HTTP fallback) (#1404).
+
 ## 1.0.281 — 2026-12-24
 
 - Runner & CLI: add `tmgr runner trust --tree <root>` to trust a project root and its subfolders with one confirmation (refusing `/` and `$HOME`, verifying canonical ancestor `(dev, ino)` on disk) and include the exact command hint in remote untrusted-cwd errors (#1397).
