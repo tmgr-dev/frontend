@@ -105,6 +105,9 @@
 				</button>
 			</div>
 
+			<p v-if="!accessibilityGranted" class="hint svw-ax-add-hint">
+				{{ $t('manager.systemVoice.wizard.step1.accessibilityAddHint') }}
+			</p>
 			<p v-if="showRestartHint" class="hint svw-restart" role="status">
 				{{ $t('manager.systemVoice.restartHint') }}
 			</p>

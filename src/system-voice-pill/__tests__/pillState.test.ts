@@ -11,6 +11,8 @@ describe('system voice pill state helpers', () => {
 	it('returns localized labels for every phase', () => {
 		expect(pillLabel('listening', 'en')).toBe('Listening…');
 		expect(pillLabel('listening', 'ru')).toBe('Слушаю…');
+		expect(pillLabel('listening', 'en', 'hello world')).toBe('hello world');
+		expect(pillLabel('listening', 'ru', 'Hands-free')).toBe('Hands-free');
 		expect(pillLabel('transcribing', 'en')).toBe('Transcribing…');
 		expect(pillLabel('transcribing', 'ru')).toBe('Расшифровываю…');
 		expect(pillLabel('done', 'en')).toBe('Inserted');

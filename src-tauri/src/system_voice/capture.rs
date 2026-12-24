@@ -116,6 +116,11 @@ impl Recording {
     Ok(Self { stream, buffer, rate })
   }
 
+  pub fn snapshot_16k(&self) -> Vec<i16> {
+    let mono = self.buffer.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    resample_to_16k(&mono, self.rate)
+  }
+
   pub fn finish(self) -> Vec<i16> {
     drop(self.stream);
     let mono = std::mem::take(&mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()));

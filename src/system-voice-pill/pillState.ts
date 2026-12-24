@@ -24,8 +24,11 @@ export const pillLabel = (
 ): string => {
 	const ru = isRussianLocale(locale);
 	switch (phase) {
-		case 'listening':
+		case 'listening': {
+			const trimmed = message?.trim();
+			if (trimmed) return trimmed;
 			return ru ? 'Слушаю…' : 'Listening…';
+		}
 		case 'transcribing':
 			return ru ? 'Расшифровываю…' : 'Transcribing…';
 		case 'done':

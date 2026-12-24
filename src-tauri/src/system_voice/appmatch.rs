@@ -455,6 +455,22 @@ mod macos {
   }
 
   #[allow(deprecated)]
+  pub fn activate_pid(pid: i32) -> Result<(), String> {
+    let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+      return Err(format!("process {pid} is no longer running"));
+    };
+    if running.isTerminated() {
+      return Err(format!("process {pid} has terminated"));
+    }
+    let options = NSApplicationActivationOptions::ActivateAllWindows | NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+    if running.activateWithOptions(options) {
+      Ok(())
+    } else {
+      Err(format!("failed to activate process {pid}"))
+    }
+  }
+
+  #[allow(deprecated)]
   pub fn activate(app: &super::AppEntry) -> Result<(), String> {
     if let Some(running) = running_application(app) {
       let options = NSApplicationActivationOptions::ActivateAllWindows | NSApplicationActivationOptions::ActivateIgnoringOtherApps;
@@ -481,6 +497,11 @@ pub fn list_apps() -> Vec<AppEntry> {
 #[cfg(target_os = "macos")]
 pub fn activate(app: &AppEntry) -> Result<(), String> {
   macos::activate(app)
+}
+
+#[cfg(target_os = "macos")]
+pub fn activate_pid(pid: i32) -> Result<(), String> {
+  macos::activate_pid(pid)
 }
 
 #[cfg(test)]

@@ -167,11 +167,24 @@ mod tests {
     let loaded = load_from(&file);
     assert!(loaded.enabled);
     assert!(loaded.pause_media_during_dictation);
+    assert!(loaded.pin_target_window);
+    assert!(!loaded.follow_keyboard_layout_lang);
+    assert!(!loaded.live_streaming_preview);
     assert_eq!(loaded.trigger_mode, TriggerMode::Hold);
 
-    let disabled = SystemVoiceSettings { pause_media_during_dictation: false, ..SystemVoiceSettings::default() };
-    save_to(&file, &disabled).unwrap();
-    assert!(!load_from(&file).pause_media_during_dictation);
+    let toggled = SystemVoiceSettings {
+      pause_media_during_dictation: false,
+      pin_target_window: false,
+      follow_keyboard_layout_lang: true,
+      live_streaming_preview: true,
+      ..SystemVoiceSettings::default()
+    };
+    save_to(&file, &toggled).unwrap();
+    let roundtrip = load_from(&file);
+    assert!(!roundtrip.pause_media_during_dictation);
+    assert!(!roundtrip.pin_target_window);
+    assert!(roundtrip.follow_keyboard_layout_lang);
+    assert!(roundtrip.live_streaming_preview);
   }
 
   #[test]

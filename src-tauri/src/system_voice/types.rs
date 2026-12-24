@@ -77,6 +77,10 @@ pub struct SystemVoiceSettings {
   pub cues: bool,
   #[serde(default = "default_true")]
   pub pause_media_during_dictation: bool,
+  #[serde(default = "default_true")]
+  pub pin_target_window: bool,
+  pub follow_keyboard_layout_lang: bool,
+  pub live_streaming_preview: bool,
   pub input_device_name: String,
   pub dictionary: Vec<DictEntry>,
   pub send_phrases: Vec<String>,
@@ -108,6 +112,9 @@ impl Default for SystemVoiceSettings {
       blocked_apps: Vec::new(),
       cues: true,
       pause_media_during_dictation: true,
+      pin_target_window: true,
+      follow_keyboard_layout_lang: false,
+      live_streaming_preview: false,
       input_device_name: String::new(),
       dictionary: Vec::new(),
       send_phrases: Vec::new(),

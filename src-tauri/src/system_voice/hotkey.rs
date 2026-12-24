@@ -8,6 +8,9 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 pub enum HotkeyEvent {
   Pressed,
   Released,
+  LockHandsFree,
+  Cancel,
+  RetryLast,
 }
 
 const RESERVED: &[(Modifiers, Code)] = &[
@@ -59,6 +62,38 @@ pub fn register<R: Runtime>(app: &AppHandle<R>, shortcut: Shortcut, tx: Sender<H
 
 pub fn unregister<R: Runtime>(app: &AppHandle<R>, shortcut: Shortcut) {
   let _ = app.global_shortcut().unregister(shortcut);
+}
+
+pub fn register_session_keys<R: Runtime>(app: &AppHandle<R>, tx: Sender<HotkeyEvent>, enable_space_lock: bool) -> Vec<Shortcut> {
+  let mut registered = Vec::new();
+  let esc = Shortcut::new(None, Code::Escape);
+  let tx_cancel = tx.clone();
+  if app
+    .global_shortcut()
+    .on_shortcut(esc, move |_, _, event| {
+      if event.state() == ShortcutState::Pressed {
+        let _ = tx_cancel.send(HotkeyEvent::Cancel);
+      }
+    })
+    .is_ok()
+  {
+    registered.push(esc);
+  }
+  if enable_space_lock {
+    let space = Shortcut::new(None, Code::Space);
+    if app
+      .global_shortcut()
+      .on_shortcut(space, move |_, _, event| {
+        if event.state() == ShortcutState::Pressed {
+          let _ = tx.send(HotkeyEvent::LockHandsFree);
+        }
+      })
+      .is_ok()
+    {
+      registered.push(space);
+    }
+  }
+  registered
 }
 
 #[cfg(test)]

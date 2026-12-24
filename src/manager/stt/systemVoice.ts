@@ -36,6 +36,9 @@ export interface SystemVoiceSettings {
 	blockedApps: string[];
 	cues: boolean;
 	pauseMediaDuringDictation: boolean;
+	pinTargetWindow: boolean;
+	followKeyboardLayoutLang: boolean;
+	liveStreamingPreview: boolean;
 	inputDeviceName: string;
 	dictionaryTerms: string[];
 	replacements: ReplacementRule[];
@@ -69,6 +72,7 @@ export interface SystemVoiceStatus {
 	lastError: string | null;
 	lastCommand: string | null;
 	engineReady: boolean;
+	canRetry?: boolean;
 }
 
 export const SYSTEM_VOICE_STATE_EVENT = 'manager://system-voice-state';
@@ -110,6 +114,9 @@ export const defaultSystemVoiceSettings = (): SystemVoiceSettings => ({
 	blockedApps: [],
 	cues: true,
 	pauseMediaDuringDictation: true,
+	pinTargetWindow: true,
+	followKeyboardLayoutLang: false,
+	liveStreamingPreview: false,
 	inputDeviceName: '',
 	dictionaryTerms: [],
 	replacements: [],
@@ -269,6 +276,15 @@ export const sanitizeSystemVoiceSettings = (
 		pauseMediaDuringDictation: isBoolean(src.pauseMediaDuringDictation)
 			? src.pauseMediaDuringDictation
 			: base.pauseMediaDuringDictation,
+		pinTargetWindow: isBoolean(src.pinTargetWindow)
+			? src.pinTargetWindow
+			: base.pinTargetWindow,
+		followKeyboardLayoutLang: isBoolean(src.followKeyboardLayoutLang)
+			? src.followKeyboardLayoutLang
+			: base.followKeyboardLayoutLang,
+		liveStreamingPreview: isBoolean(src.liveStreamingPreview)
+			? src.liveStreamingPreview
+			: base.liveStreamingPreview,
 		inputDeviceName:
 			typeof src.inputDeviceName === 'string'
 				? src.inputDeviceName.slice(0, MAX_DEVICE_NAME_LENGTH)
@@ -365,6 +381,9 @@ export const requestSystemVoicePermission = (
 
 export const listSystemVoiceInputDevices = (): Promise<string[]> =>
 	invoke<string[]>('system_voice_input_devices');
+
+export const retryLastSystemVoice = (): Promise<SystemVoiceStatus> =>
+	invoke<SystemVoiceStatus>('system_voice_retry_last');
 
 export const setSystemVoiceInAppActive = async (
 	active: boolean,
