@@ -1,5 +1,3 @@
-import { getUserSettings, patchUserSettings } from '@/actions/tmgr/user';
-import store from '@/store';
 import {
 	defaultSystemVoiceSettings,
 	sanitizeSystemVoiceSettings,
@@ -348,19 +346,42 @@ export const importSystemVoiceJson = (
 	return envelope.data;
 };
 
-const isLoggedIn = (): boolean => Boolean((store.getters as any)?.isLoggedIn);
+interface CloudSyncDeps {
+	getUserSettings: () => Promise<unknown>;
+	patchUserSettings: (settings: Record<string, any>) => Promise<unknown>;
+	store: {
+		state: Record<string, any>;
+		getters: Record<string, any>;
+		commit: (mutation: string, payload?: unknown) => void;
+	};
+}
 
-const readCloudEnvelope = (): SystemVoiceSyncEnvelope | null => {
-	const raw = (store.state as any)?.userSettings?.[SYSTEM_VOICE_CLOUD_KEY];
+const loadCloudDeps = async (): Promise<CloudSyncDeps> => {
+	const [{ getUserSettings, patchUserSettings }, storeMod] = await Promise.all([
+		import('@/actions/tmgr/user'),
+		import('@/store'),
+	]);
+	return {
+		getUserSettings,
+		patchUserSettings,
+		store: storeMod.default as CloudSyncDeps['store'],
+	};
+};
+
+const readCloudEnvelope = (
+	store: CloudSyncDeps['store'],
+): SystemVoiceSyncEnvelope | null => {
+	const raw = store.state?.userSettings?.[SYSTEM_VOICE_CLOUD_KEY];
 	return parseSyncEnvelope(raw);
 };
 
 const writeCloudEnvelope = async (
+	deps: CloudSyncDeps,
 	envelope: SystemVoiceSyncEnvelope,
 ): Promise<void> => {
-	await patchUserSettings({ [SYSTEM_VOICE_CLOUD_KEY]: envelope });
-	const current = (store.state as any)?.userSettings ?? {};
-	store.commit('setUserSettings', {
+	await deps.patchUserSettings({ [SYSTEM_VOICE_CLOUD_KEY]: envelope });
+	const current = deps.store.state?.userSettings ?? {};
+	deps.store.commit('setUserSettings', {
 		...current,
 		[SYSTEM_VOICE_CLOUD_KEY]: envelope,
 	});
@@ -371,7 +392,8 @@ export const pushSystemVoiceCloudSync = async (
 ): Promise<CloudSyncResult> => {
 	const meta = readSyncMeta();
 	const updatedAt = meta.updatedAt || Math.floor(now);
-	if (!isLoggedIn()) {
+	const deps = await loadCloudDeps();
+	if (!deps.store.getters?.isLoggedIn) {
 		return { status: 'offline', updatedAt };
 	}
 	const envelope: SystemVoiceSyncEnvelope = {
@@ -379,7 +401,7 @@ export const pushSystemVoiceCloudSync = async (
 		updatedAt,
 		data: extractPortableSystemVoiceSettings(systemVoice.settings),
 	};
-	await writeCloudEnvelope(envelope);
+	await writeCloudEnvelope(deps, envelope);
 	writeSyncMeta({ updatedAt, lastSyncedAt: updatedAt });
 	return { status: 'pushed', updatedAt };
 };
@@ -388,11 +410,12 @@ export const pullAndMergeSystemVoiceSettings = async (
 	now: number = Date.now(),
 ): Promise<CloudSyncResult> => {
 	const meta = readSyncMeta();
-	if (!isLoggedIn()) {
+	const deps = await loadCloudDeps();
+	if (!deps.store.getters?.isLoggedIn) {
 		return { status: 'offline', updatedAt: meta.updatedAt };
 	}
-	await getUserSettings();
-	const remote = readCloudEnvelope();
+	await deps.getUserSettings();
+	const remote = readCloudEnvelope(deps.store);
 	const localData = extractPortableSystemVoiceSettings(systemVoice.settings);
 	const result = mergePortableSettings(
 		{ data: localData, updatedAt: meta.updatedAt },
@@ -416,7 +439,7 @@ export const pullAndMergeSystemVoiceSettings = async (
 			updatedAt,
 			data: result.merged,
 		};
-		await writeCloudEnvelope(envelope);
+		await writeCloudEnvelope(deps, envelope);
 		writeSyncMeta({ updatedAt, lastSyncedAt: updatedAt });
 		return { status: 'pushed', updatedAt };
 	}
@@ -429,7 +452,7 @@ export const pullAndMergeSystemVoiceSettings = async (
 			updatedAt,
 			data: result.merged,
 		};
-		await writeCloudEnvelope(envelope);
+		await writeCloudEnvelope(deps, envelope);
 		writeSyncMeta({ updatedAt, lastSyncedAt: updatedAt });
 		return { status: 'merged', updatedAt };
 	}
