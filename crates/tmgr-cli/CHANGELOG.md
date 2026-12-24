@@ -1,3 +1,8 @@
+## 1.0.281 — 2026-12-24
+
+- Runner & CLI: add `tmgr runner trust --tree <root>` to trust a project root and its subfolders with one confirmation (refusing `/` and `$HOME`, verifying canonical ancestor `(dev, ino)` on disk) and include the exact command hint in remote untrusted-cwd errors (#1397).
+- Runner (`agy`): strip Antigravity's internal `<USER_SETTINGS_CHANGE>...</USER_SETTINGS_CHANGE>` XML blocks from user turns in transcripts so they never leak into Manager Chat or create duplicate user bubbles (#1397).
+
 ## 1.0.280 — 2026-12-24
 
 - Runner: exclude exited and handoff-hidden sessions from `max_sessions` accounting so finished sessions never block starting new agents, raise the default limit from 16 to 64, and report the active limit in the error message (#1391).
