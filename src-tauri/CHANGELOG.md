@@ -1,3 +1,12 @@
+## 0.9.365 — 2026-12-24
+
+- System-Wide Voice on macOS: dictate into any app (Telegram, Cursor, Jira, Mail, browsers) with a global hotkey, clipboard backup/restore, and voice app switching (#1181).
+- Floating Manul Dictation Pill & Media Auto-Pause: non-activating overlay starring our animated pixel-art Manul (headphones + mic while listening, glowing `>_` glasses typing while transcribing) with live audio level bars and automatic Spotify/Music/MediaRemote pause-and-resume (#1393).
+- Offline Local GigaAM v4 (RU+EN + punctuation, ~236 MB): 1-click installable local STT model inside Voice settings with automatic DPDFNet denoiser preprocessing (#1395).
+- Personal Dictionary, Context-Aware App Modes & Selected-Text Rewrite: custom IT glossary & deterministic replacements, automatic Chat/Code/Formal style presets by frontmost app, and read-only Accessibility `AXSelectedText` rewrite (#1392).
+- Local Dictation Stats & History Dashboard: 100% local SQLite stats (Time saved, Words, Avg WPM, Streak, Top Apps, Models) and last 20 dictations with 1-click Copy (#1394).
+- Manager Chat UX: allow deleting ghost/archived remote closed sessions, add `Clear all` with confirmation in `CLOSED (N)` (#1396), fix the Touch ID approve command in `Encryption` (+ Copy button), add 1-click `Open Encryption →` on approval cards, and preserve New Session modal drafts until `Start session` succeeds (#1397).
+
 ## 0.9.364 — 2026-12-22
 
 - Decisions: add a 1-click bulk `Still relevant? (N)` button in the queue header to check open/deferred cards older than 8 hours with bounded concurrency, live progress, completion status, and idempotency against duplicate checks.
