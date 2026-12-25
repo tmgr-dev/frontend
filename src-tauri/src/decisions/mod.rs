@@ -371,6 +371,63 @@ pub async fn decisions_finish_action<R: Runtime>(
   blocking(move || hub.finish_claimed_action(&run_id, result)).await
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct MeetingDecisionIn {
+  pub key: String,
+  pub title: String,
+  pub context: Option<String>,
+  pub question: Option<String>,
+  #[serde(default)]
+  pub facts: Vec<tmgr_ipc::decisions::Fact>,
+  #[serde(default)]
+  pub options: Vec<tmgr_ipc::decisions::Opt>,
+  pub priority: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MeetingDecisionResult {
+  pub id: String,
+  pub fresh: bool,
+  pub outcome: String,
+}
+
+#[tauri::command]
+pub async fn recorder_send_decision<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Window<R>,
+  input: MeetingDecisionIn,
+) -> Result<MeetingDecisionResult, String> {
+  main_window_only(&window, "recorder_send_decision")?;
+  let key = input.key.trim().to_owned();
+  if !key.starts_with("meeting-") || key.len() > 160 {
+    return Err("meeting decision key must start with \"meeting-\"".into());
+  }
+  let title = input.title.trim().to_owned();
+  if title.is_empty() {
+    return Err("meeting decision title must not be empty".into());
+  }
+  let card = tmgr_ipc::decisions::CardIn {
+    source: tmgr_ipc::decisions::Source {
+      agent: "meeting-recorder".to_owned(),
+      title: Some("Meeting Recorder".to_owned()),
+      ..Default::default()
+    },
+    kind: "decision".to_owned(),
+    blocking: false,
+    title,
+    context: input.context,
+    question: input.question,
+    facts: input.facts,
+    options: input.options,
+    key: Some(key),
+    priority: input.priority,
+    ..Default::default()
+  };
+  let hub = hub_of(&app)?;
+  let created = blocking(move || hub.create_with(card, None)).await?;
+  Ok(MeetingDecisionResult { id: created.id, fresh: created.fresh, outcome: created.outcome.to_owned() })
+}
+
 #[cfg(test)]
 mod window_path_tests {
   use super::window_path;

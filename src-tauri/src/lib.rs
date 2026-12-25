@@ -667,6 +667,10 @@ pub fn run() {
       recorder::process::recorder_llm_status,
       recorder::process::recorder_process,
       recorder::process::recorder_process_cancel,
+      #[cfg(unix)]
+      decisions::recorder_send_decision,
+      manager::recorder_manager_rooms,
+      manager::recorder_manager_send,
       recorder_overlay::recorder_set_consent,
       recorder_overlay::recorder_overlay_stop,
       recorder_overlay::recorder_overlay_hide,

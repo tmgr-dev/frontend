@@ -19,6 +19,9 @@
 		"allow-recorder-llm-status",
 		"allow-recorder-process",
 		"allow-recorder-process-cancel",
+		"allow-recorder-send-decision",
+		"allow-recorder-manager-rooms",
+		"allow-recorder-manager-send",
 		"allow-recorder-set-consent"
 	]
 }
