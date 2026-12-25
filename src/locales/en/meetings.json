@@ -238,6 +238,37 @@
 			"chatSend": "Send",
 			"chatSending": "Sending…",
 			"chatSent": "Sent to {session}"
+		},
+		"brief": {
+			"title": "Pre-Meeting Brief",
+			"topicLabel": "Meeting topic or keyword",
+			"topicPlaceholder": "Topic, project, or person (e.g. Auth refactor, Sprint sync)",
+			"prepare": "Prepare brief",
+			"refresh": "Refresh brief",
+			"preparing": "Preparing…",
+			"expand": "Expand",
+			"collapse": "Collapse",
+			"totalCount": "{count} found",
+			"empty": "Nothing matching this topic was found in open tasks, pages, or promises.",
+			"partialWarning": "Some sources could not be loaded: {sources}.",
+			"copy": "Copy brief",
+			"sendToChat": "Send to Manager Chat",
+			"sendingChat": "Sending…",
+			"sentToChat": "Sent to {title}",
+			"noChatSessions": "No open Manager Chat sessions found.",
+			"sendChatFailed": "Could not send brief to Manager Chat.",
+			"startRecording": "Start recording",
+			"recordDisabledHint": "Confirm participants are informed before starting recording.",
+			"groups": {
+				"tasks": "Open tasks",
+				"pages": "Past pages",
+				"promises": "Promises & waiting"
+			},
+			"kinds": {
+				"decision": "Decision",
+				"promise": "Promise",
+				"waiting": "Waiting"
+			}
 		}
 	}
 }

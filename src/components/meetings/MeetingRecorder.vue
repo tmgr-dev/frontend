@@ -92,6 +92,14 @@
 						>{{ $t('meetings.recorder.selfTest') }}</Button
 					>
 				</div>
+				<PreMeetingBrief
+					v-if="!recording"
+					:meeting-title="titleDraft"
+					:can-record="canRecord"
+					:recording="recording"
+					@update:meeting-title="titleDraft = $event"
+					@start-recording="startRecording"
+				/>
 				<p class="text-xs text-ink-subtle">
 					{{ $t('meetings.recorder.selfTestHint') }}
 				</p>
@@ -246,6 +254,7 @@
 	import { Input } from '@/components/ui/input';
 	import { Label } from '@/components/ui/label';
 	import { Switch } from '@/components/ui/switch';
+	import PreMeetingBrief from '@/components/meetings/PreMeetingBrief.vue';
 	import RecordingList from '@/components/meetings/RecordingList.vue';
 	import RecorderConsent from '@/components/meetings/RecorderConsent.vue';
 	import RecorderMeters from '@/components/meetings/RecorderMeters.vue';
@@ -315,6 +324,7 @@
 			Button,
 			Input,
 			Label,
+			PreMeetingBrief,
 			RecorderConsent,
 			RecorderMeters,
 			RecordingList,

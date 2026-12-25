@@ -58,6 +58,10 @@ jest.mock('@/components/ui/label', () => {
 		},
 	};
 });
+jest.mock('@/components/meetings/PreMeetingBrief.vue', () => ({
+	__esModule: true,
+	default: { render: () => null },
+}));
 jest.mock('@/components/meetings/RecorderConsent.vue', () => ({
 	__esModule: true,
 	default: { render: () => null },

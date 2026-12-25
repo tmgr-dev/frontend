@@ -238,6 +238,37 @@
 				"modeUpToDate": "Всё отправлено — введите вопрос",
 				"modeNoCaptions": "Субтитров пока нет — введите вопрос"
 			}
+		},
+		"brief": {
+			"title": "Предбриф перед созвоном",
+			"topicLabel": "Тема встречи или ключевое слово",
+			"topicPlaceholder": "Тема, проект или человек (например: Auth refactor, Петя)",
+			"prepare": "Подготовить бриф",
+			"refresh": "Обновить бриф",
+			"preparing": "Подготовка…",
+			"expand": "Развернуть",
+			"collapse": "Свернуть",
+			"totalCount": "Найдено: {count}",
+			"empty": "По этой теме ничего не найдено в открытых задачах, страницах и обещаниях.",
+			"partialWarning": "Часть источников не загрузилась: {sources}.",
+			"copy": "Копировать бриф",
+			"sendToChat": "Отправить в Manager Chat",
+			"sendingChat": "Отправка…",
+			"sentToChat": "Отправлено в {title}",
+			"noChatSessions": "Открытые сессии Manager Chat не найдены.",
+			"sendChatFailed": "Не удалось отправить бриф в Manager Chat.",
+			"startRecording": "Начать запись",
+			"recordDisabledHint": "Сначала отметьте, что предупредили участников о записи.",
+			"groups": {
+				"tasks": "Открытые задачи",
+				"pages": "Прошлые страницы",
+				"promises": "Обещания и ожидания"
+			},
+			"kinds": {
+				"decision": "Решение",
+				"promise": "Обещание",
+				"waiting": "Ожидание"
+			}
 		}
 	}
 }
