@@ -671,6 +671,8 @@ pub fn run() {
       recorder::process::recorder_process,
       recorder::process::recorder_process_cancel,
       recorder_overlay::recorder_set_consent,
+      recorder_overlay::recorder_hotkey_get,
+      recorder_overlay::recorder_hotkey_set,
       recorder_overlay::recorder_overlay_stop,
       recorder_overlay::recorder_overlay_hide,
       recorder_overlay::recorder_overlay_resize,
