@@ -636,7 +636,7 @@
 			@refresh-audit="store.loadAudit()"
 			@artifact-saved="onArtifactSaved"
 			@artifact-quote="onArtifactQuote"
-			@add-pending-reply="store.addPendingReply"
+			@add-pending-reply="onAddPendingReply"
 			@send-immediate-reply="onSendImmediateReply"
 			@artifact-state="onArtifactState"
 			@artifact-busy="inlineArtifactBusy = $event"
@@ -861,7 +861,7 @@
 			@close="closeArtifactDialog"
 			@saved="onArtifactSaved"
 			@quote="onArtifactQuote"
-			@add-pending-reply="store.addPendingReply"
+			@add-pending-reply="onAddPendingReply"
 			@send-immediate-reply="onSendImmediateReply"
 			@copy="copy"
 		/>
@@ -998,6 +998,7 @@
 		EXPLICIT_REPLY_FOCUS_OPTIONS,
 		type ComposerFocusOptions,
 	} from './composerFocus';
+	import { quickRepliesStore } from './quickReplies';
 	import type { MessageSelection } from './quoteSelection';
 	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
@@ -1795,6 +1796,7 @@
 			void externalVoice.load();
 			void sttSettings.load();
 			void sttModels.refresh();
+			void quickRepliesStore.syncFromCloud().catch(() => undefined);
 			this.bindTalkHost();
 			this.stopMachines = this.pairing.watch(5000);
 			void this.providerLimits.refresh();

@@ -263,9 +263,15 @@
 			:artifact-name="doc.name"
 			:artifact-version="doc.version"
 			:busy="replySubmitting"
+			:quick-replies="quickReplies"
 			@open-compose="replyPopoverMode = 'compose'"
+			@open-manage="replyPopoverMode = 'manage'"
+			@close-manage="replyPopoverMode = 'pill'"
 			@add="onAddPendingReply"
 			@send="onSendImmediateReply"
+			@add-quick-reply="onAddQuickReply"
+			@remove-quick-reply="onRemoveQuickReply"
+			@move-quick-reply="onMoveQuickReply"
 			@close="clearReplyPopover"
 		/>
 	</div>
@@ -315,6 +321,7 @@
 	} from '../types';
 	import ArtifactMilkdownEditor from './ArtifactMilkdownEditor.vue';
 	import Icon from './Icon.vue';
+	import { quickRepliesStore } from '../quickReplies';
 	import InlineReplyPopover, {
 		type InlineReplyMode,
 	} from './InlineReplyPopover.vue';
@@ -453,6 +460,9 @@
 			};
 		},
 		computed: {
+			quickReplies(): string[] {
+				return quickRepliesStore.items;
+			},
 			roomKey(): string {
 				return roomKey(this.room);
 			},
@@ -1307,7 +1317,10 @@
 				const root = this.$refs.viewBody as HTMLElement | undefined;
 				const sel = window.getSelection();
 				if (!root || !sel || sel.isCollapsed || sel.rangeCount !== 1) {
-					if (this.replyPopoverMode !== 'compose') {
+					if (
+						this.replyPopoverMode !== 'compose' &&
+						this.replyPopoverMode !== 'manage'
+					) {
 						this.selectedText = '';
 						this.selectionRect = null;
 						this.selectionOffsets = null;
@@ -1320,7 +1333,10 @@
 					!root.contains(range.startContainer) ||
 					!root.contains(range.endContainer)
 				) {
-					if (this.replyPopoverMode !== 'compose') {
+					if (
+						this.replyPopoverMode !== 'compose' &&
+						this.replyPopoverMode !== 'manage'
+					) {
 						this.selectedText = '';
 						this.selectionRect = null;
 						this.selectionOffsets = null;
@@ -1330,7 +1346,10 @@
 				}
 				const text = sel.toString().trim();
 				if (!text) {
-					if (this.replyPopoverMode !== 'compose') {
+					if (
+						this.replyPopoverMode !== 'compose' &&
+						this.replyPopoverMode !== 'manage'
+					) {
 						this.selectedText = '';
 						this.selectionRect = null;
 						this.selectionOffsets = null;
@@ -1431,6 +1450,15 @@
 				} finally {
 					this.replySubmitting = false;
 				}
+			},
+			onAddQuickReply(text: string) {
+				quickRepliesStore.add(text);
+			},
+			onRemoveQuickReply(index: number) {
+				quickRepliesStore.remove(index);
+			},
+			onMoveQuickReply(payload: { from: number; to: number }) {
+				quickRepliesStore.move(payload.from, payload.to);
 			},
 			syncHighlights() {
 				const root = this.$refs.viewBody as HTMLElement | undefined;

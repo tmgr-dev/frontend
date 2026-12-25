@@ -435,7 +435,18 @@
 		"sendNow": "Send reply",
 		"sendNowHint": "Send reply now (⌘↵)",
 		"save": "Save",
-		"delete": "Remove reply"
+		"delete": "Remove reply",
+		"manageQuickReplies": "Customize quick replies",
+		"quickRepliesTitle": "Quick replies",
+		"quickRepliesDone": "Done",
+		"quickRepliesEmpty": "Add up to 5 short replies for 1-click quoting into your draft.",
+		"quickReplyPlaceholder": "e.g. Yes, Do it, Later…",
+		"addQuickReply": "Add quick reply",
+		"removeQuickReply": "Delete quick reply",
+		"moveUp": "Move up",
+		"moveDown": "Move down",
+		"quickReplyDuplicate": "This quick reply already exists.",
+		"quickReplyLimitReached": "Maximum of {max} quick replies reached."
 	},
 	"terminalDraft": {
 		"label": "Unsent terminal draft",

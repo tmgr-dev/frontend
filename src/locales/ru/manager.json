@@ -103,7 +103,18 @@
 		"sendNow": "Отправить ответ",
 		"sendNowHint": "Отправить сейчас (⌘↵)",
 		"save": "Сохранить",
-		"delete": "Удалить ответ"
+		"delete": "Удалить ответ",
+		"manageQuickReplies": "Настроить быстрые ответы",
+		"quickRepliesTitle": "Быстрые ответы",
+		"quickRepliesDone": "Готово",
+		"quickRepliesEmpty": "Добавьте до 5 коротких ответов для цитирования в черновик в 1 клик.",
+		"quickReplyPlaceholder": "Например: Да, Делай, Потом…",
+		"addQuickReply": "Добавить быстрый ответ",
+		"removeQuickReply": "Удалить быстрый ответ",
+		"moveUp": "Поднять выше",
+		"moveDown": "Опустить ниже",
+		"quickReplyDuplicate": "Такой быстрый ответ уже есть.",
+		"quickReplyLimitReached": "Достигнут лимит: максимум {max} быстрых ответов."
 	},
 	"panel": {
 		"tabs": {

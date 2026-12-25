@@ -130,9 +130,15 @@
 			:mode="replyPopoverMode"
 			:anchor-rect="selectionRect"
 			:excerpt="selected.text"
+			:quick-replies="quickReplies"
 			@open-compose="replyPopoverMode = 'compose'"
+			@open-manage="replyPopoverMode = 'manage'"
+			@close-manage="replyPopoverMode = 'pill'"
 			@add="onAddPendingReply"
 			@send="onSendImmediateReply"
+			@add-quick-reply="onAddQuickReply"
+			@remove-quick-reply="onRemoveQuickReply"
+			@move-quick-reply="onMoveQuickReply"
 			@close="clearReplyPopover"
 		/>
 	</div>
@@ -163,6 +169,7 @@
 		type PendingReply,
 		type SelectionRect,
 	} from '../pendingReplies';
+	import { quickRepliesStore } from '../quickReplies';
 	import {
 		readMessageSelection,
 		type MessageSelection,
@@ -388,7 +395,11 @@
 		methods: {
 			setSelected(next: MessageSelection | null) {
 				if (!next) {
-					if (this.replyPopoverMode === 'compose') return;
+					if (
+						this.replyPopoverMode === 'compose' ||
+						this.replyPopoverMode === 'manage'
+					)
+						return;
 					this.selected = null;
 					this.selectionRect = null;
 					this.selectionOffsets = null;
@@ -463,6 +474,15 @@
 				const payload = this.buildReplyPayload(comment);
 				if (payload) this.$emit('send-immediate-reply', payload);
 				this.clearReplyPopover();
+			},
+			onAddQuickReply(text: string) {
+				quickRepliesStore.add(text);
+			},
+			onRemoveQuickReply(index: number) {
+				quickRepliesStore.remove(index);
+			},
+			onMoveQuickReply(payload: { from: number; to: number }) {
+				quickRepliesStore.move(payload.from, payload.to);
 			},
 			syncHighlights() {
 				const root = this.$el as HTMLElement | undefined;
@@ -920,6 +940,9 @@
 			},
 		},
 		computed: {
+			quickReplies(): string[] {
+				return quickRepliesStore.items;
+			},
 			liveCalls(): ToolCall[] {
 				return this.activity?.calls?.slice(-LIVE_CALLS) ?? [];
 			},

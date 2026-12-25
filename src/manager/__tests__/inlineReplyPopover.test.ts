@@ -177,4 +177,137 @@ describe('InlineReplyPopover', () => {
 		expect(inlineReplyBlock).not.toMatch(/var\(--border\b/);
 		expect(inlineReplyBlock).not.toMatch(/var\(--accent\b/);
 	});
+
+	it('renders empty by default with only Reply and + manage button', async () => {
+		const onOpenManage = jest.fn();
+		const mounted = mountPopover({
+			mode: 'pill',
+			anchorRect: {
+				top: 220,
+				bottom: 240,
+				left: 160,
+				right: 320,
+				width: 160,
+				height: 20,
+			},
+			excerpt: 'Selected text',
+			quickReplies: [],
+			onOpenManage,
+		});
+		await nextTick();
+
+		expect(mounted.host.querySelectorAll('.reply-quick-chip')).toHaveLength(0);
+		expect(mounted.host.querySelector('.reply-pill-sep')).toBeNull();
+		const manageBtn = mounted.host.querySelector<HTMLButtonElement>(
+			'.reply-pill-manage-btn',
+		);
+		expect(manageBtn).not.toBeNull();
+		manageBtn!.click();
+		expect(onOpenManage).toHaveBeenCalledTimes(1);
+
+		mounted.unmount();
+	});
+
+	it('renders configured quick reply chips and emits add (not send) on click', async () => {
+		const onAdd = jest.fn();
+		const onSend = jest.fn();
+		const mounted = mountPopover({
+			mode: 'pill',
+			anchorRect: {
+				top: 220,
+				bottom: 240,
+				left: 160,
+				right: 320,
+				width: 160,
+				height: 20,
+			},
+			excerpt: 'Deploy now?',
+			quickReplies: ['Да', 'Делай', 'Нет'],
+			onAdd,
+			onSend,
+		});
+		await nextTick();
+
+		const chips = Array.from(
+			mounted.host.querySelectorAll<HTMLButtonElement>('.reply-quick-chip'),
+		);
+		expect(chips.map((c) => c.textContent?.trim())).toEqual([
+			'Да',
+			'Делай',
+			'Нет',
+		]);
+		expect(mounted.host.querySelector('.reply-pill-sep')).not.toBeNull();
+
+		chips[1].click();
+		expect(onAdd).toHaveBeenCalledWith('Делай');
+		expect(onSend).not.toHaveBeenCalled();
+
+		mounted.unmount();
+	});
+
+	it('supports adding, duplicate rejection, reordering, and deleting in manage mode', async () => {
+		const onAddQuickReply = jest.fn();
+		const onRemoveQuickReply = jest.fn();
+		const onMoveQuickReply = jest.fn();
+		const onCloseManage = jest.fn();
+		const mounted = mountPopover({
+			mode: 'manage',
+			anchorRect: {
+				top: 220,
+				bottom: 240,
+				left: 160,
+				right: 320,
+				width: 160,
+				height: 20,
+			},
+			excerpt: 'Deploy now?',
+			quickReplies: ['Да', 'Нет'],
+			onAddQuickReply,
+			onRemoveQuickReply,
+			onMoveQuickReply,
+			onCloseManage,
+		});
+		await nextTick();
+
+		const input = mounted.host.querySelector<HTMLInputElement>(
+			'.reply-quick-manage input.reply-popover-input',
+		);
+		expect(input).not.toBeNull();
+
+		// Duplicate rejection
+		input!.value = '  да ';
+		input!.dispatchEvent(new Event('input'));
+		await nextTick();
+		input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+		await nextTick();
+		expect(onAddQuickReply).not.toHaveBeenCalled();
+		expect(mounted.host.querySelector('.reply-quick-error')).not.toBeNull();
+
+		// Valid add
+		input!.value = '  Потом  ';
+		input!.dispatchEvent(new Event('input'));
+		await nextTick();
+		input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+		await nextTick();
+		expect(onAddQuickReply).toHaveBeenCalledWith('Потом');
+
+		// Reorder & remove
+		const moveDownBtns = mounted.host.querySelectorAll<HTMLButtonElement>(
+			'button[aria-label="Move down"]',
+		);
+		moveDownBtns[0].click();
+		expect(onMoveQuickReply).toHaveBeenCalledWith({ from: 0, to: 1 });
+
+		const removeBtns = mounted.host.querySelectorAll<HTMLButtonElement>(
+			'button[aria-label="Delete quick reply"]',
+		);
+		removeBtns[1].click();
+		expect(onRemoveQuickReply).toHaveBeenCalledWith(1);
+
+		// Escape returns to pill
+		input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+		expect(onCloseManage).toHaveBeenCalledTimes(1);
+
+		mounted.unmount();
+	});
 });
