@@ -38,7 +38,26 @@
 		</p>
 		<ol v-else class="flex max-h-96 flex-col gap-1 overflow-y-auto text-sm">
 			<li v-for="(entry, index) in timeline" :key="index" class="flex gap-2">
-				<span class="shrink-0 font-mono text-xs text-ink-subtle"
+				<button
+					v-if="canSeek"
+					type="button"
+					class="shrink-0 cursor-pointer rounded px-0.5 font-mono text-xs text-primary underline-offset-2 hover:underline focus-visible:ring-1 focus-visible:ring-primary focus-visible:outline-none dark:text-sky-300"
+					:title="
+						$t('meetings.recorder.player.seekTo', {
+							time: formatDuration(entry.tMs),
+						})
+					"
+					:aria-label="
+						$t('meetings.recorder.player.seekTo', {
+							time: formatDuration(entry.tMs),
+						})
+					"
+					data-testid="transcript-timestamp"
+					@click="emit('seek', entry.tMs)"
+				>
+					[{{ formatDuration(entry.tMs) }}]
+				</button>
+				<span v-else class="shrink-0 font-mono text-xs text-ink-subtle"
 					>[{{ formatDuration(entry.tMs) }}]</span
 				>
 				<template v-if="entry.kind === 'segment'">
@@ -112,8 +131,12 @@
 				type: Object as PropType<RecordingMeta>,
 				required: true,
 			},
+			canSeek: {
+				type: Boolean,
+				default: false,
+			},
 		},
-		emits: ['import'],
+		emits: ['import', 'seek'],
 		setup(props, { emit }) {
 			const copied = ref(false);
 			const copyFailed = ref(false);
@@ -151,6 +174,7 @@
 				copied,
 				copyFailed,
 				copy,
+				emit,
 				exportAs,
 				exportError,
 				formatDuration,

@@ -8,6 +8,7 @@ use super::wav;
 
 pub const MIC_FILE: &str = "mic.wav";
 pub const SYSTEM_FILE: &str = "system.wav";
+pub const MIX_FILE: &str = "mix.wav";
 const META_FILE: &str = "meta.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
 const PARTIAL_FILE: &str = "transcript.partial.json";
@@ -308,7 +309,7 @@ pub fn delete(root: &Path, id: &str, audio_only: bool) -> Result<(), String> {
   let d = dir(root, id)?;
   let mut meta = read_meta(root, id)?;
   if audio_only {
-    for f in [MIC_FILE, SYSTEM_FILE] {
+    for f in [MIC_FILE, SYSTEM_FILE, MIX_FILE] {
       let p = d.join(f);
       if p.exists() {
         fs::remove_file(p).map_err(|e| e.to_string())?;

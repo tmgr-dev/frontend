@@ -664,6 +664,8 @@ pub fn run() {
       recorder::recorder_live_captions,
       recorder::recorder_set_live_captions,
       recorder::recorder_export,
+      recorder::playback::recorder_prepare_audio,
+      recorder::playback::recorder_reveal_folder,
       recorder::recorder_cancel,
       recorder::recorder_delete,
       recorder::recorder_selftest,

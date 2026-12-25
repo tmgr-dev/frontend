@@ -2,6 +2,7 @@ pub mod call_detect;
 pub mod capture;
 pub mod export;
 pub mod job;
+pub mod playback;
 pub mod process;
 pub mod session;
 pub mod store;

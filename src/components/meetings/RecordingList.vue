@@ -64,6 +64,13 @@
 						>{{ $t('meetings.recorder.retranscribe') }}</Button
 					>
 					<Button
+						size="sm"
+						variant="ghost"
+						data-testid="recording-reveal-folder"
+						@click="revealFolder(item.id)"
+						>{{ folderButtonLabel }}</Button
+					>
+					<Button
 						v-if="item.hasAudio"
 						size="sm"
 						variant="ghost"
@@ -82,11 +89,22 @@
 				</div>
 			</li>
 		</ul>
+		<p v-if="revealError" role="alert" class="text-xs text-destructive">
+			{{ revealError }}
+		</p>
 		<template v-if="viewing">
+			<RecorderPlayer
+				v-if="viewing.meta.hasAudio"
+				:recording-id="viewing.meta.id"
+				:duration-ms="viewing.meta.durationMs"
+				:seek-request="seekRequest"
+			/>
 			<RecorderTranscript
 				:segments="viewing.segments"
 				:notes="viewing.notes"
 				:meta="viewing.meta"
+				:can-seek="viewing.meta.hasAudio"
+				@seek="onSeek"
 				@import="emit('import', $event)"
 			/>
 			<RecorderInsights
@@ -102,18 +120,23 @@
 <script lang="ts">
 	import { t } from '@/i18n';
 	import { Button } from '@/components/ui/button';
+	import RecorderPlayer, {
+		type SeekRequest,
+	} from '@/components/meetings/RecorderPlayer.vue';
 	import RecorderTranscript from '@/components/meetings/RecorderTranscript.vue';
 	import RecorderInsights from '@/components/meetings/RecorderInsights.vue';
-	import type {
-		RecordingDetail,
-		RecordingMeta,
-		RecordingStatus,
+	import {
+		recorderRevealFolder,
+		type RecordingDetail,
+		type RecordingMeta,
+		type RecordingStatus,
 	} from '@/utils/meetings/recorderApi';
 	import {
+		errorMessage,
 		formatDuration,
 		formatModelBadge,
 	} from '@/utils/meetings/recorderFormat';
-	import { defineComponent, type PropType } from 'vue';
+	import { computed, defineComponent, ref, watch, type PropType } from 'vue';
 
 	const STATUS_KEYS: Record<RecordingStatus, string> = {
 		recording: 'meetings.recorder.status.recording',
@@ -143,7 +166,12 @@
 
 	export default defineComponent({
 		name: 'RecordingList',
-		components: { Button, RecorderInsights, RecorderTranscript },
+		components: {
+			Button,
+			RecorderInsights,
+			RecorderPlayer,
+			RecorderTranscript,
+		},
 		props: {
 			recordings: {
 				type: Array as PropType<RecordingMeta[]>,
@@ -169,6 +197,21 @@
 			'processed',
 		],
 		setup(props, { emit }) {
+			const revealError = ref<string | null>(null);
+			const seekRequest = ref<SeekRequest | null>(null);
+			let seekNonce = 0;
+
+			const isMac =
+				typeof navigator !== 'undefined' &&
+				/Mac/i.test(navigator.platform || navigator.userAgent || '');
+			const folderButtonLabel = computed(() =>
+				t(
+					isMac
+						? 'meetings.recorder.showInFinder'
+						: 'meetings.recorder.openFolder',
+				),
+			);
+
 			const dateLabel = (ms: number) => new Date(ms).toLocaleString();
 			const statusLabel = (value: RecordingStatus) => t(STATUS_KEYS[value]);
 			const modelBadge = (code: string | null | undefined) =>
@@ -176,13 +219,38 @@
 			const canTranscribe = (item: RecordingMeta) =>
 				TRANSCRIBABLE.includes(item.status) && !props.busy && !props.recording;
 
+			const revealFolder = async (id: string) => {
+				revealError.value = null;
+				try {
+					await recorderRevealFolder(id);
+				} catch (caught) {
+					revealError.value = errorMessage(caught);
+				}
+			};
+
+			const onSeek = (tMs: number) => {
+				seekRequest.value = { tMs, nonce: ++seekNonce };
+			};
+
+			watch(
+				() => props.viewing?.meta.id,
+				() => {
+					seekRequest.value = null;
+				},
+			);
+
 			return {
 				CHIP_CLASSES,
 				canTranscribe,
 				dateLabel,
 				emit,
+				folderButtonLabel,
 				formatDuration,
 				modelBadge,
+				onSeek,
+				revealError,
+				revealFolder,
+				seekRequest,
 				statusLabel,
 			};
 		},

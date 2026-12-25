@@ -13,6 +13,8 @@
 		"allow-recorder-set-muted",
 		"allow-recorder-note-add",
 		"allow-recorder-export",
+		"allow-recorder-prepare-audio",
+		"allow-recorder-reveal-folder",
 		"allow-recorder-cancel",
 		"allow-recorder-delete",
 		"allow-recorder-selftest",

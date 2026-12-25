@@ -69,6 +69,8 @@ const APP_COMMANDS: &[&str] = &[
   "recorder_live_captions",
   "recorder_set_live_captions",
   "recorder_export",
+  "recorder_prepare_audio",
+  "recorder_reveal_folder",
   "recorder_cancel",
   "recorder_delete",
   "recorder_selftest",

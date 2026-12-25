@@ -74,6 +74,10 @@ jest.mock('@/components/meetings/RecorderInsights.vue', () => ({
 	__esModule: true,
 	default: { render: () => null },
 }));
+jest.mock('@/components/meetings/RecorderPlayer.vue', () => ({
+	__esModule: true,
+	default: { render: () => null },
+}));
 jest.mock('@/components/meetings/RecorderTranscript.vue', () => ({
 	__esModule: true,
 	get default() {
@@ -97,6 +101,7 @@ jest.mock('@/utils/meetings/recorderApi', () => ({
 	recorderList: (...args: unknown[]) => mockList(...args),
 	recorderGet: (...args: unknown[]) => mockGet(...args),
 	recorderTranscribe: (...args: unknown[]) => mockTranscribe(...args),
+	recorderRevealFolder: async () => undefined,
 	recorderCancel: async () => undefined,
 	recorderDelete: async () => undefined,
 	recorderExport: async () => null,

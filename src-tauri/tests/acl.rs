@@ -96,6 +96,8 @@ probes!(
   recorder_live_captions,
   recorder_set_live_captions,
   recorder_export,
+  recorder_prepare_audio,
+  recorder_reveal_folder,
   recorder_cancel,
   recorder_delete,
   recorder_selftest,
@@ -311,6 +313,8 @@ fn recorder_commands_are_allowed_for_the_main_window_only() {
     "recorder_set_muted",
     "recorder_note_add",
     "recorder_export",
+    "recorder_prepare_audio",
+    "recorder_reveal_folder",
     "recorder_cancel",
     "recorder_delete",
     "recorder_selftest",
@@ -374,7 +378,7 @@ fn the_recorder_overlay_window_reaches_only_what_it_needs() {
   ] {
     assert!(call("recorder-overlay", cmd).is_ok(), "{cmd} on the overlay");
   }
-  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest", "recorder_set_consent", "recorder_hotkey_get", "recorder_hotkey_set", "recorder_call_detect_get", "recorder_call_detect_set", "recorder_call_detect_dismiss"] {
+  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_prepare_audio", "recorder_reveal_folder", "recorder_selftest", "recorder_set_consent", "recorder_hotkey_get", "recorder_hotkey_set", "recorder_call_detect_get", "recorder_call_detect_set", "recorder_call_detect_dismiss"] {
     assert!(call("recorder-overlay", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on the overlay");
   }
   for cmd in [

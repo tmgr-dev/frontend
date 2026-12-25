@@ -1,8 +1,14 @@
 const invoke = jest.fn();
 const listen = jest.fn();
+const convertFileSrc = jest.fn(
+	(path: string, protocol = 'asset') =>
+		`${protocol}://localhost/${encodeURIComponent(path)}`,
+);
 
 jest.mock('@tauri-apps/api/core', () => ({
 	invoke: (...args: unknown[]) => invoke(...args),
+	convertFileSrc: (path: string, protocol?: string) =>
+		convertFileSrc(path, protocol),
 }));
 jest.mock('@tauri-apps/api/event', () => ({
 	listen: (...args: unknown[]) => listen(...args),
@@ -14,6 +20,7 @@ beforeEach(() => {
 	invoke.mockReset();
 	invoke.mockResolvedValue(null);
 	listen.mockReset();
+	convertFileSrc.mockClear();
 });
 
 describe('recorder api wrappers', () => {
@@ -57,6 +64,8 @@ describe('recorder api wrappers', () => {
 			'recorder_export',
 			{ id: 'r1', kind: 'md' },
 		],
+		['recorderPrepareAudio', ['r1'], 'recorder_prepare_audio', { id: 'r1' }],
+		['recorderRevealFolder', ['r1'], 'recorder_reveal_folder', { id: 'r1' }],
 		['recorderLlmStatus', [], 'recorder_llm_status', undefined],
 		['recorderProcess', ['r1'], 'recorder_process', { id: 'r1' }],
 		[
@@ -98,6 +107,42 @@ describe('recorder api wrappers', () => {
 		invoke.mockResolvedValueOnce(status);
 
 		await expect(api.recorderStatus()).resolves.toBe(status);
+	});
+
+	it('builds a tmgrfile URL with version query parameter', async () => {
+		const url = await api.recorderAudioUrl({
+			path: '/recordings/r1/mix.wav',
+			protocolPath: '_recordings/r1/mix.wav',
+			durationMs: 5000,
+			bytes: 160044,
+			version: 1700000000,
+		});
+
+		expect(convertFileSrc).toHaveBeenCalledWith(
+			'_recordings/r1/mix.wav',
+			'tmgrfile',
+		);
+		expect(url).toBe(
+			'tmgrfile://localhost/_recordings%2Fr1%2Fmix.wav?v=1700000000',
+		);
+	});
+
+	it('preserves Windows-style http://tmgrfile.localhost URLs with version query', async () => {
+		convertFileSrc.mockImplementationOnce(
+			(path: string, protocol = 'asset') =>
+				`http://${protocol}.localhost/${encodeURIComponent(path)}`,
+		);
+		const url = await api.recorderAudioUrl({
+			path: 'C:\\recordings\\r1\\mix.wav',
+			protocolPath: '_recordings/r1/mix.wav',
+			durationMs: 5000,
+			bytes: 160044,
+			version: 42,
+		});
+
+		expect(url).toBe(
+			'http://tmgrfile.localhost/_recordings%2Fr1%2Fmix.wav?v=42',
+		);
 	});
 });
 

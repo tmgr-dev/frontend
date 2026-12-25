@@ -150,6 +150,14 @@ export interface SelfTestResult {
 	systemSupported: boolean;
 }
 
+export interface PreparedAudio {
+	path: string;
+	protocolPath: string;
+	durationMs: number;
+	bytes: number;
+	version: number;
+}
+
 export const PROGRESS_EVENT = 'recorder://progress';
 export const PROCESS_EVENT = 'recorder://process-progress';
 export const OPEN_MEETINGS_EVENT = 'recorder://open-meetings';
@@ -212,6 +220,20 @@ export const recorderExport = (
 	kind: ExportKind,
 ): Promise<string | null> =>
 	call<string | null>('recorder_export', { id, kind });
+
+export const recorderPrepareAudio = (id: string): Promise<PreparedAudio> =>
+	call<PreparedAudio>('recorder_prepare_audio', { id });
+
+export const recorderRevealFolder = (id: string): Promise<void> =>
+	call<void>('recorder_reveal_folder', { id });
+
+export const recorderAudioUrl = async (
+	prepared: PreparedAudio,
+): Promise<string> => {
+	const core = await import('@tauri-apps/api/core');
+	const base = core.convertFileSrc(prepared.protocolPath, 'tmgrfile');
+	return prepared.version ? `${base}?v=${prepared.version}` : base;
+};
 
 export const recorderLlmStatus = (): Promise<LlmStatus> =>
 	call<LlmStatus>('recorder_llm_status');

@@ -97,6 +97,18 @@
 		"externalStt": "External STT",
 		"deleteAudio": "Delete audio",
 		"delete": "Delete",
+		"openFolder": "Open folder",
+		"showInFinder": "Show in Finder",
+		"player": {
+			"play": "Play",
+			"pause": "Pause",
+			"loading": "Preparing audio…",
+			"error": "Could not play audio.",
+			"retry": "Retry",
+			"speed": "Playback speed {rate}×",
+			"seek": "Seek audio",
+			"seekTo": "Jump to {time}"
+		},
 		"deleteConfirm": "Delete this recording and its transcript from this computer?",
 		"status": {
 			"recording": "Recording",

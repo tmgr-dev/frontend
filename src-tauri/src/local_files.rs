@@ -151,6 +151,9 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, request: Request<Vec<u8>>) -> Resp
   if request.method() == Method::OPTIONS {
     return respond(StatusCode::NO_CONTENT, Vec::new(), "text/plain");
   }
+  if let Some(recording_id) = crate::recorder::playback::parse_protocol_path(request.uri().path()) {
+    return crate::recorder::playback::handle_protocol(app, &recording_id, request);
+  }
   let Some((code, key)) = parse_target(request.uri().path()) else {
     return error(StatusCode::BAD_REQUEST, "bad file path");
   };
