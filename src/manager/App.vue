@@ -129,7 +129,11 @@
 				:questions-open="questionsOpen"
 				:open-decisions="roomCardIds.length"
 				:artifact-count="artifacts.length"
-				:voice-call-active="voiceCallLive"
+				:voice-call-active="voiceCallLive || voiceBriefingCallStarting"
+				:voice-briefing="voiceBriefing"
+				:voice-briefing-loading="voiceBriefingLoading"
+				:voice-briefing-speaking="voiceBriefingSpeaking"
+				:speaker-available="speakerAvailable"
 				:talk-active="talk.active"
 				:manul-visible="manulVisible"
 				:ptt-active="talk.pttActive"
@@ -159,6 +163,11 @@
 				@open-artifacts="openArtifactsPanel"
 				@open-files="openSilentFile()"
 				@toggle-voice-call="toggleVoiceCall"
+				@open-voice-briefing="openVoiceBriefing"
+				@refresh-voice-briefing="loadVoiceBriefing"
+				@start-voice-briefing-call="startVoiceBriefingCall"
+				@read-voice-briefing="readVoiceBriefing"
+				@stop-voice-briefing="stopVoiceBriefing"
 				@toggle-talk="toggleTalkMode"
 				@toggle-manul="toggleManulVisible"
 				@toggle-pin="store.activeKey && togglePinRoom(store.activeKey)"
@@ -898,6 +907,7 @@
 		isDesktopApp,
 	} from '@/utils/desktop';
 	import { defineComponent } from 'vue';
+	import { currentLocale } from '../i18n';
 	import { onDecisionsChanged } from '../decisions/api';
 	import {
 		decisionsFocusCard,
@@ -1084,6 +1094,11 @@
 	} from './voice/toolBridge';
 	import type { VoiceActionRef } from './voice/types';
 	import { createVoiceCallController } from './voice/useVoiceCall';
+	import {
+		buildVoiceBriefing,
+		VOICE_BRIEFING_SPEAKER_ID,
+		type VoiceBriefingResult,
+	} from './voice/voiceBriefing';
 
 	const numbersController = createNumbersController();
 
@@ -1203,6 +1218,12 @@
 					p === 'reconnecting' ||
 					p === 'ending'
 				);
+			},
+			voiceBriefingSpeaking(): boolean {
+				return speaker.speakingId === VOICE_BRIEFING_SPEAKER_ID;
+			},
+			speakerAvailable(): boolean {
+				return speaker.available;
 			},
 			inAppVoiceActive(): boolean {
 				return (
@@ -1530,6 +1551,10 @@
 				pendingPopoutRoomKey: popout.roomKey,
 				selectingPopoutRoom: false,
 				sidebarCollapsed: popout.popout,
+				voiceBriefing: null as VoiceBriefingResult | null,
+				voiceBriefingLoading: false,
+				voiceBriefingLoadGen: 0,
+				voiceBriefingCallStarting: false,
 				sidebarPttGen: 0,
 				sidebarPttHolding: false,
 				chatDragDepth: 0,
@@ -1638,6 +1663,9 @@
 			'voiceCall.state.phase'(next: string, prev: string) {
 				if (next !== prev) {
 					this.touchManulActivity();
+				}
+				if (next !== 'idle' && speaker.speakingId) {
+					speaker.stop();
 				}
 			},
 			inAppVoiceActive(next: boolean) {
@@ -1880,6 +1908,9 @@
 			this.unlistenDecisions?.();
 			this.unlistenWindowFocus?.();
 			talkMode.stop();
+			if (speaker.speakingId === VOICE_BRIEFING_SPEAKER_ID) {
+				speaker.stop();
+			}
 			void this.voiceCall.dispose();
 			void setSystemVoiceInAppActive(false);
 			window.removeEventListener('keydown', this.onGlobalKey);
@@ -2622,6 +2653,10 @@
 					void this.voiceCall.endCall();
 					return;
 				}
+				if (this.voiceBriefingCallStarting) return;
+				if (speaker.speakingId) {
+					speaker.stop();
+				}
 				if (this.talk.active || this.talk.pttActive) {
 					talkMode.stop();
 				}
@@ -2634,16 +2669,104 @@
 						: [],
 					rooms: this.store.rooms,
 				});
-				void this.voiceCall.startCall({
-					originRoom: info?.room ?? null,
-					roomId: activeKey,
-					machine: info?.room.machine,
-					language:
-						typeof navigator !== 'undefined' && navigator.language
-							? navigator.language.slice(0, 2)
-							: 'en',
-					context,
-				});
+				this.voiceBriefingCallStarting = true;
+				void this.voiceCall
+					.startCall({
+						originRoom: info?.room ?? null,
+						roomId: activeKey,
+						machine: info?.room.machine,
+						language:
+							typeof navigator !== 'undefined' && navigator.language
+								? navigator.language.slice(0, 2)
+								: 'en',
+						context,
+					})
+					.catch(() => undefined)
+					.finally(() => {
+						this.voiceBriefingCallStarting = false;
+					});
+			},
+			async loadVoiceBriefing() {
+				const gen = ++this.voiceBriefingLoadGen;
+				this.voiceBriefingLoading = true;
+				try {
+					const locale =
+						currentLocale() ||
+						(typeof navigator !== 'undefined' && navigator.language) ||
+						'en';
+					const result = await buildVoiceBriefing({
+						locale,
+						rooms: this.store.rooms,
+						unreadByRoom: this.store.unreadByRoom,
+						messagesByRoom: this.store.messagesByRoom,
+						routinesAuth: {
+							baseUrl: import.meta.env.VITE_API_BASE_URL ?? '',
+							token: readStoredToken(window.localStorage),
+						},
+					});
+					if (gen !== this.voiceBriefingLoadGen) return;
+					this.voiceBriefing = result;
+				} catch {
+					// buildVoiceBriefing catches per-source errors; guard unexpected failures.
+				} finally {
+					if (gen === this.voiceBriefingLoadGen) {
+						this.voiceBriefingLoading = false;
+					}
+				}
+			},
+			openVoiceBriefing() {
+				void this.loadVoiceBriefing();
+			},
+			startVoiceBriefingCall() {
+				if (
+					this.voiceCallLive ||
+					this.voiceBriefingCallStarting ||
+					!this.voiceBriefing
+				) {
+					return;
+				}
+				if (speaker.speakingId) {
+					speaker.stop();
+				}
+				if (this.talk.active || this.talk.pttActive) {
+					talkMode.stop();
+				}
+				const info = this.activeInfo;
+				const activeKey = info ? roomKey(info.room) : undefined;
+				this.voiceBriefingCallStarting = true;
+				void this.voiceCall
+					.startCall({
+						originRoom: info?.room ?? null,
+						roomId: activeKey,
+						machine: info?.room.machine,
+						language: this.voiceBriefing.locale,
+						context: this.voiceBriefing.callContext,
+					})
+					.catch(() => undefined)
+					.finally(() => {
+						this.voiceBriefingCallStarting = false;
+					});
+			},
+			readVoiceBriefing() {
+				if (
+					this.voiceCallLive ||
+					this.voiceBriefingCallStarting ||
+					!this.voiceBriefing
+				) {
+					return;
+				}
+				if (this.talk.active || this.talk.pttActive) {
+					talkMode.stop();
+				}
+				speaker.toggle(
+					VOICE_BRIEFING_SPEAKER_ID,
+					this.voiceBriefing.spokenScript,
+				);
+			},
+			stopVoiceBriefing() {
+				if (speaker.speakingId === VOICE_BRIEFING_SPEAKER_ID) {
+					speaker.stop();
+				}
 			},
 			openVoiceActionRef(ref: VoiceActionRef) {
 				if (ref.kind === 'session' && ref.id) {

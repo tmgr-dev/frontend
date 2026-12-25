@@ -882,5 +882,28 @@
 	"presence": {
 		"copy": "Копировать",
 		"copied": "Скопировано"
+	},
+	"voiceBriefing": {
+		"title": "Голосовой дайджест",
+		"buttonLabel": "Голосовой дайджест",
+		"reading": "Дайджест",
+		"loading": "Собираем дайджест…",
+		"allClear": "Всё чисто! Открытых решений, рутин и непрочитанных ответов агентов нет.",
+		"countsSummary": "{decisions} решений · {routines} рутин · {replies} ответов агентов",
+		"showPreview": "Подробнее",
+		"hidePreview": "Скрыть",
+		"decisionsSection": "Открытые решения",
+		"routinesSection": "Рутины на сегодня",
+		"repliesSection": "Ответы агентов",
+		"startVoiceCall": "Звонок с дайджестом",
+		"startVoiceCallHint": "Начать голосовой звонок с загруженным дайджестом, чтобы действовать голосом",
+		"readAloud": "Озвучить",
+		"readAloudHint": "Прочитать 60-секундный дайджест вслух через TTS",
+		"stopReading": "Стоп",
+		"callAlreadyActive": "Недоступно во время активного голосового звонка",
+		"ttsUnavailable": "Озвучивание недоступно",
+		"partialUnavailable": "Часть источников не загрузилась; показаны доступные данные.",
+		"refresh": "Обновить дайджест",
+		"close": "Закрыть"
 	}
 }

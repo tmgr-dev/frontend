@@ -105,6 +105,19 @@
 					</button>
 				</div>
 
+				<VoiceBriefingButton
+					:briefing="voiceBriefing"
+					:loading="voiceBriefingLoading"
+					:speaking="voiceBriefingSpeaking"
+					:speaker-available="speakerAvailable"
+					:voice-call-active="voiceCallActive"
+					@open="$emit('open-voice-briefing')"
+					@refresh="$emit('refresh-voice-briefing')"
+					@start-call="$emit('start-voice-briefing-call')"
+					@read-aloud="$emit('read-voice-briefing')"
+					@stop-read-aloud="$emit('stop-voice-briefing')"
+				/>
+
 				<button
 					type="button"
 					:class="
@@ -196,11 +209,13 @@
 	import type { RoomViewMode } from '../ptyView';
 	import { infoTitle, isRawSessionId } from '../sessionTitle';
 	import { roomKey, type RoomInfo } from '../types';
+	import type { VoiceBriefingResult } from '../voice/voiceBriefing';
 	import AgentConfigPopover from './AgentConfigPopover.vue';
 	import Avatar from './Avatar.vue';
 	import ChatHeaderPopover from './ChatHeaderPopover.vue';
 	import Icon from './Icon.vue';
 	import StatePill from './StatePill.vue';
+	import VoiceBriefingButton from './VoiceBriefingButton.vue';
 	import { modelPillText, roomCapabilities } from './viewHelpers';
 
 	export default defineComponent({
@@ -211,6 +226,7 @@
 			ChatHeaderPopover,
 			Icon,
 			StatePill,
+			VoiceBriefingButton,
 		},
 		props: {
 			info: { type: Object as PropType<RoomInfo>, required: true },
@@ -225,6 +241,13 @@
 			openDecisions: { type: Number, default: 0 },
 			artifactCount: { type: Number, default: 0 },
 			voiceCallActive: { type: Boolean, default: false },
+			voiceBriefing: {
+				type: Object as PropType<VoiceBriefingResult | null>,
+				default: null,
+			},
+			voiceBriefingLoading: { type: Boolean, default: false },
+			voiceBriefingSpeaking: { type: Boolean, default: false },
+			speakerAvailable: { type: Boolean, default: true },
 			talkActive: { type: Boolean, default: false },
 			manulVisible: { type: Boolean, default: true },
 			pttActive: { type: Boolean, default: false },
@@ -257,6 +280,11 @@
 			'open-artifacts',
 			'open-files',
 			'toggle-voice-call',
+			'open-voice-briefing',
+			'refresh-voice-briefing',
+			'start-voice-briefing-call',
+			'read-voice-briefing',
+			'stop-voice-briefing',
 			'toggle-talk',
 			'toggle-manul',
 			'toggle-pin',

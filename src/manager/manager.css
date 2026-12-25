@@ -8965,3 +8965,196 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	color: var(--brand);
 	font-weight: 500;
 }
+
+.manager .vb-wrap {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+}
+
+.manager .vb-icon-btn {
+	color: var(--muted);
+}
+
+.manager .vb-icon-btn:hover {
+	color: var(--ink);
+}
+
+.manager .vb-trigger-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 28px;
+	padding: 0 10px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--brand) 45%, var(--line));
+	background: color-mix(in srgb, var(--brand) 14%, var(--raised));
+	color: var(--brand);
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.manager .vb-speaking-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--brand);
+	flex: none;
+}
+
+.manager .vb-pop {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 6px);
+	z-index: 45;
+	width: 320px;
+	max-width: min(320px, calc(100vw - 24px));
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--line);
+	background: var(--raised);
+	color: var(--ink);
+	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.manager .vb-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.manager .vb-head-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+}
+
+.manager .vb-head-acts {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.manager .vb-mini-btn {
+	width: 24px;
+	height: 24px;
+}
+
+.manager .vb-loading,
+.manager .vb-empty {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--muted);
+	padding: 6px 2px;
+}
+
+.manager .vb-empty {
+	color: var(--done-fg);
+}
+
+.manager .vb-summary-block {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.manager .vb-counts {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: 12px;
+	color: var(--muted);
+	padding: 6px 8px;
+	border-radius: 6px;
+	background: var(--hover);
+}
+
+.manager .vb-details-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	border: 0;
+	background: transparent;
+	color: var(--ink);
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+	padding: 0;
+	flex: none;
+}
+
+.manager .vb-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 220px;
+	overflow-y: auto;
+	padding-right: 2px;
+}
+
+.manager .vb-section-label {
+	font-size: 10px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--muted);
+	margin-bottom: 3px;
+}
+
+.manager .vb-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.manager .vb-item {
+	display: flex;
+	align-items: baseline;
+	gap: 5px;
+	font-size: 12px;
+	line-height: 1.35;
+}
+
+.manager .vb-item-num,
+.manager .vb-item-time {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--muted);
+	flex: none;
+}
+
+.manager .vb-item-meta {
+	color: var(--muted);
+	font-style: normal;
+}
+
+.manager .vb-partial-note {
+	margin: 0;
+	font-size: 11px;
+	color: var(--muted);
+}
+
+.manager .vb-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding-top: 2px;
+}
+
+.manager .vb-act-btn {
+	flex: 1;
+	justify-content: center;
+}

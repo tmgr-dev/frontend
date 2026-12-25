@@ -264,6 +264,7 @@ describe('ChatHeader ?N badge', () => {
 		'./StatePill.vue': stub,
 		'./ChatHeaderPopover.vue': Popover,
 		'./AgentConfigPopover.vue': stub,
+		'./VoiceBriefingButton.vue': stub,
 	});
 
 	it('shows attention count on more button and ?N trigger inside popover, hides when empty, and emits toggle-questions', async () => {
