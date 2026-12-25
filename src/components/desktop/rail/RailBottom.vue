@@ -40,12 +40,16 @@
 	} from '@/components/ui/popover';
 	import { t } from '@/i18n';
 	import { Ellipsis } from 'lucide-vue-next';
-	import { computed, defineComponent, ref } from 'vue';
-	import { useRouter } from 'vue-router';
+	import { computed, defineComponent, nextTick, ref } from 'vue';
+	import {
+		isNavigationFailure,
+		NavigationFailureType,
+		useRouter,
+	} from 'vue-router';
 	import ToolsNavList from '../../general/nav/ToolsNavList.vue';
 	import UserMenu from '../../general/nav/UserMenu.vue';
 	import { activeScreen } from './activeScreen';
-	import { useDockedSuspend } from './dockedSuspend';
+	import { holdDockedSuspend, useDockedSuspend } from './dockedSuspend';
 	import { railCollapsed } from './railHost';
 	import { showScreen } from './screenCommands';
 
@@ -77,7 +81,17 @@
 				event.preventDefault();
 				event.stopPropagation();
 				const href = anchor.getAttribute('href') ?? '/';
-				void showScreen('tasks').then(() => router.push(href));
+				void holdDockedSuspend('rail-more-nav', async () => {
+					const failure = await router.push(href).catch(() => undefined);
+					if (
+						isNavigationFailure(failure, NavigationFailureType.aborted) ||
+						isNavigationFailure(failure, NavigationFailureType.cancelled)
+					) {
+						return;
+					}
+					await nextTick();
+					await showScreen('tasks');
+				});
 			};
 
 			return { collapsed: railCollapsed, open, label, onContentClick };

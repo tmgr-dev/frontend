@@ -1,9 +1,60 @@
-import { onBeforeUnmount, watch, type Ref } from 'vue';
+import { nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { activeScreen } from './activeScreen';
 import { suspendDocked } from './suspendDocked';
 
 export const RESTORE_DEBOUNCE_MS = 50;
+export const PAINT_FALLBACK_MS = 32;
+
+export const dockedSuspended = ref(false);
+
+const waitForPaint = async (): Promise<void> => {
+	await nextTick();
+	if (
+		typeof requestAnimationFrame !== 'function' ||
+		(typeof document !== 'undefined' && document.visibilityState === 'hidden')
+	) {
+		return;
+	}
+	await new Promise<void>((resolve) => {
+		let done = false;
+		const finish = () => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(finish, PAINT_FALLBACK_MS);
+		requestAnimationFrame(() => {
+			requestAnimationFrame(finish);
+		});
+	});
+};
+
+export const createDockedSuspendApplier = (
+	apply: (on: boolean) => Promise<void> | void,
+	suspended: Ref<boolean>,
+	waitPaint: () => Promise<void> = waitForPaint,
+) => {
+	return async (on: boolean): Promise<void> => {
+		if (on) {
+			suspended.value = true;
+			try {
+				await waitPaint();
+				await apply(true);
+			} catch (error) {
+				suspended.value = false;
+				throw error;
+			}
+			return;
+		}
+		try {
+			await apply(false);
+		} finally {
+			suspended.value = false;
+		}
+	};
+};
 
 export const createSuspendController = (
 	apply: (on: boolean) => Promise<void> | void,
@@ -63,7 +114,9 @@ export const createSuspendController = (
 
 export const WATCHDOG_MS = 1000;
 
-const controller = createSuspendController(suspendDocked);
+const controller = createSuspendController(
+	createDockedSuspendApplier(suspendDocked, dockedSuspended),
+);
 const openRefs = new Map<string, Ref<boolean>>();
 let watchdog: ReturnType<typeof setInterval> | undefined;
 
@@ -85,6 +138,22 @@ const acquire = (id: string) => {
 const release = (id: string) => {
 	controller.release(id);
 	if (controller.size() === 0) stopWatchdog();
+};
+
+export const holdDockedSuspend = async <T>(
+	id: string,
+	fn: () => Promise<T>,
+): Promise<T> => {
+	const held = ref(true);
+	openRefs.set(id, held);
+	acquire(id);
+	try {
+		return await fn();
+	} finally {
+		held.value = false;
+		openRefs.delete(id);
+		release(id);
+	}
 };
 
 export const useDockedSuspend = (id: string, open: Ref<boolean>) => {

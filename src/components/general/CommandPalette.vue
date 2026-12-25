@@ -119,6 +119,12 @@
 		takeReturnFocus,
 		type RecentEntry,
 	} from '@/utils/commandPalette';
+	import { activeScreen } from '@/components/desktop/rail/activeScreen';
+	import {
+		holdDockedSuspend,
+		useDockedSuspend,
+	} from '@/components/desktop/rail/dockedSuspend';
+	import { showScreen } from '@/components/desktop/rail/screenCommands';
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { openPageWindow, pageWindowTarget } from '@/utils/pageWindow';
 	import {
@@ -143,13 +149,19 @@
 	import {
 		computed,
 		defineComponent,
+		nextTick,
 		onBeforeUnmount,
 		onMounted,
 		ref,
 		watch,
 		type Component,
 	} from 'vue';
-	import { useRoute, useRouter } from 'vue-router';
+	import {
+		isNavigationFailure,
+		NavigationFailureType,
+		useRoute,
+		useRouter,
+	} from 'vue-router';
 	import { useStore } from 'vuex';
 
 	interface Workspace {
@@ -198,6 +210,7 @@
 			const isDesktop = isDesktopApp();
 
 			const open = commandPaletteOpen;
+			if (isDesktop) useDockedSuspend('command-palette', open);
 			const query = ref('');
 			const highlighted = ref<string | undefined>();
 			const loading = ref(false);
@@ -465,8 +478,14 @@
 			};
 
 			const activate = async (item: PaletteItem, newTab: boolean) => {
+				const leaveDocked = isDesktop && !!activeScreen.value;
 				open.value = false;
 				if (item.workspace) {
+					if (leaveDocked) {
+						await holdDockedSuspend('command-palette-nav', async () => {
+							await showScreen('tasks');
+						});
+					}
 					emit('switch-workspace', item.workspace);
 					return;
 				}
@@ -478,7 +497,21 @@
 					return;
 				}
 				if (newTab && item.recent && (await openDetached(item.recent))) return;
-				await router.push(to);
+				if (!leaveDocked) {
+					await router.push(to);
+					return;
+				}
+				await holdDockedSuspend('command-palette-nav', async () => {
+					const failure = await router.push(to);
+					if (
+						isNavigationFailure(failure, NavigationFailureType.aborted) ||
+						isNavigationFailure(failure, NavigationFailureType.cancelled)
+					) {
+						return;
+					}
+					await nextTick();
+					await showScreen('tasks');
+				});
 			};
 
 			const choose = (event: SelectEvent, item: PaletteItem) => {

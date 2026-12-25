@@ -11,6 +11,7 @@ import {
 	outboxHeader,
 	terminalHeader,
 } from '../rail/activeScreen';
+import { dockedSuspended } from '../rail/dockedSuspend';
 
 const mockInvoke = jest.fn();
 let mockNativeTitleBar = true;
@@ -101,6 +102,7 @@ beforeEach(async () => {
 	mockInvoke.mockResolvedValue(undefined);
 	await setLocale('en', { persist: false });
 	activeScreen.value = null;
+	dockedSuspended.value = false;
 	decisionsTabs.value = null;
 	outboxHeader.value = null;
 	terminalHeader.value = null;
@@ -385,5 +387,51 @@ describe('DockedScreenBar left edge', () => {
 		const container = await mountBar();
 
 		expect(leftOf(container)).toBe('var(--rail-w, 0px)');
+	});
+});
+
+describe('DockedScreenBar suspend backdrop', () => {
+	const backdropOf = (container: HTMLElement) =>
+		container.querySelector(
+			'[data-testid="docked-suspend-backdrop"]',
+		) as HTMLElement | null;
+
+	it('does not render when not suspended or when no docked screen is active', async () => {
+		const container = await mountBar();
+		expect(backdropOf(container)).toBeNull();
+
+		dockedSuspended.value = true;
+		await flush();
+		expect(backdropOf(container)).toBeNull();
+
+		dockedSuspended.value = false;
+		activeScreen.value = 'manager';
+		await flush();
+		expect(backdropOf(container)).toBeNull();
+	});
+
+	it('covers the docked content area while suspended and clears on restore or route switch', async () => {
+		activeScreen.value = 'manager';
+		dockedSuspended.value = true;
+		const container = await mountBar();
+
+		const backdrop = backdropOf(container);
+		expect(backdrop).not.toBeNull();
+		expect(backdrop!.className).toContain('bg-surface');
+		expect(backdrop!.className).toContain('z-[35]');
+		expect(backdrop!.style.left).toBe('var(--rail-w, 0px)');
+		expect(backdrop!.style.top).toBe('40px');
+
+		dockedSuspended.value = false;
+		await flush();
+		expect(backdropOf(container)).toBeNull();
+
+		dockedSuspended.value = true;
+		await flush();
+		expect(backdropOf(container)).not.toBeNull();
+
+		activeScreen.value = null;
+		await flush();
+		expect(backdropOf(container)).toBeNull();
 	});
 });

@@ -38,6 +38,16 @@
 			</button>
 		</div>
 	</div>
+	<div
+		v-if="activeScreen && dockedSuspended"
+		data-testid="docked-suspend-backdrop"
+		aria-hidden="true"
+		class="fixed right-0 bottom-0 z-[35] bg-surface"
+		:style="{
+			left: 'var(--rail-w, 0px)',
+			top: `${TITLEBAR_HEIGHT}px`,
+		}"
+	/>
 </template>
 
 <script lang="ts">
@@ -58,6 +68,7 @@
 		terminalHeader,
 		terminalTitle,
 	} from './rail/activeScreen';
+	import { dockedSuspended } from './rail/dockedSuspend';
 	import { dockedScreenTitle, TITLEBAR_HEIGHT } from './rail/railState';
 
 	export default defineComponent({
@@ -119,6 +130,7 @@
 				popOut,
 				popping,
 				activeScreen,
+				dockedSuspended,
 				tabsState,
 				outboxState,
 				terminalState,
