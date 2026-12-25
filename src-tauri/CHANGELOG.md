@@ -1,3 +1,9 @@
+## 0.9.369 — 2026-12-25
+
+- Pre-Meeting Brief: 1-click `Prepare brief` before starting a meeting pulls matching open Tasks, past Pages, and open Promises/Decisions with `Copy brief`, `Send to Manager Chat`, and `Start recording` (#1414).
+- Morning / Evening Voice Briefing: 1-click `Voice Briefing` button in Manager Chat header gathers top open Decisions, today's Routines, and unread/waiting agent replies into a 60-second spoken briefing or interactive Voice Call Briefing (#1415).
+- macOS Call Auto-Detector & Promise Detector: detect active calls (Zoom, Meet, Teams, Slack, Telegram, FaceTime, Discord) with 1-click `Start recording` / 30-min snooze, and extract `You promised` / `Promised to you` commitments in `RecorderInsights` with explicit `+ Promise` / `+ Waiting` approval buttons (#1413).
+
 ## 0.9.368 — 2026-12-25
 
 - Voice Call Direct WebRTC & Live Chat Sync: connect directly to OpenAI Realtime over WebRTC using backend-minted ephemeral client secrets (~300ms latency, automatic WS fallback) and sync live Manager Chat messages into active calls + post concise call recaps back into the chat timeline (#1405, #1407).
