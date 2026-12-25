@@ -14,7 +14,7 @@ Lesson five: the Decisions inbox. An agent asks a question, you answer in one pl
 
 ### Ask {#t-ask}
 
-`ask` sends a question card: a title, context, options, and the recommended option. The `--wait` flag blocks until you answer, so the agent waits for a decision instead of guessing. The `--key` flag names the question, so sending it again updates the same card.
+`ask` sends a question card: a title, context, options, and the recommended option. The `--wait` flag blocks until you answer, so the agent waits for a decision instead of guessing. The `--key` flag names the question, so sending it again updates the same card. Similar-card deduplication is on by default on the same task to avoid duplicate cards; pass `--force-new` to force a separate card anyway.
 
 ```sh
 tmgr ask --title "Which database for the blog?" \
@@ -31,7 +31,12 @@ The sort row under the search box orders the queue: **Default order**, **Priorit
 
 ### Answer {#t-answer}
 
-The answer lands in the terminal right away, and the agent carries on.
+Sending an answer starts a 4-second countdown with an **Undo** button so accidental clicks can be cancelled before delivery. Once sent, the answer lands in the terminal right away, and the agent carries on.
+
+On Desktop and Mobile, two extra actions help keep the queue clean:
+
+- **Still relevant? (N)**: 1-click bulk button in the queue header that checks all open cards idle for 8 hours or more with their agents.
+- **Split**: asks the agent (with an optional hint) to split a multi-part card into separate focused cards.
 
 ### Past answers {#t-answers}
 
@@ -40,6 +45,8 @@ The answer lands in the terminal right away, and the agent carries on.
 ```sh
 tmgr decisions answers --key blog-
 ```
+
+Every card event is recorded in an append-only `decision_events` log. Run `tmgr decisions stats --days 7` (1 to 365 days) to inspect noisy actors, dedup counts, reopen rate after expiry, median reaction latency, and ignored cards.
 
 And for the agents themselves, there's an MCP server: `tmgr mcp` gives them tools to ask you a question, look up past answers, and send you a notification.
 

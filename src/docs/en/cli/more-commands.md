@@ -130,13 +130,23 @@ tmgr --ws local:my-notes task confirm TM-12
 
 It shows everything an agent will read: the title, the description, the checkpoints and the comments. Type the first 12 characters of the snapshot it prints to confirm. It works only in a terminal, never inside an agent session, and only for local workspaces. If the task changes in the meantime, nothing is confirmed.
 
-## Answers no agent picked up {#pending-delivery}
+## Answers no agent picked up and Decisions stats {#pending-delivery}
 
 ```sh
 tmgr decisions pending-delivery
+tmgr decisions stats --days 7
 ```
 
-It lists the answers you gave in the Decisions inbox that no agent has picked up yet, oldest first: when you answered, the card id, the delivery state, the task and the title. It needs the TMGR desktop app. See [The Decisions inbox](/docs/cli/the-decisions-inbox).
+`pending-delivery` lists the answers you gave in the Decisions inbox that no agent has picked up yet, oldest first: when you answered, the card id, the delivery state, the task and the title. `stats --days N` (1 to 365, default 7) prints retro statistics from the append-only `decision_events` log (noisy actors, dedup counts, reopen rate, median reaction latency, and ignored cards). Both need the TMGR desktop app. See [The Decisions inbox](/docs/cli/the-decisions-inbox).
+
+## Transcribe audio and video files {#transcribe}
+
+```sh
+tmgr transcribe recording.m4a
+tmgr transcribe meeting.mp4 --model gigaam --lang ru --json
+```
+
+Transcribes `.wav`, `.mp3`, `.m4a`, `.ogg`, `.flac`, `.mp4`, `.mov` or `.webm` files locally via TMGR Desktop IPC using **GigaAM v4** (or **Whisper**) with automatic **DPDFNet** denoising (`--no-denoise` skips denoising, `--model gigaam|whisper`, `--lang <code|auto>`). Non-WAV inputs are converted automatically with `ffmpeg`. If TMGR Desktop is not running, `tmgr transcribe` falls back to the OpenAI-compatible endpoint in `TMGR_STT_URL`. With `--json`, it prints `{ text, model, duration_ms, infer_ms, denoised }`.
 
 ## Version and updates {#version}
 

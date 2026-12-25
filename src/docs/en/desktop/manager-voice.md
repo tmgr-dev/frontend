@@ -2,16 +2,16 @@
 title: Talk to the Manager by voice
 section: Desktop app
 order: 31
-description: Dictate to Manager Chat, run it hands-free with Talk mode and voice commands, and use Walk Mode to list chats, hear a thread and send a message while the window is in the background.
+description: Dictate to Manager Chat, use GigaAM v4 or Whisper offline, run hands-free Talk mode, Voice Calls with WebRTC, Voice Briefing, and Walk Mode.
 ---
 
-[Manager Chat](/docs/desktop/manager-chat) in TMGR Desktop can listen to you and read replies aloud. **Talk** mode dictates messages and runs voice commands. **Walk Mode** is a spoken dialog with the Manager that keeps working while the window is in the background.
+[Manager Chat](/docs/desktop/manager-chat) in TMGR Desktop can listen to you and read replies aloud. **Talk** mode dictates messages and runs voice commands. **Voice Call** is a live two-way conversation synced with your chat. **Walk Mode** is a spoken dialog with the Manager that keeps working while the window is in the background. For dictating into any macOS app or creating tasks from anywhere, see [System voice (macOS)](/docs/desktop/manager-chat#system-voice).
 
 ## Set up the voice {#setup}
 
 Open the right panel of Manager Chat and choose **Voice**. Four sections matter:
 
-- **Speech-to-text**: the recognition engine. The default runs Whisper on this computer, and the model is downloaded on demand. Until one is installed, Talk shows "No local Whisper model is installed yet" with **Open Voice settings**. You can use your own OpenAI-compatible transcription server instead. A server outside this computer must be allowed first.
+- **Speech-to-text**: the recognition engine. Run offline on this computer with **GigaAM v4** (~236 MB, fast RU+EN + IT terms with punctuation) or **Whisper** (Tiny through `large-v3-turbo`), paired with automatic **DPDFNet** noise suppression (~2.8 MB). Models download on demand (or via the 4-step **Setup guide** in the System voice card). Until a local model is installed, Talk shows "No local Whisper model is installed yet" with **Open Voice settings**. You can use your own OpenAI-compatible transcription server instead; a server outside this computer must be allowed first.
 - **Talk mode**: the push-to-talk key, how a message is sent, the confirmation delay and **Barge-in**.
 - **Read aloud**: reads agent replies aloud. It uses a voice installed on this computer, or an external voice from a speech server or a program you run.
 - **Commands**: your own wake, sleep, send and window focus phrases, separated by commas. Built-in phrases always work.
@@ -42,6 +42,11 @@ The **Voice Commands** list in the Voice Control bar shows all of them. Some exa
 Russian phrases work too, such as "отправь", "отмена" and "открой [имя]". Use **Test command** in Voice settings to type a phrase and see which command it would trigger. Nothing is executed.
 
 **Barge-in** lets you interrupt reading by speaking. It works in Talk mode and is best with headphones.
+
+## Voice Call and Voice Briefing {#voice-call}
+
+- **Voice Call**: press **Call** in Manager Chat for a low-latency (~300 ms) live conversation. Audio connects directly over **WebRTC** using backend-minted ephemeral tokens, with automatic WebSocket fallback if WebRTC is unavailable. Live context stays synced bidirectionally between Manager Chat and the active Voice Call — messages typed in chat are visible during the call, and a recap is posted back to the chat when the call ends.
+- **Voice Briefing**: press **Voice Briefing** in the Manager Chat header for a quick morning or evening summary of your open Decisions, today's routines, and unread agent replies. Press **Read aloud** to hear a 60-second TTS summary, or **Voice Call Briefing** to start a voice call pre-loaded with the briefing so you can act hands-free.
 
 ## Walk Mode {#walk}
 

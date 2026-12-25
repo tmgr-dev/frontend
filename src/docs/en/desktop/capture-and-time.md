@@ -35,6 +35,9 @@ Global shortcuts work from any app, even when TMGR is hidden. The defaults:
 | **Open Manager** | ⌥⇧M | Alt+Shift+M |
 | **Open Decisions** | ⌥⇧D | Alt+Shift+D on Linux; not available on Windows |
 | **Open Terminal** | ⌥⇧X (off by default) | Alt+Shift+X (off by default) |
+| **System voice dictation** | ⌃⇧Space (off by default; configured in **Manager → Voice**) | not available |
+| **Global Voice Inbox** | ⌃⇧A (off by default; configured in **Manager → Voice**) | not available |
+| **Global Meeting Recorder** | ⌃⇧M (off by default; configured in **Manager → Voice**) | not available |
 
 **Start / stop timer** stops the running timers. If none is running, it starts the timer of your last task again.
 

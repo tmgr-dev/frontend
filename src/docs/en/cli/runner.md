@@ -17,7 +17,7 @@ To see whether the runner is up, with its version, uptime and the number of sess
 tmgr runner status
 ```
 
-If the runner is older than your `tmgr`, the output tells you to restart it. If it is not running, the command says so.
+If the runner is older than your `tmgr`, the output tells you to restart it. If it is not running, the command says so. By default, the runner allows up to `64` active agent sessions (`max_sessions`, counting active sessions only — exited sessions are excluded).
 
 To start it by hand:
 
@@ -109,9 +109,10 @@ Agents ask whether they may work in a folder. To skip the question for a folder 
 
 ```sh
 tmgr runner trust ~/acme-site
+tmgr runner trust --tree ~/projects
 ```
 
-Without a path, the current folder is used. To take the trust back, and to see what is trusted now:
+Without a path, the current folder is used. Pass `--tree <root>` to trust a root folder and all subfolders beneath it (refused on `/` and `$HOME`). To take the trust back, and to see what is trusted now:
 
 ```sh
 tmgr runner untrust ~/acme-site

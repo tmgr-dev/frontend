@@ -103,13 +103,13 @@ tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 
 ## Talk to an agent {#chat}
 
-Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. When an agent hits its provider quota, the sidebar shows a **Rate limit** badge and the chat displays a **Usage limit reached** banner with a quick **Switch agent** button. Sessions that need permission, asked a question or failed are grouped under **Needs you**, and a collapsed **Closed (N)** section shows an unread badge if any closed session has unread messages. **Group by machine** in the sidebar puts sessions under the computer they run on. Scrolling through earlier days in a chat shows a floating date pill near the top that fades out when scrolling stops.
+Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. When an agent hits its provider quota, the sidebar shows a **Rate limit** badge and the chat displays a **Usage limit reached** banner with a quick **Switch agent** button. Sessions that need permission, asked a question or failed are grouped under **Needs you**, and a collapsed **Closed (N)** section shows an unread badge if any closed session has unread messages; you can delete individual closed sessions (including ghost remote sessions) or click **Clear all** with confirmation to remove every deletable closed session in that section. **Group by machine** in the sidebar puts sessions under the computer they run on. Scrolling through earlier days in a chat shows a floating date pill near the top that fades out when scrolling stops.
 
-In the chat header, **Rename** in **More actions** changes the chat name, and a **Chat | PTY** toggle (`Cmd+Shift+T` / `Ctrl+Alt+Shift+T`) switches directly between structured Manager Chat and the live interactive terminal view — for local sessions and for remote agent sessions over the E2E encrypted relay on paired Desktop and Mobile devices (with an iOS special-keys keyboard bar on mobile; remote PTY needs tmgr 1.0.261+). The agent settings in the header have **Reasoning effort**, which you can change while the session waits or is idle.
+In the chat header, **Rename** in **More actions** changes the chat name, **Voice Briefing** plays or starts a call with a morning/evening summary of open Decisions, today's routines and unread agent replies (see [Voice Call and Voice Briefing](/docs/desktop/manager-voice#voice-call)), and a **Chat | PTY** toggle (`Cmd+Shift+T` / `Ctrl+Alt+Shift+T`) switches directly between structured Manager Chat and the live interactive terminal view — for local sessions and for remote agent sessions over the E2E encrypted relay on paired Desktop and Mobile devices (with an iOS special-keys keyboard bar on mobile; remote PTY needs tmgr 1.0.261+). The agent settings in the header have **Reasoning effort**, which you can change while the session waits or is idle.
 
 When you open a **Manager** room whose manager agent is stopped, an inline `"Manager isn't running on <machine>"` banner lets you pick an installed agent (`Claude Code`, `Codex`, or `Antigravity`), optionally turn on **Top manager**, and click **Start Manager** on this Mac (or copy `tmgr manager start` on a remote machine); if a message fails because no manager is running, the failed message offers **Start Manager & resend** (needs tmgr 1.0.259+).
 
-Type in the box at the bottom and press **Send**. The agent acts on what you write. Type `/` to see the agent's commands. **Attach a file** sends a file with the message; drafts and attached files are isolated per room and stay preserved when you switch between chats. Each message has **Reply**, **Copy** and **Copy link**; select text in a message to quote it.
+Type in the box at the bottom and press **Send**. The agent acts on what you write. Type `/` to see the agent's commands. **Attach a file** sends a file with the message; drafts and attached files are isolated per room and stay preserved when you switch between chats. Each message has **Reply**, **Copy** and **Copy link**; select text in a message or artifact to open the `Reply ↩` popover and quote it, with up to 5 customizable **Quick replies** chips (empty by default, managed via **Customize quick replies**, and synced across Macs).
 
 If a session's replies are not captured because reading its local logs is off, the chat shows a banner: "<Agent> replies need permission to read its local logs". **Allow** turns on log reading for that agent on this computer; the first time, the app asks you to confirm, because reply text may be sent to Claude (Haiku) to detect questions. **Not now** hides the banner until the app restarts. For a session on another computer, the banner shows the `tmgr usage consent` command to run there.
 
@@ -210,25 +210,45 @@ It runs Claude Code by default; `--agent codex` runs Codex. `stop` and `restart`
 
 ## System voice (macOS) {#system-voice}
 
-System voice lets you dictate into any app and switch apps by voice, with a global hotkey. It is a macOS desktop feature: it needs the TMGR desktop app and does nothing on other systems. It is off by default.
+System voice lets you dictate into any macOS app (including inside TMGR Desktop when in-app voice is idle), rewrite selected text, switch apps by voice, and capture tasks or notes from anywhere with global hotkeys. It is a macOS desktop feature: it needs the TMGR desktop app and does nothing on other systems. It is off by default.
 
 It works only while TMGR runs. Start TMGR at login (TMGR autostart, or macOS Login Items) if you want it always available.
 
 **Turn it on**
 
-1. Open the Manager's **Voice** tab and find the **System voice (macOS)** card, below the speech settings.
-2. Click **Grant** next to **Microphone** and allow TMGR in the macOS prompt.
-3. Click **Grant** next to **Accessibility**. macOS opens **Privacy & Security > Accessibility**; turn TMGR on there. TMGR needs this to paste text and press keys.
-4. If the Accessibility row still says **Not granted** after you turned it on, quit and reopen TMGR. macOS applies the change after a restart.
-5. Tick **Enable system voice**. The toggle stays locked until both permissions are granted.
+Open the Manager's **Voice** tab and click **Setup guide** (or the *"Set up voice dictation in 1 minute →"* banner) to run the 4-step interactive wizard:
 
-The default hotkey is **Control+Shift+Space**. Hold it, speak, and release. You can change it in the card: click the hotkey field and press the new combination. Hotkeys without a modifier key are refused.
+1. **Permissions**: grant **Microphone** and **Accessibility** (in **Privacy & Security > Accessibility**; if TMGR is missing, click **+** and add `/Applications/TMGR.app`, then restart TMGR if it still shows **Not granted**).
+2. **Speech model**: install offline **GigaAM v4 (RU+EN, offline)** (~236 MB, with punctuation) and the automatic **DPDFNet denoiser** (~2.8 MB) — or use an installed local **Whisper** model.
+3. **Enable & hotkey**: enable **Enable system voice** and choose your hotkey (default **Control+Shift+Space**; must include a modifier key).
+4. **Live test**: test dictation right inside the wizard sandbox.
 
-**Voice commands**
+**Trigger modes & controls**
 
-- **Dictation.** Speak while the hotkey is held. The text is pasted into the focused field of the app you are in.
-- **Switch apps.** Say "switch to Telegram" (or any name from **App aliases**) to bring that app to the front. Turn this off in the card if you do not want it. It is on by default.
-- **Send (optional).** With **Press Enter by voice** on, saying "send", "enter" or "отправить" alone presses Enter. It is off by default, so dictated text is never submitted by accident.
+- **Hold to talk** (default) or **Tap to toggle** under **Trigger mode**.
+- **Hands-free lock**: while holding the hotkey, tap **Space** to lock recording hands-free; tap the hotkey again to finish.
+- **Safe cancel**: press **Esc** at any time to abort without pasting.
+- **Retry last**: re-run or re-paste the last dictation from the System voice card.
+- **Floating Manul pill**: shows live recording/transcribing status (with optional **Live preview words in pill while speaking**), optionally pauses music/media while dictating (**Pause music and media while dictating**), pins the target app when dictation starts (**Pin target app when dictation starts**), and can follow your active keyboard layout language (**Follow keyboard layout language (RU/EN)**).
+
+**Voice commands & Smart dictation**
+
+- **Dictation.** Speak while active; text is pasted into the focused field.
+- **Switch apps.** Say "switch to Telegram" (or any name from **App aliases**) to bring that app to the front. On by default.
+- **Send (optional).** With **Press Enter by voice** on, saying "send", "enter" or "отправить" alone presses Enter. Off by default.
+- **Personal dictionary & Smart replacements**: add custom IT terms, names, and case-insensitive whole-word replacements.
+- **Voice snippets**: say a short trigger phrase to paste multiline text, URLs, emails, or templates verbatim (bypasses LLM rewrite).
+- **Cleanup & translation**: deterministic RU/EN **Remove filler words** (`uh`, `um`, `эээ`, `нуу`), Voice LLM **Self-correction** (keeps only the final phrasing when you correct yourself mid-sentence), and on-the-fly **Translate output to** (English, Russian, Polish, German, Spanish).
+- **Context-aware app & browser URL modes**: automatically adapts Voice LLM cleanup style to the active app or browser tab URL (**Chat**, **Code**, **Formal**, **Default**), with optional custom prompt overrides per mode.
+- **Rewrite selected text by voice**: select text in any app, hold the hotkey, and say an instruction such as *"translate"*, *"shorten"*, or *"make formal"* to rewrite it in place via Voice LLM.
+- **Dictation stats & history**: local-only dashboard (up to 2,000 entries, never uploaded) with time saved, word count, average WPM, streak, top apps, and recent dictations with 1-click **Copy** and **+ Dictionary**.
+- **Cross-Mac sync & backup**: syncs dictionary, replacements, snippets, writing modes, and translation preferences across Macs via your TMGR account (**Sync now**; mic and hotkey stay local), plus **Export JSON** / **Import JSON**.
+
+**Global Voice Inbox (`Control+Shift+A`)**
+
+Enable **Enable Voice Inbox hotkey** in the System voice card to capture directly into TMGR from any app without focusing a text field:
+
+- Say `"Task: …"` to create a task, `"Remind me …"` to create a routine, `"Add to page <Name>: …"` to append to a page, or `"Remember: …"` (anything else appends to your **Default notes page**, default `Quick Notes`).
 
 **Safety**
 
@@ -237,13 +257,13 @@ The default hotkey is **Control+Shift+Space**. Hold it, speak, and release. You 
 - Password fields receive nothing. The paste is refused when the focused field is secure.
 - TMGR restores your clipboard after pasting, unless you copied something else in the meantime.
 - Apps listed under **Blocked apps** (bundle ids, one per line) never receive dictation or Enter.
-- Audio stays on this Mac. Recognition runs on this Mac with the local speech engine; system voice does not send audio to a server.
+- Audio stays on this Mac. Local recognition runs on-device with GigaAM v4 or Whisper; system voice does not send audio to a server.
 
 **Limitations**
 
 - macOS only, and only while the TMGR desktop app is running. Quitting TMGR stops the feature.
 - Commands and dictation work in the app that is focused when you speak. Some apps block pasting or key events; there the text does not appear.
-- Microphone and Accessibility are required. Without them the card cannot enable the feature.
+- Microphone and Accessibility are required for dictation (Global Voice Inbox requires Microphone).
 
 ## Troubleshooting {#troubleshooting}
 
