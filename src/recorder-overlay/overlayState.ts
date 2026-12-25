@@ -12,6 +12,8 @@ export interface OverlayState {
 	hasTranscript: boolean;
 	message: string | null;
 	trackError: string | null;
+	modelInstalled: boolean;
+	liveCaptionsEnabled: boolean;
 }
 
 export interface StatusPoll {
@@ -22,6 +24,8 @@ export interface StatusPoll {
 	systemLevel: number;
 	muted?: boolean;
 	trackError?: string | null;
+	modelInstalled?: boolean;
+	liveCaptionsEnabled?: boolean;
 }
 
 export interface ProgressPayload {
@@ -49,6 +53,8 @@ export const initialState: OverlayState = {
 	hasTranscript: false,
 	message: null,
 	trackError: null,
+	modelInstalled: false,
+	liveCaptionsEnabled: true,
 };
 
 const clamp01 = (value: number): number =>
@@ -60,6 +66,9 @@ export const percentOf = (doneMs: number, totalMs: number): number =>
 		: 0;
 
 const fromStatus = (state: OverlayState, status: StatusPoll): OverlayState => {
+	const modelInstalled = status.modelInstalled ?? state.modelInstalled;
+	const liveCaptionsEnabled =
+		status.liveCaptionsEnabled ?? state.liveCaptionsEnabled;
 	if (status.state === 'recording') {
 		const muted = status.muted === true;
 		return {
@@ -71,6 +80,8 @@ const fromStatus = (state: OverlayState, status: StatusPoll): OverlayState => {
 			systemLevel: clamp01(status.systemLevel),
 			muted,
 			trackError: status.trackError ?? null,
+			modelInstalled,
+			liveCaptionsEnabled,
 		};
 	}
 	if (status.state === 'transcribing') {
@@ -82,10 +93,18 @@ const fromStatus = (state: OverlayState, status: StatusPoll): OverlayState => {
 			recordingId: status.recordingId,
 			percent: same ? state.percent : 0,
 			hasTranscript: true,
+			modelInstalled,
+			liveCaptionsEnabled,
 		};
 	}
 	if (state.kind === 'recording') {
-		return { ...initialState, kind: 'done', recordingId: state.recordingId };
+		return {
+			...initialState,
+			kind: 'done',
+			recordingId: state.recordingId,
+			modelInstalled,
+			liveCaptionsEnabled,
+		};
 	}
 	if (state.kind === 'transcribing') {
 		return {
@@ -93,9 +112,21 @@ const fromStatus = (state: OverlayState, status: StatusPoll): OverlayState => {
 			kind: 'done',
 			recordingId: state.recordingId,
 			hasTranscript: true,
+			modelInstalled,
+			liveCaptionsEnabled,
 		};
 	}
-	return state;
+	if (
+		modelInstalled === state.modelInstalled &&
+		liveCaptionsEnabled === state.liveCaptionsEnabled
+	) {
+		return state;
+	}
+	return {
+		...state,
+		modelInstalled,
+		liveCaptionsEnabled,
+	};
 };
 
 const fromProgress = (
@@ -114,6 +145,8 @@ const fromProgress = (
 				recordingId: progress.id,
 				percent: percentOf(progress.doneMs, progress.totalMs),
 				hasTranscript: true,
+				modelInstalled: state.modelInstalled,
+				liveCaptionsEnabled: state.liveCaptionsEnabled,
 			};
 		case 'done':
 			return {
@@ -121,6 +154,8 @@ const fromProgress = (
 				kind: 'done',
 				recordingId: progress.id,
 				hasTranscript: true,
+				modelInstalled: state.modelInstalled,
+				liveCaptionsEnabled: state.liveCaptionsEnabled,
 			};
 		case 'failed':
 			return {
@@ -128,6 +163,8 @@ const fromProgress = (
 				kind: 'error',
 				recordingId: progress.id,
 				message: progress.error || 'Transcription failed',
+				modelInstalled: state.modelInstalled,
+				liveCaptionsEnabled: state.liveCaptionsEnabled,
 			};
 		default:
 			return initialState;
@@ -150,8 +187,16 @@ export const reduce = (
 						kind: 'transcribing',
 						recordingId: event.id,
 						hasTranscript: true,
+						modelInstalled: state.modelInstalled,
+						liveCaptionsEnabled: state.liveCaptionsEnabled,
 					}
-				: { ...initialState, kind: 'done', recordingId: event.id };
+				: {
+						...initialState,
+						kind: 'done',
+						recordingId: event.id,
+						modelInstalled: state.modelInstalled,
+						liveCaptionsEnabled: state.liveCaptionsEnabled,
+					};
 		default:
 			return initialState;
 	}
@@ -181,9 +226,64 @@ export const copyText = (segments: TranscriptLine[]): string =>
 		.map((s) => `[${formatClock(s.startMs)}] ${s.speaker}: ${s.text.trim()}`)
 		.join('\n');
 
-export type NoteTag = 'clarify' | 'task' | 'dig';
+export type NoteTag = 'task' | 'decision' | 'clarify' | 'dig';
+
+export interface NoteChipMeta {
+	tag: NoteTag;
+	icon: string;
+	labelKey: string;
+	tooltipKey: string;
+}
+
+export const NOTE_CHIPS: readonly NoteChipMeta[] = [
+	{
+		tag: 'task',
+		icon: '✅',
+		labelKey: 'meetings.recorder.overlay.tags.task',
+		tooltipKey: 'meetings.recorder.overlay.tags.taskTip',
+	},
+	{
+		tag: 'decision',
+		icon: '⚡',
+		labelKey: 'meetings.recorder.overlay.tags.decision',
+		tooltipKey: 'meetings.recorder.overlay.tags.decisionTip',
+	},
+	{
+		tag: 'clarify',
+		icon: '❓',
+		labelKey: 'meetings.recorder.overlay.tags.clarify',
+		tooltipKey: 'meetings.recorder.overlay.tags.clarifyTip',
+	},
+	{
+		tag: 'dig',
+		icon: '🔍',
+		labelKey: 'meetings.recorder.overlay.tags.dig',
+		tooltipKey: 'meetings.recorder.overlay.tags.digTip',
+	},
+] as const;
+
+export const noteTagIcon = (tag: NoteTag | string | null | undefined): string =>
+	NOTE_CHIPS.find((c) => c.tag === tag)?.icon ?? '🔖';
 
 export const toggleTag = (
 	current: NoteTag | null,
 	next: NoteTag,
 ): NoteTag | null => (current === next ? null : next);
+
+export interface OverlayNote {
+	tMs: number;
+	text: string;
+	tag: NoteTag | string | null;
+}
+
+export interface LiveCaption {
+	id: number;
+	recordingId: string;
+	startMs: number;
+	endMs: number;
+	speaker: 'you' | 'others';
+	text: string;
+}
+
+export const formatNoteLine = (note: OverlayNote): string =>
+	`[${formatClock(note.tMs)}] ${noteTagIcon(note.tag)} ${note.text.trim()}`;

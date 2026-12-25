@@ -15,6 +15,8 @@ mod resample;
 #[cfg(any(target_os = "macos", test))]
 mod ring;
 
+pub mod tap;
+
 #[cfg(target_os = "macos")]
 mod mac;
 

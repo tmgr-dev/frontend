@@ -92,6 +92,9 @@ probes!(
   recorder_transcribe,
   recorder_set_muted,
   recorder_note_add,
+  recorder_notes_list,
+  recorder_live_captions,
+  recorder_set_live_captions,
   recorder_export,
   recorder_cancel,
   recorder_delete,
@@ -103,6 +106,9 @@ probes!(
   recorder_overlay_stop,
   recorder_overlay_hide,
   recorder_overlay_resize,
+  recorder_overlay_set_expanded,
+  recorder_overlay_list_sessions,
+  recorder_overlay_send_to_chat,
   recorder_overlay_focus_note,
   recorder_overlay_open,
   manager_stt_settings_get,
@@ -348,10 +354,16 @@ fn the_recorder_overlay_window_reaches_only_what_it_needs() {
     "recorder_get",
     "recorder_set_muted",
     "recorder_note_add",
+    "recorder_notes_list",
+    "recorder_live_captions",
+    "recorder_set_live_captions",
     "recorder_cancel",
     "recorder_overlay_stop",
     "recorder_overlay_hide",
     "recorder_overlay_resize",
+    "recorder_overlay_set_expanded",
+    "recorder_overlay_list_sessions",
+    "recorder_overlay_send_to_chat",
     "recorder_overlay_focus_note",
     "recorder_overlay_open",
   ] {
@@ -360,7 +372,16 @@ fn the_recorder_overlay_window_reaches_only_what_it_needs() {
   for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest", "recorder_set_consent"] {
     assert!(call("recorder-overlay", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on the overlay");
   }
-  for cmd in ["recorder_overlay_stop", "recorder_overlay_hide", "recorder_overlay_resize", "recorder_overlay_focus_note", "recorder_overlay_open"] {
+  for cmd in [
+    "recorder_overlay_stop",
+    "recorder_overlay_hide",
+    "recorder_overlay_resize",
+    "recorder_overlay_set_expanded",
+    "recorder_overlay_list_sessions",
+    "recorder_overlay_send_to_chat",
+    "recorder_overlay_focus_note",
+    "recorder_overlay_open",
+  ] {
     for label in ["main", "toast", "popover", "task-1"] {
       assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
     }

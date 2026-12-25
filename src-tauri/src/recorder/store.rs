@@ -15,7 +15,7 @@ const NOTES_FILE: &str = "notes.jsonl";
 const MUTED_FILE: &str = "muted.jsonl";
 pub const PARTIAL_VERSION: u32 = 1;
 pub const NOTE_MAX_CHARS: usize = 2000;
-pub const NOTE_TAGS: [&str; 3] = ["clarify", "task", "dig"];
+pub const NOTE_TAGS: [&str; 4] = ["clarify", "task", "dig", "decision"];
 const INSIGHTS_FILE: &str = "insights.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
