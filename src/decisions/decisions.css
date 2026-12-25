@@ -2030,7 +2030,8 @@ html.embedded #root {
 	margin: 0 0 0 -4px;
 }
 .tag.chat-link,
-.tag.status-check {
+.tag.status-check,
+.tag.split-card {
 	border: 0;
 	cursor: pointer;
 	background: var(--bg-active);
@@ -2041,14 +2042,49 @@ html.embedded #root {
 	gap: 4px;
 }
 .tag.chat-link:disabled,
-.tag.status-check:disabled {
+.tag.status-check:disabled,
+.tag.split-card:disabled {
 	cursor: default;
 	opacity: 0.5;
 }
-.tag.status-check.sent {
+.tag.split-card.active {
+	outline: 1px solid var(--brand);
+}
+.tag.status-check.sent,
+.tag.split-card.sent {
 	background: var(--done-bg);
 	color: var(--done-fg);
 	opacity: 1;
+}
+.split-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 0 12px;
+	padding: 8px 10px;
+	border: 1px solid var(--line-strong);
+	border-radius: 10px;
+	background: var(--bg-sunken);
+}
+.split-input {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 10px;
+	border: 1px solid var(--line-strong);
+	border-radius: 7px;
+	background: var(--bg);
+	color: var(--fg);
+	font: 12.5px var(--font-sans);
+}
+.split-input:focus {
+	outline: none;
+	border-color: var(--brand);
+}
+.split-send,
+.split-cancel {
+	flex-shrink: 0;
+	padding: 6px 11px;
+	font-size: 12px;
 }
 .opt-toolbar {
 	display: flex;

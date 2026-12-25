@@ -81,6 +81,7 @@
 						@update:draft="setTextDraft($event.field, $event.value)"
 						@open-link="openLink"
 						@status-checked="refreshCard(current.id)"
+						@split-requested="onSplitRequested"
 					/>
 					<section class="right">
 						<div v-if="tab === 'diff' && currentHasChanges" class="diffbar">
@@ -749,6 +750,10 @@
 				} catch {
 					await this.refresh();
 				}
+			},
+			onSplitRequested(id: string) {
+				this.showToast(t('decisions.card.splitSent'));
+				void this.refreshCard(id);
 			},
 			persistPlace() {
 				if (!this.loaded || this.restorePlace) return;

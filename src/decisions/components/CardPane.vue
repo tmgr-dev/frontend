@@ -36,11 +36,31 @@
 				}}</span>
 				{{ checkStatusLabel }}
 			</button>
+			<button
+				v-if="mode !== 'final'"
+				type="button"
+				class="tag split-card"
+				:class="{
+					active: splitOpen && splitState === 'idle',
+					sent: splitState === 'sent',
+				}"
+				data-split-card
+				:aria-expanded="splitOpen"
+				:disabled="!canSplit || splitState !== 'idle'"
+				:title="splitTooltip"
+				@click="toggleSplit"
+			>
+				<span aria-hidden="true">{{ splitState === 'sent' ? '✓' : '⑂' }}</span>
+				{{ splitLabel }}
+			</button>
 			<span v-if="chatError" class="tag gone" role="alert">{{
 				chatError
 			}}</span>
 			<span v-if="checkStatusError" class="tag gone" role="alert">{{
 				checkStatusError
+			}}</span>
+			<span v-if="splitError" class="tag gone" role="alert">{{
+				splitError
 			}}</span>
 			<span v-if="card.session_gone" class="tag gone">{{
 				$t('decisions.card.sessionEnded')
@@ -77,6 +97,43 @@
 			<span v-if="position > 0">{{
 				$t('decisions.card.position', { position, total })
 			}}</span>
+		</div>
+		<div
+			v-if="splitOpen && mode !== 'final'"
+			class="split-bar"
+			data-split-popover
+			role="region"
+			:aria-label="$t('decisions.card.splitTitle')"
+		>
+			<input
+				ref="splitHintInput"
+				v-model="splitHint"
+				type="text"
+				class="split-input"
+				data-split-hint
+				:maxlength="SPLIT_HINT_MAX_LENGTH"
+				:disabled="splitState !== 'idle'"
+				:placeholder="$t('decisions.card.splitHintPlaceholder')"
+				@keydown="onSplitHintKey"
+			/>
+			<button
+				type="button"
+				class="btn pri split-send"
+				data-split-send
+				:disabled="!canSplit || splitState !== 'idle'"
+				@click="sendSplit"
+			>
+				{{ splitSendLabel }}
+			</button>
+			<button
+				type="button"
+				class="btn split-cancel"
+				data-split-cancel
+				:disabled="splitState === 'sending'"
+				@click="closeSplit"
+			>
+				{{ $t('decisions.card.splitCancel') }}
+			</button>
 		</div>
 		<h1>{{ card.title }}</h1>
 		<div v-if="contextHtml" class="ctx-copyable">
@@ -369,19 +426,25 @@
 	import { autosizeTextarea } from '@/utils/commentComposer';
 	import { defineComponent, type PropType } from 'vue';
 	import {
+		SPLIT_HINT_MAX_LENGTH,
 		STILL_RELEVANT_PROMPT,
 		answerChoices,
 		answerDetail,
+		buildSplitPrompt,
 		canCheckCardStatus,
+		canSplitCard,
 		cardMode,
 		deliveryLabel,
+		getSplitCardState,
 		listenHint,
 		listenLabel,
 		listenState,
 		reopenedNotice,
+		setSplitCardState,
 		unpickedLabel,
 		type CardMode,
 		type ListenState,
+		type SplitCardState,
 	} from '../answer';
 	import { decisionsMessage, managerFocusRoom } from '../api';
 	import { copyClick, renderWithCopy } from '../copy';
@@ -424,7 +487,14 @@
 				default: null,
 			},
 		},
-		emits: ['answer', 'open-link', 'update:draft', 'status-checked', 'undo'],
+		emits: [
+			'answer',
+			'open-link',
+			'update:draft',
+			'status-checked',
+			'split-requested',
+			'undo',
+		],
 		data() {
 			const recommended = recommendedOption(this.card);
 			const pendingDraft = this.pending?.payload.draft;
@@ -438,9 +508,13 @@
 			const initialSelected =
 				pendingDraft?.choice || this.noteForDraft || recommended?.id || null;
 			return {
+				SPLIT_HINT_MAX_LENGTH,
 				chatError: '',
 				checkStatusState: 'idle' as 'idle' | 'sending' | 'sent',
 				checkStatusError: '',
+				splitOpen: false,
+				splitHint: '',
+				splitError: '',
 				FACT_GLYPH: { ok: '✓', bad: '✗', wait: '◷' },
 				selected: initialSelected as string | null,
 				noteFor: (this.noteForDraft || null) as string | null,
@@ -497,6 +571,36 @@
 					return t('decisions.card.stillRelevantUnavailable');
 				}
 				return t('decisions.card.stillRelevantTitle');
+			},
+			canSplit(): boolean {
+				return canSplitCard(this.card);
+			},
+			splitState(): SplitCardState {
+				return getSplitCardState(this.card.id);
+			},
+			splitLabel(): string {
+				if (this.splitState === 'sending') {
+					return t('decisions.card.splitSending');
+				}
+				if (this.splitState === 'sent') {
+					return t('decisions.card.splitSent');
+				}
+				return t('decisions.card.split');
+			},
+			splitSendLabel(): string {
+				if (this.splitState === 'sending') {
+					return t('decisions.card.splitSending');
+				}
+				return t('decisions.card.splitSend');
+			},
+			splitTooltip(): string {
+				if (this.card.session_gone) {
+					return t('decisions.card.splitSessionEnded');
+				}
+				if (!this.canSplit) {
+					return t('decisions.card.splitUnavailable');
+				}
+				return t('decisions.card.splitTitle');
 			},
 			delivery(): string | null {
 				return deliveryLabel(this.card.delivery);
@@ -555,9 +659,17 @@
 				this.chatError = '';
 				this.checkStatusState = 'idle';
 				this.checkStatusError = '';
+				this.splitOpen = false;
+				this.splitHint = '';
+				this.splitError = '';
 				this.multiMode = false;
 				this.multiSelected = [];
 				this.multiNotes = {};
+			},
+			canSplit(next: boolean) {
+				if (!next) {
+					this.splitOpen = false;
+				}
 			},
 			'card.options'(next: CardOption[], previous: CardOption[]) {
 				if (this.multiMode) {
@@ -642,6 +754,59 @@
 					if (this.card.id !== cardId) return;
 					this.checkStatusState = 'idle';
 					this.checkStatusError = String(error);
+				}
+			},
+			toggleSplit() {
+				if (!this.canSplit || this.splitState !== 'idle') return;
+				this.splitOpen = !this.splitOpen;
+				if (this.splitOpen) {
+					this.splitError = '';
+					void this.$nextTick(() => {
+						(
+							this.$refs.splitHintInput as HTMLInputElement | undefined
+						)?.focus();
+					});
+				}
+			},
+			closeSplit() {
+				if (this.splitState === 'sending') return;
+				this.splitOpen = false;
+				this.splitHint = '';
+				this.splitError = '';
+			},
+			onSplitHintKey(event: KeyboardEvent) {
+				if (event.isComposing || event.keyCode === 229) return;
+				if (event.key === 'Escape') {
+					event.preventDefault();
+					event.stopPropagation();
+					this.closeSplit();
+					return;
+				}
+				if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+					event.preventDefault();
+					void this.sendSplit();
+				}
+			},
+			async sendSplit() {
+				const cardId = this.card.id;
+				if (!this.canSplit || getSplitCardState(cardId) !== 'idle') return;
+				const text = buildSplitPrompt(this.card, this.splitHint);
+				setSplitCardState(cardId, 'sending');
+				this.splitError = '';
+				try {
+					await decisionsMessage(cardId, {
+						text,
+						action: 'reply',
+					});
+					setSplitCardState(cardId, 'sent');
+					if (this.card.id !== cardId) return;
+					this.splitOpen = false;
+					this.splitHint = '';
+					this.$emit('split-requested', cardId);
+				} catch (error) {
+					setSplitCardState(cardId, 'idle');
+					if (this.card.id !== cardId) return;
+					this.splitError = String(error);
 				}
 			},
 			isMultiSelected(optionId: string): boolean {
