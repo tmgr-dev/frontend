@@ -68,7 +68,7 @@ function buildRefreshUrl(apiBase: string): string {
 		: `${trimmed}/api/auth/refresh`;
 }
 
-async function refreshStoredVoiceToken(
+export async function refreshStoredVoiceToken(
 	apiBase: string,
 	staleToken: string | null,
 ): Promise<string | null> {

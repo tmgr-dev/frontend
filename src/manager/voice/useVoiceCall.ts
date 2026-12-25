@@ -38,11 +38,11 @@ import type {
 	VoiceTranscriptItem,
 } from './types';
 import {
-	createTauriVoiceTransport,
 	VoiceCallClient,
 	type VoiceCallStartParams,
 	type VoiceCallTransport,
 } from './voiceCallClient';
+import { createWebRtcVoiceTransport } from './webrtcTransport';
 
 export interface VoiceCallState {
 	phase: VoiceCallPhase;
@@ -802,7 +802,12 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 
 	const rawCreateTransport =
 		options.createTransport ??
-		(() => createTauriVoiceTransport({ apiBase: options.apiBase }));
+		(() =>
+			createWebRtcVoiceTransport({
+				apiBase: options.apiBase,
+				getInputDeviceId: () => state.selectedInputId || undefined,
+				getOutputDeviceId: () => state.selectedOutputId || undefined,
+			}));
 
 	const createClientForGen = (gen: number): VoiceCallClient => {
 		const createGenerationBoundTransport = (): VoiceCallTransport => {
