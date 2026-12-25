@@ -306,6 +306,33 @@
 					if (actionId === 'stop' || actionId === 'stop-at') await stopAll();
 					return;
 				}
+				if (actionId === 'call-dismiss' && data?.callId) {
+					const { recorderCallDetectDismiss } =
+						await import('@/utils/meetings/recorderApi');
+					await recorderCallDetectDismiss(String(data.callId)).catch(
+						() => null,
+					);
+					return;
+				}
+				if (actionId === 'call-record') {
+					const { recorderCallDetectDismiss, recorderStart } =
+						await import('@/utils/meetings/recorderApi');
+					const title = data?.appName
+						? `${data.appName} — ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+						: undefined;
+					try {
+						await recorderStart(title);
+						if (data?.callId) {
+							await recorderCallDetectDismiss(String(data.callId)).catch(
+								() => null,
+							);
+						}
+					} catch {
+						await showWindow();
+						await router.push('/meetings');
+					}
+					return;
+				}
 				if (actionId === 'open-task' && data?.taskId) {
 					await openTaskPreferringWindow(
 						{ taskId: data.taskId, workspaceId: data.workspaceId },
@@ -474,6 +501,21 @@
 					}),
 					await listen('tray://dnd', ({ payload }) => setDnd(payload)),
 					await listen('toast://action', safely(onToastAction)),
+					await listen('recorder://call-detected', async ({ payload }) => {
+						const { pushToast } = await import('@/utils/toastTriggers');
+						const { buildCallDetectedToast } =
+							await import('@/utils/meetings/callDetect');
+						await pushToast(
+							buildCallDetectedToast(payload, {
+								title: t('meetings.recorder.callDetect.prompt', {
+									app: payload.appName,
+								}),
+								body: t('meetings.recorder.callDetect.toastBody'),
+								start: t('meetings.recorder.callDetect.start'),
+								dismiss: t('meetings.recorder.callDetect.dismiss'),
+							}),
+						);
+					}),
 					await listen('idle://returned', async (event) => {
 						reloadActiveTasks();
 						if (!props.tasks.length) return;

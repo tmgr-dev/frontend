@@ -102,6 +102,9 @@ probes!(
   recorder_llm_status,
   recorder_process,
   recorder_process_cancel,
+  recorder_call_detect_get,
+  recorder_call_detect_set,
+  recorder_call_detect_dismiss,
   recorder_set_consent,
   recorder_hotkey_get,
   recorder_hotkey_set,
@@ -371,7 +374,7 @@ fn the_recorder_overlay_window_reaches_only_what_it_needs() {
   ] {
     assert!(call("recorder-overlay", cmd).is_ok(), "{cmd} on the overlay");
   }
-  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest", "recorder_set_consent", "recorder_hotkey_get", "recorder_hotkey_set"] {
+  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest", "recorder_set_consent", "recorder_hotkey_get", "recorder_hotkey_set", "recorder_call_detect_get", "recorder_call_detect_set", "recorder_call_detect_dismiss"] {
     assert!(call("recorder-overlay", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on the overlay");
   }
   for cmd in [

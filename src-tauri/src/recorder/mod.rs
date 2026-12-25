@@ -1,3 +1,4 @@
+pub mod call_detect;
 pub mod capture;
 pub mod export;
 pub mod job;
@@ -351,6 +352,7 @@ pub struct RecorderStatus {
   model: Option<String>,
   available_models: Vec<AvailableSttModel>,
   live_captions_enabled: bool,
+  call_detect_supported: bool,
 }
 
 #[derive(Serialize)]
@@ -429,6 +431,7 @@ fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
     model,
     available_models: models,
     live_captions_enabled: state.live_enabled.load(Ordering::Relaxed),
+    call_detect_supported: cfg!(target_os = "macos"),
   };
   if let Some(s) = lock(&state.session).as_ref() {
     let levels = s.levels();

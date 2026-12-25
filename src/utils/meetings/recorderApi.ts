@@ -25,6 +25,7 @@ export interface RecorderStatus {
 	model: string | null;
 	availableModels?: AvailableSttModel[];
 	trackError?: string | null;
+	callDetectSupported?: boolean;
 }
 
 export interface RecordingMeta {
@@ -72,6 +73,16 @@ export interface InsightsNoteSection {
 	text: string;
 }
 
+export type PromiseDirection = 'made' | 'received';
+
+export interface InsightsPromise {
+	direction: PromiseDirection;
+	counterparty: string | null;
+	text: string;
+	dueHint: string | null;
+	startMs: number | null;
+}
+
 export interface RecorderInsights {
 	generatedAt: number;
 	model: string;
@@ -83,6 +94,12 @@ export interface RecorderInsights {
 	actionItems: InsightsActionItem[];
 	openQuestions: string[];
 	noteSections: InsightsNoteSection[];
+	promises?: InsightsPromise[];
+}
+
+export interface CallDetectedPayload {
+	appName: string;
+	callId: string;
 }
 
 export interface RecordingDetail {
@@ -137,6 +154,7 @@ export const PROGRESS_EVENT = 'recorder://progress';
 export const PROCESS_EVENT = 'recorder://process-progress';
 export const OPEN_MEETINGS_EVENT = 'recorder://open-meetings';
 export const OPEN_INSIGHTS_EVENT = 'recorder://open-insights';
+export const CALL_DETECTED_EVENT = 'recorder://call-detected';
 
 type Invoke = <T>(
 	command: string,
@@ -216,6 +234,15 @@ export const recorderDelete = (id: string, audioOnly: boolean): Promise<void> =>
 export const recorderSelftest = (): Promise<SelfTestResult> =>
 	call<SelfTestResult>('recorder_selftest');
 
+export const recorderCallDetectGet = (): Promise<boolean> =>
+	call<boolean>('recorder_call_detect_get');
+
+export const recorderCallDetectSet = (enabled: boolean): Promise<boolean> =>
+	call<boolean>('recorder_call_detect_set', { enabled });
+
+export const recorderCallDetectDismiss = (callId: string): Promise<void> =>
+	call<void>('recorder_call_detect_dismiss', { callId });
+
 export const listenProgress = async (
 	callback: (progress: RecorderProgress) => void,
 ): Promise<() => void> => {
@@ -241,5 +268,14 @@ export const listenOpen = async (
 	const event = await import('@tauri-apps/api/event');
 	return event.listen<{ id: string }>(eventName, (message) =>
 		callback(message.payload.id),
+	);
+};
+
+export const listenCallDetected = async (
+	callback: (payload: CallDetectedPayload) => void,
+): Promise<() => void> => {
+	const event = await import('@tauri-apps/api/event');
+	return event.listen<CallDetectedPayload>(CALL_DETECTED_EVENT, (message) =>
+		callback(message.payload),
 	);
 };

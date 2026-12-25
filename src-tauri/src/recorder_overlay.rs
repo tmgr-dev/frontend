@@ -46,6 +46,8 @@ pub struct Settings {
   pub shortcut_start: String,
   pub shortcut_mute: String,
   pub consent: bool,
+  #[serde(default = "default_true")]
+  pub call_detect_enabled: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +59,7 @@ impl Default for Settings {
       shortcut_start: default_shortcut_start(),
       shortcut_mute: String::new(),
       consent: false,
+      call_detect_enabled: true,
     }
   }
 }
@@ -465,11 +468,14 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
       remember_position(&handle, *position);
     }
   });
+  let mut call_detect_on = Settings::default().call_detect_enabled;
   if let Some(dir) = dir(app) {
     let settings = load(&dir);
     CONSENT.store(settings.consent, Ordering::SeqCst);
+    call_detect_on = settings.call_detect_enabled;
     register_shortcuts(app, &settings);
   }
+  recorder::call_detect::setup(app, call_detect_on);
   crate::tray::refresh_recorder_items(app);
   let handle = app.clone();
   std::thread::spawn(move || loop {
@@ -501,6 +507,20 @@ async fn stop_and_transcribe<R: Runtime>(app: AppHandle<R>) -> Result<StopResult
 #[tauri::command]
 pub async fn recorder_overlay_stop<R: Runtime>(app: AppHandle<R>) -> Result<StopResult, String> {
   stop_and_transcribe(app).await
+}
+
+pub fn call_detect_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
+  dir(app).map(|d| load(&d).call_detect_enabled).unwrap_or(true)
+}
+
+pub fn set_call_detect_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
+  let dir = dir(app).ok_or("app data directory is unavailable")?;
+  let mut settings = load(&dir);
+  if settings.call_detect_enabled != enabled {
+    settings.call_detect_enabled = enabled;
+    save(&dir, &settings)?;
+  }
+  Ok(())
 }
 
 #[tauri::command]

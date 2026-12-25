@@ -84,6 +84,10 @@ jest.mock('@/components/meetings/RecordingList.vue', () => ({
 }));
 jest.mock('@/utils/meetings/recorderApi', () => ({
 	listenProgress: async () => () => undefined,
+	listenCallDetected: async () => () => undefined,
+	recorderCallDetectGet: async () => true,
+	recorderCallDetectSet: async (enabled: boolean) => enabled,
+	recorderCallDetectDismiss: async () => undefined,
 	recorderSetConsent: async () => undefined,
 	recorderStatus: (...args: unknown[]) => mockStatus(...args),
 	recorderList: (...args: unknown[]) => mockList(...args),

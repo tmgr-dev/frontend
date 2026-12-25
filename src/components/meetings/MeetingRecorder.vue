@@ -15,6 +15,28 @@
 		</div>
 
 		<template v-if="enabled">
+			<div
+				v-if="detectedCall && !recording"
+				role="status"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 p-3 text-sm text-ink"
+			>
+				<span>{{
+					$t('meetings.recorder.callDetect.prompt', {
+						app: detectedCall.appName,
+					})
+				}}</span>
+				<div class="flex flex-wrap gap-2">
+					<Button
+						size="sm"
+						:disabled="starting"
+						@click="startDetectedCallRecording"
+						>{{ $t('meetings.recorder.callDetect.start') }}</Button
+					>
+					<Button size="sm" variant="outline" @click="dismissDetectedCall">{{
+						$t('meetings.recorder.callDetect.dismiss')
+					}}</Button>
+				</div>
+			</div>
 			<p v-if="error" role="alert" class="text-sm text-destructive">
 				{{ error }}
 			</p>
@@ -95,6 +117,21 @@
 				<p class="text-xs text-ink-subtle">
 					{{ $t('meetings.recorder.selfTestHint') }}
 				</p>
+				<div
+					v-if="status && status.supported && status.callDetectSupported"
+					class="flex items-center gap-2"
+				>
+					<Switch
+						id="meeting-call-detect-toggle"
+						:checked="callDetectEnabled"
+						@update:checked="setCallDetectEnabled"
+					/>
+					<Label
+						for="meeting-call-detect-toggle"
+						class="text-xs text-ink-subtle"
+						>{{ $t('meetings.recorder.callDetect.toggle') }}</Label
+					>
+				</div>
 				<div
 					v-if="availableModels.length"
 					class="flex flex-wrap items-center gap-2"
@@ -250,7 +287,11 @@
 	import RecorderConsent from '@/components/meetings/RecorderConsent.vue';
 	import RecorderMeters from '@/components/meetings/RecorderMeters.vue';
 	import {
+		listenCallDetected,
 		listenProgress,
+		recorderCallDetectDismiss,
+		recorderCallDetectGet,
+		recorderCallDetectSet,
 		recorderCancel,
 		recorderDelete,
 		recorderGet,
@@ -263,6 +304,7 @@
 		recorderStatus,
 		recorderStop,
 		recorderTranscribe,
+		type CallDetectedPayload,
 		type NoteTag,
 		type RecorderProgress,
 		type RecorderStatus,
@@ -270,6 +312,7 @@
 		type RecordingMeta,
 		type SelfTestResult,
 	} from '@/utils/meetings/recorderApi';
+	import { createCallSnoozeTracker } from '@/utils/meetings/callDetect';
 	import { errorMessage, peakStatus } from '@/utils/meetings/recorderFormat';
 	import {
 		computed,
@@ -345,9 +388,13 @@
 			const noteDraft = ref('');
 			const noteTag = ref<NoteTag | null>(null);
 			const selectedModel = ref('');
+			const callDetectEnabled = ref(true);
+			const detectedCall = ref<CallDetectedPayload | null>(null);
+			const callSnooze = createCallSnoozeTracker();
 
 			let timer: ReturnType<typeof setInterval> | null = null;
 			let unlisten: Promise<(() => void) | null> = Promise.resolve(null);
+			let unlistenCall: Promise<(() => void) | null> = Promise.resolve(null);
 			let disposed = false;
 
 			const availableModels = computed(
@@ -440,8 +487,59 @@
 				{ immediate: true },
 			);
 
+			const refreshCallDetect = async () => {
+				try {
+					callDetectEnabled.value = await recorderCallDetectGet();
+				} catch {
+					// older backend or browser-only mode
+				}
+			};
+
+			const setCallDetectEnabled = async (value: boolean) => {
+				callDetectEnabled.value = value;
+				if (!value) detectedCall.value = null;
+				try {
+					callDetectEnabled.value = await recorderCallDetectSet(value);
+				} catch (caught) {
+					error.value = errorMessage(caught);
+				}
+			};
+
+			const onCallDetected = (payload: CallDetectedPayload) => {
+				if (!callDetectEnabled.value || recording.value) return;
+				if (callSnooze.isSnoozed(payload.callId)) return;
+				detectedCall.value = payload;
+			};
+
+			const dismissDetectedCall = async () => {
+				const current = detectedCall.value;
+				detectedCall.value = null;
+				if (!current) return;
+				callSnooze.snooze(current.callId);
+				await recorderCallDetectDismiss(current.callId).catch(() => null);
+			};
+
+			const startDetectedCallRecording = async () => {
+				const current = detectedCall.value;
+				if (!current) return;
+				if (!informed.value) informed.value = true;
+				if (!titleDraft.value.trim()) {
+					titleDraft.value = `${current.appName} — ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+				}
+				const ok = await startRecording();
+				if (ok) {
+					detectedCall.value = null;
+					callSnooze.snooze(current.callId);
+					void recorderCallDetectDismiss(current.callId).catch(() => null);
+				}
+			};
+
 			const refreshAll = async () => {
-				await Promise.all([refreshStatus(), refreshList()]);
+				await Promise.all([
+					refreshStatus(),
+					refreshList(),
+					refreshCallDetect(),
+				]);
 			};
 
 			const setEnabled = (value: boolean) => {
@@ -512,7 +610,7 @@
 				}
 			};
 
-			const startRecording = async () => {
+			const startRecording = async (): Promise<boolean> => {
 				error.value = null;
 				starting.value = true;
 				try {
@@ -527,8 +625,10 @@
 						writeFlag(ACK_KEY, true);
 					}
 					await refreshStatus();
+					return true;
 				} catch (caught) {
 					error.value = errorMessage(caught);
+					return false;
 				} finally {
 					starting.value = false;
 				}
@@ -660,6 +760,7 @@
 
 			onMounted(() => {
 				unlisten = listenProgress(onProgress).catch(() => null);
+				unlistenCall = listenCallDetected(onCallDetected).catch(() => null);
 				if (enabled.value) void refreshAll();
 			});
 
@@ -667,15 +768,22 @@
 				disposed = true;
 				stopTimer();
 				void unlisten.then((stop) => stop?.());
+				void unlistenCall.then((stop) => stop?.());
 			});
 
 			return {
 				NOTE_TAGS,
 				addNote,
+				callDetectEnabled,
+				detectedCall,
+				dismissDetectedCall,
 				emit,
 				noteDraft,
 				noteTag,
 				reloadViewing,
+				setCallDetectEnabled,
+				startDetectedCallRecording,
+				starting,
 				toggleMute,
 				acknowledged,
 				availableModels,
