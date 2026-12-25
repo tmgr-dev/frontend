@@ -14,14 +14,20 @@ use crate::manager::stt::pack::{self, ModelId};
 
 pub const PROGRESS_EVENT: &str = "recorder://progress";
 const RATE: u64 = SAMPLE_RATE as u64;
-const MAX_WINDOW: u64 = 28 * RATE;
+const GIGAAM_MAX_WINDOW: u64 = 12 * RATE;
+const WHISPER_MAX_WINDOW: u64 = 24 * RATE;
 const CUT_TAIL: u64 = 6 * RATE;
 const ENERGY_WINDOW: u64 = RATE / 10;
 const MIN_SEGMENT: u64 = RATE * 7 / 10;
 const MERGE_GAP: u64 = RATE * 3 / 2;
 const SAVE_EVERY: usize = 20;
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
-const VAD_BLOCK: u64 = 10 * RATE;
+const VAD_WINDOW: usize = 512;
+const VAD_BLOCK: u64 = (VAD_WINDOW as u64) * 312;
+const FALLBACK_MIN_ACTIVE_SECS: u64 = 5;
+const FALLBACK_GAP_SECS: u64 = 30;
+const ENERGY_SCAN_BLOCK: u64 = 10 * RATE;
+const ENERGY_RMS_THRESHOLD_SQ: u64 = 164 * 164;
 
 const BLOCKLIST: &[&str] = &[
   "thanks for watching",
@@ -68,24 +74,33 @@ pub type Ranges = Vec<(u64, u64)>;
 pub type VadFn<'a> = dyn Fn(&mut WavReader, &AtomicBool) -> Result<Ranges, String> + 'a;
 pub type DecodeFn<'a> = dyn Fn(&[f32]) -> Result<String, String> + 'a;
 
-pub fn merge_windows(ranges: &[(u64, u64)]) -> Ranges {
+pub fn max_window_for_model(model: &str) -> u64 {
+  if model.eq_ignore_ascii_case(ModelId::GigaAm.code()) {
+    GIGAAM_MAX_WINDOW
+  } else {
+    WHISPER_MAX_WINDOW
+  }
+}
+
+pub fn merge_windows(ranges: &[(u64, u64)], max_window: u64) -> Ranges {
   let mut sorted = ranges.to_vec();
   sorted.sort_unstable();
   let mut out: Ranges = Vec::new();
   for (s, e) in sorted {
     match out.last_mut() {
       Some(last) if e <= last.1 => {}
-      Some(last) if s.saturating_sub(last.1) <= MERGE_GAP && e - last.0 <= MAX_WINDOW => last.1 = e,
+      Some(last) if s.saturating_sub(last.1) <= MERGE_GAP && e - last.0 <= max_window => last.1 = e,
       _ => out.push((s, e)),
     }
   }
   out
 }
 
-pub fn split_long(samples: &[i16]) -> Vec<(usize, usize)> {
-  let max = MAX_WINDOW as usize;
-  let tail = CUT_TAIL as usize;
+pub fn split_long(samples: &[i16], max_window: u64) -> Vec<(usize, usize)> {
+  let max = (max_window as usize).max(ENERGY_WINDOW as usize);
+  let tail = (CUT_TAIL as usize).min(max / 2).max(ENERGY_WINDOW as usize);
   let win = ENERGY_WINDOW as usize;
+  let step = (win / 10).max(1);
   let mut out = Vec::new();
   let mut pos = 0usize;
   while samples.len() - pos > max {
@@ -97,7 +112,7 @@ pub fn split_long(samples: &[i16]) -> Vec<(usize, usize)> {
       prefix.push(prefix[prefix.len() - 1] + (i64::from(s) * i64::from(s)) as u64);
     }
     let best = (0..=region.len() - win)
-      .step_by(win / 10)
+      .step_by(step)
       .min_by_key(|&w| prefix[w + win] - prefix[w])
       .unwrap_or(0);
     let cut = from + best + win / 2;
@@ -126,7 +141,18 @@ pub fn is_hallucination(text: &str) -> bool {
   if BLOCKLIST.iter().any(|b| flat.contains(b)) {
     return true;
   }
-  for n in 1..=6 {
+  let mut i = 0;
+  while i < words.len() {
+    let mut run = 1;
+    while i + run < words.len() && words[i + run] == words[i] {
+      run += 1;
+    }
+    if run >= 6 || (run >= 4 && run * 100 >= words.len() * 70) {
+      return true;
+    }
+    i += run;
+  }
+  for n in 2..=6 {
     if words.len() < n * 4 {
       break;
     }
@@ -165,16 +191,163 @@ pub struct Io<'a> {
   pub decode: &'a DecodeFn<'a>,
 }
 
-fn plan(reader: &mut WavReader, speaker: Speaker, io: &Io) -> Result<Vec<Unit>, String> {
-  let raw = (io.vad)(reader, io.cancel)?;
+fn uncovered_gaps(ranges: &[(u64, u64)], total: u64) -> Ranges {
+  let mut gaps = Ranges::new();
+  let mut cursor = 0u64;
+  for &(s, e) in ranges {
+    let s = s.min(total);
+    let e = e.min(total);
+    if s > cursor {
+      gaps.push((cursor, s));
+    }
+    cursor = cursor.max(e);
+  }
+  if cursor < total {
+    gaps.push((cursor, total));
+  }
+  gaps
+}
+
+fn scan_active_frames(reader: &mut WavReader, cancel: &AtomicBool) -> Result<Vec<bool>, String> {
+  let total = reader.samples();
+  let mut frames = Vec::with_capacity(total.div_ceil(RATE) as usize);
+  let mut pos = 0u64;
+  while pos < total {
+    if cancel.load(Ordering::SeqCst) {
+      return Ok(frames);
+    }
+    let block = reader.read(pos, ENERGY_SCAN_BLOCK).map_err(|e| e.to_string())?;
+    if block.is_empty() {
+      break;
+    }
+    for chunk in block.chunks(RATE as usize) {
+      let sum_sq: u128 = chunk
+        .iter()
+        .map(|&s| {
+          let v = i64::from(s);
+          (v * v) as u128
+        })
+        .sum();
+      let mean_sq = (sum_sq / chunk.len() as u128) as u64;
+      frames.push(mean_sq >= ENERGY_RMS_THRESHOLD_SQ);
+    }
+    pos += block.len() as u64;
+  }
+  Ok(frames)
+}
+
+fn active_runs_in(active_frames: &[bool], gs: u64, ge: u64, total: u64) -> (u64, Ranges) {
+  let first = if gs == 0 { 0 } else { gs.div_ceil(RATE) as usize };
+  let last = if ge >= total {
+    active_frames.len()
+  } else {
+    (ge / RATE) as usize
+  }
+  .min(active_frames.len());
+  if first >= last {
+    return (0, Ranges::new());
+  }
+  let mut active_secs = 0u64;
+  let mut runs = Ranges::new();
+  let mut run_start: Option<u64> = None;
+  let mut quiet_streak = 0u64;
+  for (idx, &active) in active_frames[first..last].iter().enumerate() {
+    let frame = (first + idx) as u64;
+    let f_start = (frame * RATE).max(gs);
+    let f_end = ((frame + 1) * RATE).min(ge);
+    if f_end <= f_start {
+      continue;
+    }
+    if active {
+      active_secs += 1;
+      quiet_streak = 0;
+      if run_start.is_none() {
+        run_start = Some(f_start);
+      }
+    } else if let Some(rs) = run_start {
+      quiet_streak += 1;
+      if quiet_streak > 2 {
+        let end = ((frame + 1).saturating_sub(quiet_streak) * RATE).min(ge);
+        if end > rs {
+          runs.push((rs, end));
+        }
+        run_start = None;
+        quiet_streak = 0;
+      }
+    }
+  }
+  if let Some(rs) = run_start {
+    let end = if quiet_streak > 0 {
+      ((last as u64).saturating_sub(quiet_streak) * RATE).min(ge)
+    } else {
+      ge
+    };
+    if end > rs {
+      runs.push((rs, end));
+    }
+  }
+  (active_secs, runs)
+}
+
+fn rescue_missed_speech(
+  reader: &mut WavReader,
+  vad_ranges: &[(u64, u64)],
+  cancel: &AtomicBool,
+) -> Result<Ranges, String> {
+  let total = reader.samples();
+  if total < FALLBACK_MIN_ACTIVE_SECS * RATE {
+    return Ok(Ranges::new());
+  }
+  let mut sorted = vad_ranges.to_vec();
+  sorted.sort_unstable();
+  let gaps = uncovered_gaps(&sorted, total);
+  let covered: u64 = total.saturating_sub(gaps.iter().map(|(s, e)| e - s).sum::<u64>());
+  let has_long_gap = gaps.iter().any(|(s, e)| e - s >= FALLBACK_GAP_SECS * RATE);
+  if !has_long_gap && covered.saturating_mul(20) >= total {
+    return Ok(Ranges::new());
+  }
+  let active_frames = scan_active_frames(reader, cancel)?;
+  if cancel.load(Ordering::SeqCst) {
+    return Ok(Ranges::new());
+  }
+  let active_secs = active_frames.iter().filter(|&&a| a).count() as u64;
+  let low_coverage = active_secs >= FALLBACK_MIN_ACTIVE_SECS && covered.saturating_mul(20) < active_secs * RATE;
+  let mut rescued = Ranges::new();
+  for (gs, ge) in gaps {
+    if !low_coverage && ge - gs < FALLBACK_GAP_SECS * RATE {
+      continue;
+    }
+    let (gap_active, runs) = active_runs_in(&active_frames, gs, ge, total);
+    if low_coverage || gap_active >= FALLBACK_MIN_ACTIVE_SECS {
+      rescued.extend(runs);
+    }
+  }
+  Ok(rescued)
+}
+
+fn plan(reader: &mut WavReader, speaker: Speaker, max_window: u64, io: &Io) -> Result<Vec<Unit>, String> {
+  let mut raw = (io.vad)(reader, io.cancel)?;
+  if io.cancel.load(Ordering::SeqCst) {
+    return Ok(Vec::new());
+  }
+  let rescued = rescue_missed_speech(reader, &raw, io.cancel)?;
+  if !rescued.is_empty() {
+    log::info!(
+      "[recorder] energy fallback rescued {} range(s) for id={} speaker={:?}",
+      rescued.len(),
+      io.id,
+      speaker,
+    );
+    raw.extend(rescued);
+  }
   let mut units = Vec::new();
-  for (start, end) in merge_windows(&raw) {
-    if end - start <= MAX_WINDOW {
+  for (start, end) in merge_windows(&raw, max_window) {
+    if end - start <= max_window {
       units.push(Unit { speaker, start, end });
       continue;
     }
     let samples = reader.read(start, end - start).map_err(|e| e.to_string())?;
-    for (s, e) in split_long(&samples) {
+    for (s, e) in split_long(&samples, max_window) {
       units.push(Unit {
         speaker,
         start: start + s as u64,
@@ -242,14 +415,17 @@ fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
   if readers.is_empty() {
     return Err("the audio of this recording was deleted".to_owned());
   }
+  let max_window = max_window_for_model(&opts.model);
   let mut units = Vec::new();
   for (reader, speaker) in &mut readers {
     if io.cancel.load(Ordering::SeqCst) {
       return Ok(Outcome::Cancelled);
     }
-    units.extend(plan(reader, *speaker, io)?);
+    units.extend(plan(reader, *speaker, max_window, io)?);
   }
   units.retain(|u| u.speaker != Speaker::You || !mostly_muted(&opts.muted, ms(u.start), ms(u.end)));
+  let you_units = units.iter().filter(|u| u.speaker == Speaker::You).count();
+  let others_units = units.iter().filter(|u| u.speaker == Speaker::Others).count();
   let total: u64 = units.iter().map(|u| ms(u.end - u.start)).sum();
   if !opts.resume {
     store::discard_partial(io.root, io.id);
@@ -281,6 +457,7 @@ fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
     .sum();
   progress(Phase::Transcribing, done, total);
   let mut kept_since_save = 0usize;
+  let mut dropped_hallucinations = 0usize;
   let mut last_save = Instant::now();
   let save = |you: &[Segment], others: &[Segment], until: DoneUntil| {
     store::save_partial(
@@ -326,6 +503,8 @@ fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
         Speaker::Others => others.push(seg),
       }
       kept_since_save += 1;
+    } else if !text.trim().is_empty() {
+      dropped_hallucinations += 1;
     }
     match unit.speaker {
       Speaker::You => until.you = ms(unit.end),
@@ -341,6 +520,16 @@ fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
   }
   save(&you, &others, until)?;
   store::commit_partial(io.root, io.id)?;
+  log::info!(
+    "[recorder] transcribed id={} model={} you_units={} others_units={} you_segs={} others_segs={} dropped_hallucinations={}",
+    io.id,
+    opts.model,
+    you_units,
+    others_units,
+    you.len(),
+    others.len(),
+    dropped_hallucinations,
+  );
   progress(Phase::Done, total, total);
   Ok(Outcome::Done)
 }
@@ -350,7 +539,7 @@ fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
   target_os = "linux",
   all(target_os = "windows", target_arch = "x86_64")
 ))]
-fn silero(model: &Path, reader: &mut WavReader, cancel: &AtomicBool) -> Result<Ranges, String> {
+fn silero(model: &Path, max_speech_duration: f32, reader: &mut WavReader, cancel: &AtomicBool) -> Result<Ranges, String> {
   use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
   let cfg = VadModelConfig {
     silero_vad: SileroVadModelConfig {
@@ -360,11 +549,11 @@ fn silero(model: &Path, reader: &mut WavReader, cancel: &AtomicBool) -> Result<R
           .ok_or("the VAD model path is not valid UTF-8")?
           .to_owned(),
       ),
-      threshold: 0.5,
-      min_silence_duration: 0.5,
+      threshold: 0.35,
+      min_silence_duration: 0.35,
       min_speech_duration: 0.25,
-      window_size: 512,
-      max_speech_duration: 28.0,
+      window_size: VAD_WINDOW as i32,
+      max_speech_duration,
     },
     sample_rate: SAMPLE_RATE as i32,
     num_threads: 1,
@@ -372,24 +561,37 @@ fn silero(model: &Path, reader: &mut WavReader, cancel: &AtomicBool) -> Result<R
     ..Default::default()
   };
   let vad = VoiceActivityDetector::create(&cfg, 60.0).ok_or("the voice activity model failed to load")?;
+  let total = reader.samples();
   let mut ranges = Ranges::new();
   let drain = |ranges: &mut Ranges| {
     while let Some(seg) = vad.front() {
-      let start = seg.start().max(0) as u64;
-      ranges.push((start, start + seg.samples().len() as u64));
+      let start = (seg.start().max(0) as u64).min(total);
+      let end = (start + seg.samples().len() as u64).min(total);
+      if end > start {
+        ranges.push((start, end));
+      }
       vad.pop();
     }
   };
-  let total = reader.samples();
   let mut pos = 0u64;
+  let mut pad = [0.0f32; VAD_WINDOW];
   while pos < total {
     if cancel.load(Ordering::SeqCst) {
       return Ok(ranges);
     }
     let block = reader.read(pos, VAD_BLOCK).map_err(|e| e.to_string())?;
+    if block.is_empty() {
+      break;
+    }
     let floats: Vec<f32> = block.iter().map(|&s| f32::from(s) / 32768.0).collect();
-    for w in floats.chunks(512) {
-      vad.accept_waveform(w);
+    for w in floats.chunks(VAD_WINDOW) {
+      if w.len() == VAD_WINDOW {
+        vad.accept_waveform(w);
+      } else {
+        pad[..w.len()].copy_from_slice(w);
+        pad[w.len()..].fill(0.0);
+        vad.accept_waveform(&pad);
+      }
       drain(&mut ranges);
     }
     pos += block.len() as u64;
@@ -404,7 +606,12 @@ fn silero(model: &Path, reader: &mut WavReader, cancel: &AtomicBool) -> Result<R
   target_os = "linux",
   all(target_os = "windows", target_arch = "x86_64")
 )))]
-fn silero(_model: &Path, _reader: &mut WavReader, _cancel: &AtomicBool) -> Result<Ranges, String> {
+fn silero(
+  _model: &Path,
+  _max_speech_duration: f32,
+  _reader: &mut WavReader,
+  _cancel: &AtomicBool,
+) -> Result<Ranges, String> {
   Err("local speech recognition is not available on this platform".to_owned())
 }
 
@@ -669,7 +876,8 @@ fn run_inner<R: Runtime>(
     error: None,
   });
   let p = prepare(app, &app_dir, model)?;
-  let vad = |r: &mut WavReader, c: &AtomicBool| silero(&p.vad_model, r, c);
+  let max_speech_secs = (max_window_for_model(&p.model_code) / RATE) as f32;
+  let vad = |r: &mut WavReader, c: &AtomicBool| silero(&p.vad_model, max_speech_secs, r, c);
   let decode = |s: &[f32]| p.decoder.transcribe(s);
   let io = Io {
     root: &root,
@@ -700,50 +908,98 @@ mod tests {
   }
 
   #[test]
+  fn vad_block_is_a_multiple_of_silero_window_size() {
+    assert_eq!(VAD_WINDOW, 512);
+    assert_eq!(VAD_BLOCK % VAD_WINDOW as u64, 0);
+    assert!(VAD_BLOCK > 0);
+  }
+
+  #[test]
+  fn max_window_is_model_aware() {
+    assert_eq!(max_window_for_model("gigaam"), 12 * RATE);
+    assert_eq!(max_window_for_model("GigaAm"), 12 * RATE);
+    assert_eq!(max_window_for_model("turbo"), 24 * RATE);
+    assert_eq!(max_window_for_model("small"), 24 * RATE);
+    assert_eq!(max_window_for_model("external:http://localhost:8080:whisper"), 24 * RATE);
+    assert_eq!(max_window_for_model(""), 24 * RATE);
+  }
+
+  #[test]
   fn nearby_segments_are_bridged_and_far_ones_are_not() {
-    let merged = merge_windows(&[(s(0.0), s(2.0)), (s(3.0), s(5.0)), (s(6.6), s(8.0)), (s(8.1), s(9.0))]);
+    let merged = merge_windows(
+      &[(s(0.0), s(2.0)), (s(3.0), s(5.0)), (s(6.6), s(8.0)), (s(8.1), s(9.0))],
+      WHISPER_MAX_WINDOW,
+    );
     assert_eq!(merged, vec![(s(0.0), s(5.0)), (s(6.6), s(9.0))]);
   }
 
   #[test]
-  fn a_window_never_grows_past_28_seconds() {
+  fn a_window_never_grows_past_max_window() {
     let ranges: Vec<(u64, u64)> = (0..10).map(|i| (s(i as f64 * 5.0), s(i as f64 * 5.0 + 4.0))).collect();
-    let merged = merge_windows(&ranges);
-    assert!(merged.len() > 1);
-    assert!(merged.iter().all(|(a, b)| b - a <= MAX_WINDOW));
-    assert_eq!(merged[0].0, 0);
-    assert_eq!(merged.last().unwrap().1, s(49.0));
+    for cap in [GIGAAM_MAX_WINDOW, WHISPER_MAX_WINDOW] {
+      let merged = merge_windows(&ranges, cap);
+      assert!(merged.len() > 1);
+      assert!(merged.iter().all(|(a, b)| b - a <= cap));
+      assert_eq!(merged[0].0, 0);
+      assert_eq!(merged.last().unwrap().1, s(49.0));
+    }
   }
 
   #[test]
   fn a_range_inside_an_overlong_window_is_absorbed() {
-    assert_eq!(merge_windows(&[(0, s(50.0)), (s(10.0), s(20.0))]), vec![(0, s(50.0))]);
-    assert_eq!(merge_windows(&[(0, s(50.0)), (s(10.0), s(50.0))]), vec![(0, s(50.0))]);
+    assert_eq!(
+      merge_windows(&[(0, s(50.0)), (s(10.0), s(20.0))], WHISPER_MAX_WINDOW),
+      vec![(0, s(50.0))]
+    );
+    assert_eq!(
+      merge_windows(&[(0, s(50.0)), (s(10.0), s(50.0))], WHISPER_MAX_WINDOW),
+      vec![(0, s(50.0))]
+    );
   }
 
   #[test]
   fn a_single_long_segment_stays_one_window_before_splitting() {
-    assert_eq!(merge_windows(&[(0, s(50.0))]), vec![(0, s(50.0))]);
-    assert!(merge_windows(&[]).is_empty());
+    assert_eq!(merge_windows(&[(0, s(50.0))], WHISPER_MAX_WINDOW), vec![(0, s(50.0))]);
+    assert!(merge_windows(&[], WHISPER_MAX_WINDOW).is_empty());
   }
 
   #[test]
   fn long_audio_is_cut_at_the_quietest_spot_in_the_last_six_seconds() {
     let total = s(60.0) as usize;
     let mut buf = vec![5000i16; total];
-    let quiet_at = s(25.0) as usize;
+    let quiet_at = s(21.0) as usize;
     buf[quiet_at..quiet_at + 2000].fill(0);
-    let cuts = split_long(&buf);
+    let cuts = split_long(&buf, WHISPER_MAX_WINDOW);
     assert_eq!(cuts[0].0, 0);
     assert!(cuts[0].1 >= quiet_at && cuts[0].1 <= quiet_at + 2000, "{:?}", cuts[0]);
-    assert!(cuts.iter().all(|(a, b)| b - a <= MAX_WINDOW as usize));
+    assert!(cuts.iter().all(|(a, b)| b - a <= WHISPER_MAX_WINDOW as usize));
     assert_eq!(cuts.windows(2).filter(|w| w[0].1 != w[1].0).count(), 0);
     assert_eq!(cuts.last().unwrap().1, total);
+
+    let mut giga_buf = vec![5000i16; s(30.0) as usize];
+    let giga_quiet = s(9.0) as usize;
+    giga_buf[giga_quiet..giga_quiet + 2000].fill(0);
+    let giga_cuts = split_long(&giga_buf, GIGAAM_MAX_WINDOW);
+    assert_eq!(giga_cuts[0].0, 0);
+    assert!(
+      giga_cuts[0].1 >= giga_quiet && giga_cuts[0].1 <= giga_quiet + 2000,
+      "{:?}",
+      giga_cuts[0]
+    );
+    assert!(giga_cuts.iter().all(|(a, b)| b - a <= GIGAAM_MAX_WINDOW as usize));
+    assert_eq!(giga_cuts.last().unwrap().1, giga_buf.len());
   }
 
   #[test]
   fn audio_within_the_cap_is_not_split() {
-    assert_eq!(split_long(&vec![1i16; s(28.0) as usize]), vec![(0, s(28.0) as usize)]);
+    assert_eq!(
+      split_long(&vec![1i16; s(24.0) as usize], WHISPER_MAX_WINDOW),
+      vec![(0, s(24.0) as usize)]
+    );
+    assert_eq!(
+      split_long(&vec![1i16; s(12.0) as usize], GIGAAM_MAX_WINDOW),
+      vec![(0, s(12.0) as usize)]
+    );
   }
 
   #[test]
@@ -763,12 +1019,112 @@ mod tests {
   }
 
   #[test]
-  fn repetition_loops_are_dropped_but_short_repeats_are_kept() {
+  fn repetition_loops_are_dropped_but_natural_russian_speech_is_kept() {
     assert!(is_hallucination("no no no no"));
+    assert!(is_hallucination("okay okay okay okay okay okay"));
+    assert!(is_hallucination("да да да да да да и ещё раз"));
     assert!(is_hallucination("I think so, I think so, I think so, I think so, okay"));
     assert!(is_hallucination("ну да ну да ну да ну да"));
     assert!(!is_hallucination("no no no"));
     assert!(!is_hallucination("one two three one two three one two"));
+    assert!(!is_hallucination("да, да, да, да, я полностью согласен с этим планом"));
+    assert!(!is_hallucination("ага, ага, ага, ага, понятно, давайте дальше"));
+    assert!(!is_hallucination("так, так, так, так, сейчас открою файл и посмотрим"));
+  }
+
+  #[test]
+  fn energy_fallback_rescues_non_silent_gaps_and_low_vad_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut w = WavWriter::create(&dir.join(store::SYSTEM_FILE)).unwrap();
+    w.write(&vec![4000i16; (90 * RATE) as usize]).unwrap();
+    w.finalize().unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let vad_missed_gap = |_r: &mut WavReader, _c: &AtomicBool| -> Result<Ranges, String> {
+      Ok(vec![(s(0.0), s(10.0))])
+    };
+    let max_chunk_seen = Mutex::new(0usize);
+    let decode = |samples: &[f32]| {
+      let mut m = max_chunk_seen.lock().unwrap();
+      *m = (*m).max(samples.len());
+      Ok("spoken text".to_owned())
+    };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &vad_missed_gap,
+      decode: &decode,
+    };
+    assert_eq!(execute(&io, &opts("gigaam", false)).unwrap(), Outcome::Done);
+    let segs = store::read_transcript(tmp.path(), ID);
+    assert!(segs.len() >= 7, "expected rescued segments across 90s, got {}", segs.len());
+    assert!(segs.last().unwrap().end_ms >= 85_000);
+    assert!(*max_chunk_seen.lock().unwrap() as u64 <= GIGAAM_MAX_WINDOW);
+
+    let tmp_zero = tempfile::tempdir().unwrap();
+    let dir_zero = tmp_zero.path().join(ID);
+    std::fs::create_dir_all(&dir_zero).unwrap();
+    let mut w = WavWriter::create(&dir_zero.join(store::SYSTEM_FILE)).unwrap();
+    w.write(&vec![4000i16; (20 * RATE) as usize]).unwrap();
+    w.finalize().unwrap();
+    let empty_vad = |_r: &mut WavReader, _c: &AtomicBool| -> Result<Ranges, String> { Ok(Vec::new()) };
+    let io_zero = Io {
+      root: tmp_zero.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &empty_vad,
+      decode: &decode,
+    };
+    assert_eq!(execute(&io_zero, &opts("gigaam", false)).unwrap(), Outcome::Done);
+    let rescued_segs = store::read_transcript(tmp_zero.path(), ID);
+    assert!(rescued_segs.len() >= 2, "expected low-coverage fallback, got {}", rescued_segs.len());
+
+    let tmp_partial_gap = tempfile::tempdir().unwrap();
+    let dir_partial = tmp_partial_gap.path().join(ID);
+    std::fs::create_dir_all(&dir_partial).unwrap();
+    let mut pcm = vec![0i16; (90 * RATE) as usize];
+    pcm[..(10 * RATE) as usize].fill(4000);
+    pcm[(40 * RATE) as usize..(50 * RATE) as usize].fill(4000);
+    let mut w = WavWriter::create(&dir_partial.join(store::SYSTEM_FILE)).unwrap();
+    w.write(&pcm).unwrap();
+    w.finalize().unwrap();
+    let io_partial = Io {
+      root: tmp_partial_gap.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &vad_missed_gap,
+      decode: &decode,
+    };
+    assert_eq!(execute(&io_partial, &opts("gigaam", false)).unwrap(), Outcome::Done);
+    let partial_segs = store::read_transcript(tmp_partial_gap.path(), ID);
+    assert!(
+      partial_segs.iter().any(|seg| seg.start_ms >= 39_000 && seg.end_ms <= 51_000),
+      "expected 10s speech inside 80s gap to be rescued, got {partial_segs:?}"
+    );
+
+    let tmp_silent = tempfile::tempdir().unwrap();
+    let dir_silent = tmp_silent.path().join(ID);
+    std::fs::create_dir_all(&dir_silent).unwrap();
+    let mut w = WavWriter::create(&dir_silent.join(store::SYSTEM_FILE)).unwrap();
+    w.write(&vec![0i16; (60 * RATE) as usize]).unwrap();
+    w.finalize().unwrap();
+    let io_silent = Io {
+      root: tmp_silent.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &empty_vad,
+      decode: &decode,
+    };
+    assert_eq!(execute(&io_silent, &opts("gigaam", false)).unwrap(), Outcome::Done);
+    assert!(store::read_transcript(tmp_silent.path(), ID).is_empty());
   }
 
   fn seg(start: u64, speaker: Speaker) -> Segment {
@@ -897,7 +1253,7 @@ mod tests {
     let decode = |samples: &[f32]| {
       let mut n = calls.lock().unwrap();
       *n += 1;
-      assert!(samples.len() as u64 <= MAX_WINDOW);
+      assert!(samples.len() as u64 <= WHISPER_MAX_WINDOW);
       Ok(if *n == 2 {
         "Thanks for watching".to_owned()
       } else {
@@ -1484,7 +1840,7 @@ mod tests {
     w.finalize().unwrap();
     let engine = Engine::load_with_threads(&model_dir, ModelId::Turbo, LangMode::En, batch_threads()).expect("engine");
     let vad_model = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/silero_vad.onnx"));
-    let vad = |r: &mut WavReader, c: &AtomicBool| silero(&vad_model, r, c);
+    let vad = |r: &mut WavReader, c: &AtomicBool| silero(&vad_model, (WHISPER_MAX_WINDOW / RATE) as f32, r, c);
     let decode = |x: &[f32]| engine.transcribe(16_000, x);
     let cancel = AtomicBool::new(false);
     let emit = |p: &Progress| println!("progress {:?} {}/{}", p.phase, p.done_ms, p.total_ms);
