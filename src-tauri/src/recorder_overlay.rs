@@ -16,6 +16,7 @@ pub const TRAY_MUTE_ID: &str = "recorder-mute";
 pub const DEFAULT_HOTKEY_START: &str = "Control+Shift+M";
 const VISIBLE_EVENT: &str = "recorder-overlay://visible";
 const EXPANDED_EVENT: &str = "recorder-overlay://expanded";
+pub const CHAT_REPLY_EVENT: &str = "recorder-overlay://chat-reply";
 const OPEN_MEETINGS_EVENT: &str = "recorder://open-meetings";
 const OPEN_INSIGHTS_EVENT: &str = "recorder://open-insights";
 const FILE: &str = "recorder-overlay.json";
@@ -654,6 +655,56 @@ pub fn filter_and_sort_sessions(rooms: Vec<crate::manager::backend::RoomInfo>) -
   out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayChatReply {
+  pub id: String,
+  pub session_id: String,
+  pub author: String,
+  pub body_md: String,
+  pub ts_ms: u64,
+}
+
+pub fn chat_reply_from_message(msg: &crate::manager::backend::ChatMessage) -> Option<OverlayChatReply> {
+  if msg.kind != "text" || msg.user_turn {
+    return None;
+  }
+  let is_assistant = matches!(msg.author.kind.as_str(), "manager" | "session");
+  if !is_assistant {
+    return None;
+  }
+  let body = msg.body_md.trim();
+  if body.is_empty() {
+    return None;
+  }
+  let author = msg
+    .author
+    .agent
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .unwrap_or(msg.author.kind.as_str())
+    .to_owned();
+  Some(OverlayChatReply {
+    id: msg.id.clone(),
+    session_id: room_session_id(&msg.room),
+    author,
+    body_md: body.to_owned(),
+    ts_ms: msg.ts_ms,
+  })
+}
+
+pub fn on_manager_message<R: Runtime>(app: &AppHandle<R>, message: &crate::manager::backend::ChatMessage) {
+  let active = recorder::live(app).is_some()
+    || app.try_state::<OverlayState>().is_some_and(|s| s.visible.load(Ordering::SeqCst));
+  if !active {
+    return;
+  }
+  if let Some(reply) = chat_reply_from_message(message) {
+    let _ = app.emit_to(LABEL, CHAT_REPLY_EVENT, reply);
+  }
+}
+
 #[tauri::command]
 pub async fn recorder_overlay_list_sessions<R: Runtime>(app: AppHandle<R>) -> Result<Vec<OverlayChatSession>, String> {
   match crate::manager::manager_rooms(app).await {
@@ -854,5 +905,56 @@ mod tests {
     assert_eq!(rec_title(75), "REC 01:15");
     assert_eq!(rec_title(3725), "REC 1:02:05");
     assert_eq!(rec_title(-3), "REC 00:00");
+  }
+
+  #[test]
+  fn chat_reply_from_message_extracts_assistant_text_and_skips_user_turns() {
+    use crate::manager::backend::{Author, ChatMessage, RoomKind, RoomRef};
+
+    let make = |room_kind: RoomKind, author_kind: &str, user_turn: bool, kind: &str, body: &str| ChatMessage {
+      v: 1,
+      id: "m1".into(),
+      room: RoomRef {
+        kind: room_kind,
+        machine: "mac".into(),
+        session: if room_kind == RoomKind::Session { Some("s1".into()) } else { None },
+      },
+      author: Author {
+        kind: author_kind.into(),
+        id: "a1".into(),
+        machine: Some("mac".into()),
+        agent: Some("claude".into()),
+      },
+      ts_ms: 1_700_000_000_000,
+      kind: kind.into(),
+      body_md: body.into(),
+      attachments: Vec::new(),
+      reply_to: None,
+      decision: None,
+      user_turn,
+      mention: None,
+      poll: None,
+      secret_drop: None,
+      artifact: None,
+      dialog_ref: None,
+    };
+
+    let mgr = chat_reply_from_message(&make(RoomKind::Manager, "manager", false, "text", "  Ticket PROJ-42 is open  "))
+      .expect("manager reply");
+    assert_eq!(mgr.session_id, "manager:mac");
+    assert_eq!(mgr.author, "claude");
+    assert_eq!(mgr.body_md, "Ticket PROJ-42 is open");
+
+    let sess = chat_reply_from_message(&make(RoomKind::Session, "session", false, "text", "Checked the PR"))
+      .expect("session assistant reply");
+    assert_eq!(sess.session_id, "session:mac:s1");
+    assert_eq!(sess.body_md, "Checked the PR");
+
+    assert!(chat_reply_from_message(&make(RoomKind::Session, "session", true, "text", "Echoed user prompt")).is_none());
+    assert!(chat_reply_from_message(&make(RoomKind::Manager, "manager", true, "text", "Manager user turn")).is_none());
+    assert!(chat_reply_from_message(&make(RoomKind::Session, "owner", false, "text", "Owner prompt")).is_none());
+    assert!(chat_reply_from_message(&make(RoomKind::Manager, "system", false, "text", "Notice")).is_none());
+    assert!(chat_reply_from_message(&make(RoomKind::Manager, "manager", false, "card", "Card")).is_none());
+    assert!(chat_reply_from_message(&make(RoomKind::Manager, "manager", false, "text", "   ")).is_none());
   }
 }

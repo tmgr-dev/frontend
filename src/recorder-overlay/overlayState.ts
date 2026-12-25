@@ -262,8 +262,12 @@ export const NOTE_CHIPS: readonly NoteChipMeta[] = [
 	},
 ] as const;
 
-export const noteTagIcon = (tag: NoteTag | string | null | undefined): string =>
-	NOTE_CHIPS.find((c) => c.tag === tag)?.icon ?? '🔖';
+export const noteTagIcon = (
+	tag: NoteTag | string | null | undefined,
+): string =>
+	tag === 'copilot'
+		? '✨'
+		: (NOTE_CHIPS.find((c) => c.tag === tag)?.icon ?? '🔖');
 
 export const toggleTag = (
 	current: NoteTag | null,
@@ -287,3 +291,6 @@ export interface LiveCaption {
 
 export const formatNoteLine = (note: OverlayNote): string =>
 	`[${formatClock(note.tMs)}] ${noteTagIcon(note.tag)} ${note.text.trim()}`;
+
+export const sortLiveCaptions = (captions: LiveCaption[]): LiveCaption[] =>
+	[...captions].sort((a, b) => a.startMs - b.startMs || a.id - b.id);

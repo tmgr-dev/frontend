@@ -286,8 +286,8 @@
 					@click="openChatTab"
 				>
 					{{ $t('meetings.recorder.overlay.tabChat') }}
-					<span v-if="chatPreview.captions.length" class="tab-badge accent">{{
-						chatPreview.captions.length
+					<span v-if="chatPendingCount" class="tab-badge accent">{{
+						chatPendingCount
 					}}</span>
 				</button>
 			</nav>
@@ -464,18 +464,34 @@
 					</label>
 				</div>
 
-				<div class="panel chat-log-panel">
-					<div v-if="chatLog.length === 0" class="empty-hint">
+				<div ref="chatLogEl" class="panel chat-log-panel">
+					<div
+						v-if="chatLog.length === 0 && !isSelectedSessionWaiting"
+						class="empty-hint"
+					>
 						{{ chatModeLabel }}
 					</div>
 					<div
 						v-for="(entry, i) in chatLog"
-						:key="i"
+						:key="entry.id || i"
 						class="chat-log-row"
-						:class="{ err: entry.error }"
+						:class="entry.role"
 					>
-						<span class="ts">[{{ entry.at }}]</span>
-						<span class="chat-log-msg">{{ entry.text }}</span>
+						<template v-if="entry.role === 'reply'">
+							<div class="chat-reply-head">
+								<span class="chat-reply-author">✨ {{ entry.author }}</span>
+								<span class="ts">[{{ entry.at }}]</span>
+							</div>
+							<div class="chat-reply-body">{{ entry.text }}</div>
+						</template>
+						<template v-else>
+							<span class="ts">[{{ entry.at }}]</span>
+							<span class="chat-log-msg">{{ entry.text }}</span>
+						</template>
+					</div>
+					<div v-if="isSelectedSessionWaiting" class="chat-log-row thinking">
+						<span class="thinking-dot" aria-hidden="true"></span>
+						<span>{{ $t('meetings.recorder.overlay.chat.thinking') }}</span>
 					</div>
 				</div>
 
@@ -517,10 +533,12 @@
 	import listeningImg from '../manager/assets/manul/manul_dictate_listening.webp';
 	import transcribingImg from '../manager/assets/manul/manul_dictate_transcribing.webp';
 	import * as api from './api';
-	import type { OverlayChatSession } from './api';
+	import type { OverlayChatReply, OverlayChatSession } from './api';
 	import {
 		buildChatPayload,
+		COPILOT_NOTE_TAG,
 		formatBookmarkContext,
+		formatCopilotNoteText,
 		selectContextCaptions,
 		type WatermarkMap,
 	} from './chatCopilot';
@@ -531,6 +549,7 @@
 		NOTE_CHIPS,
 		noteTagIcon,
 		reduce,
+		sortLiveCaptions,
 		toggleTag,
 		type LiveCaption,
 		type NoteTag,
@@ -543,9 +562,12 @@
 	const DONE_HIDE_MS = 10_000;
 
 	interface ChatLogEntry {
+		id?: string;
 		at: string;
+		role: 'sent' | 'reply' | 'error';
+		author?: string;
 		text: string;
-		error?: boolean;
+		sessionId?: string;
 	}
 
 	export default defineComponent({
@@ -574,6 +596,9 @@
 				chatSending: false,
 				chatWatermarks: {} as WatermarkMap,
 				chatLog: [] as ChatLogEntry[],
+				chatPendingSince: {} as Record<string, number>,
+				seenReplyIds: {} as Record<string, boolean>,
+				persistedReplyIds: {} as Record<string, boolean>,
 				timer: 0 as number,
 				doneTimer: 0 as number,
 				unlisten: [] as UnlistenFn[],
@@ -602,40 +627,65 @@
 					this.captions,
 					this.chatWatermarks,
 					this.chatFullMeeting,
+					undefined,
+					this.notes,
 				);
+			},
+			chatPendingCount(): number {
+				return this.chatPreview.captions.length + this.chatPreview.notes.length;
 			},
 			chatModeLabel(): string {
 				const p = this.chatPreview;
-				if (p.captions.length === 0) {
-					return this.captions.length > 0
+				if (p.captions.length === 0 && p.notes.length === 0) {
+					return this.captions.length > 0 || this.notes.length > 0
 						? this.$t('meetings.recorder.overlay.chat.modeUpToDate')
 						: this.$t('meetings.recorder.overlay.chat.modeNoCaptions');
 				}
+				if (p.captions.length === 0) {
+					return p.mode === 'delta'
+						? this.$t('meetings.recorder.overlay.chat.modeNotesDelta', {
+								count: p.notes.length,
+							})
+						: this.$t('meetings.recorder.overlay.chat.modeNotes', {
+								count: p.notes.length,
+							});
+				}
 				const range = `${formatClock(p.fromMs ?? 0)}–${formatClock(p.toMs ?? 0)}`;
 				const count = p.captions.length;
-				if (p.mode === 'delta') {
-					return this.$t('meetings.recorder.overlay.chat.modeDelta', {
-						range,
-						count,
+				const base =
+					p.mode === 'delta'
+						? this.$t('meetings.recorder.overlay.chat.modeDelta', {
+								range,
+								count,
+							})
+						: p.mode === 'full'
+							? this.$t('meetings.recorder.overlay.chat.modeFull', {
+									range,
+									count,
+								})
+							: this.$t('meetings.recorder.overlay.chat.modeRecent', {
+									range,
+									count,
+								});
+				if (p.notes.length > 0) {
+					return this.$t('meetings.recorder.overlay.chat.modeWithNotes', {
+						base,
+						count: p.notes.length,
 					});
 				}
-				if (p.mode === 'full') {
-					return this.$t('meetings.recorder.overlay.chat.modeFull', {
-						range,
-						count,
-					});
-				}
-				return this.$t('meetings.recorder.overlay.chat.modeRecent', {
-					range,
-					count,
-				});
+				return base;
 			},
 			canSendChat(): boolean {
 				if (!this.selectedSession) return false;
 				return (
 					this.chatPreview.captions.length > 0 ||
+					this.chatPreview.notes.length > 0 ||
 					this.chatQuestion.trim().length > 0
 				);
+			},
+			isSelectedSessionWaiting(): boolean {
+				const id = this.selectedSession?.id;
+				return id ? this.chatPendingSince[id] !== undefined : false;
 			},
 		},
 		watch: {
@@ -658,6 +708,9 @@
 					this.notes = [];
 					this.chatWatermarks = {};
 					this.chatLog = [];
+					this.chatPendingSince = {};
+					this.seenReplyIds = {};
+					this.persistedReplyIds = {};
 					this.chatFullMeeting = false;
 					this.activeTab = 'notes';
 					void this.syncLiveData();
@@ -703,12 +756,14 @@
 						return;
 					}
 					if (!this.captions.some((c) => c.id === caption.id)) {
-						this.captions.push(caption);
-						if (this.captions.length > 400) {
-							this.captions.splice(0, this.captions.length - 400);
-						}
+						this.captions = sortLiveCaptions([...this.captions, caption]).slice(
+							-400,
+						);
 						this.scrollCaptionsToBottom();
 					}
+				}),
+				api.onChatReply((reply) => {
+					void this.handleChatReply(reply);
 				}),
 			]);
 		},
@@ -748,9 +803,7 @@
 						const byId = new Map<number, LiveCaption>();
 						for (const c of filtered) byId.set(c.id, c);
 						for (const c of this.captions) byId.set(c.id, c);
-						this.captions = [...byId.values()]
-							.sort((a, b) => a.id - b.id)
-							.slice(-400);
+						this.captions = sortLiveCaptions([...byId.values()]).slice(-400);
 						this.scrollCaptionsToBottom();
 					}
 					this.notes = notes;
@@ -886,12 +939,19 @@
 				const payload = buildChatPayload({
 					sessionId: session.id,
 					captions: this.captions,
+					notes: this.notes,
 					watermarks: this.chatWatermarks,
 					question: this.chatQuestion,
 					fullMeeting: this.chatFullMeeting,
 				});
 				if (!payload.bodyMd) return;
 
+				const sentAtMs = Date.now();
+				const hadPending = this.chatPendingSince[session.id];
+				this.chatPendingSince = {
+					...this.chatPendingSince,
+					[session.id]: sentAtMs,
+				};
 				this.chatSending = true;
 				try {
 					await api.sendToChat(session.room, payload.bodyMd);
@@ -903,21 +963,86 @@
 					}
 					this.chatQuestion = '';
 					this.chatFullMeeting = false;
-					this.chatLog.unshift({
+					this.chatLog.push({
 						at: formatClock(this.state.elapsedMs),
+						role: 'sent',
+						sessionId: session.id,
 						text: this.$t('meetings.recorder.overlay.chat.sent', {
 							title: session.title,
 						}),
 					});
-					if (this.chatLog.length > 20) this.chatLog.pop();
+					if (this.chatLog.length > 40) this.chatLog.shift();
+					this.scrollChatLogToBottom();
 				} catch {
-					this.chatLog.unshift({
+					if (this.chatPendingSince[session.id] === sentAtMs) {
+						const nextPending = { ...this.chatPendingSince };
+						if (hadPending !== undefined) {
+							nextPending[session.id] = hadPending;
+						} else {
+							delete nextPending[session.id];
+						}
+						this.chatPendingSince = nextPending;
+					}
+					this.chatLog.push({
 						at: formatClock(this.state.elapsedMs),
+						role: 'error',
 						text: this.$t('meetings.recorder.overlay.chat.sendFailed'),
-						error: true,
 					});
+					if (this.chatLog.length > 40) this.chatLog.shift();
+					this.scrollChatLogToBottom();
 				} finally {
 					this.chatSending = false;
+				}
+			},
+			async handleChatReply(reply: OverlayChatReply) {
+				const pendingSince = this.chatPendingSince[reply.sessionId];
+				if (pendingSince === undefined) return;
+				if (reply.tsMs > 0 && reply.tsMs + 5_000 < pendingSince) return;
+
+				const nextPending = { ...this.chatPendingSince };
+				delete nextPending[reply.sessionId];
+				this.chatPendingSince = nextPending;
+
+				const sessionTitle =
+					this.chatSessions.find((s) => s.id === reply.sessionId)?.title ||
+					reply.author;
+				if (!this.seenReplyIds[reply.id]) {
+					this.seenReplyIds[reply.id] = true;
+					this.chatLog.push({
+						id: reply.id,
+						at: formatClock(this.state.elapsedMs),
+						role: 'reply',
+						author: sessionTitle,
+						text: reply.bodyMd,
+						sessionId: reply.sessionId,
+					});
+					if (this.chatLog.length > 40) this.chatLog.shift();
+					this.scrollChatLogToBottom();
+				}
+
+				if (
+					this.state.kind !== 'recording' ||
+					this.persistedReplyIds[reply.id]
+				) {
+					return;
+				}
+				const noteText = formatCopilotNoteText(sessionTitle, reply.bodyMd);
+				if (!noteText) return;
+				try {
+					const created = await api.addNote(noteText, COPILOT_NOTE_TAG);
+					this.persistedReplyIds[reply.id] = true;
+					const duplicate = this.notes.some(
+						(n) =>
+							n.tMs === created.tMs &&
+							n.text === created.text &&
+							n.tag === created.tag,
+					);
+					if (!duplicate) {
+						this.notes.push(created);
+						this.scrollNotesToBottom();
+					}
+				} catch {
+					return;
 				}
 			},
 			async stopRecording() {
@@ -956,6 +1081,12 @@
 			scrollNotesToBottom() {
 				void nextTick(() => {
 					const el = this.$refs.notesListEl as HTMLElement | undefined;
+					if (el) el.scrollTop = el.scrollHeight;
+				});
+			},
+			scrollChatLogToBottom() {
+				void nextTick(() => {
+					const el = this.$refs.chatLogEl as HTMLElement | undefined;
 					if (el) el.scrollTop = el.scrollHeight;
 				});
 			},
@@ -1624,7 +1755,51 @@
 		white-space: nowrap;
 	}
 
-	.chat-log-row.err .chat-log-msg {
+	.chat-log-row.error .chat-log-msg {
 		color: #ff8a80;
+	}
+
+	.chat-log-row.reply {
+		flex-direction: column;
+		gap: 3px;
+		padding: 6px 8px;
+		border-radius: 8px;
+		background: rgba(88, 166, 255, 0.11);
+		border-left: 2px solid rgba(88, 166, 255, 0.7);
+		user-select: text;
+	}
+
+	.chat-reply-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+	}
+
+	.chat-reply-author {
+		font-size: 10.5px;
+		font-weight: 600;
+		color: #9ecbff;
+	}
+
+	.chat-reply-body {
+		white-space: pre-wrap;
+		word-break: break-word;
+		color: #f0f2f7;
+		line-height: 1.4;
+	}
+
+	.chat-log-row.thinking {
+		align-items: center;
+		color: #9b9ca6;
+		font-style: italic;
+	}
+
+	.thinking-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #58a6ff;
+		animation: pulse 1.1s ease-in-out infinite;
 	}
 </style>

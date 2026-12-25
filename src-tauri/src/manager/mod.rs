@@ -663,6 +663,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
       bridge::spawn(
         Arc::new(bridge::RunnerSource(runner.inner().clone())),
         move |message| {
+          crate::recorder_overlay::on_manager_message(&handle, &message);
           emit_to_manager_windows(&handle, "manager://message", message);
         },
         move |event| {
@@ -693,7 +694,9 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     relay::switch::spawn_poll(
       &switch,
       move |message| {
-        emit_to_manager_windows(&handle, "manager://message", composite::without_mention(message));
+        let message = composite::without_mention(message);
+        crate::recorder_overlay::on_manager_message(&handle, &message);
+        emit_to_manager_windows(&handle, "manager://message", message);
       },
       move |receipt| {
         emit_to_manager_windows(&receipt_handle, "manager://receipt", receipt);

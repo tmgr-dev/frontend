@@ -179,11 +179,15 @@
 				"questionPlaceholder": "Ask about the meeting (optional)…",
 				"send": "Send",
 				"sending": "Sending…",
+				"thinking": "Thinking…",
 				"sent": "Sent to {title}",
 				"sendFailed": "Could not send to chat",
 				"modeDelta": "New {range} ({count})",
 				"modeRecent": "Recent 3m {range} ({count})",
 				"modeFull": "Full meeting {range} ({count})",
+				"modeNotesDelta": "New notes ({count})",
+				"modeNotes": "Notes ({count})",
+				"modeWithNotes": "{base} + notes ({count})",
 				"modeUpToDate": "Up to date — type a question to send",
 				"modeNoCaptions": "No live captions yet — type a question to send"
 			}

@@ -245,11 +245,15 @@
 				"questionPlaceholder": "Вопрос по встрече (необязательно)…",
 				"send": "Отправить",
 				"sending": "Отправка…",
+				"thinking": "Думает…",
 				"sent": "Отправлено в {title}",
 				"sendFailed": "Не удалось отправить в чат",
 				"modeDelta": "Новое {range} ({count})",
 				"modeRecent": "Последние 3 мин {range} ({count})",
 				"modeFull": "Вся встреча {range} ({count})",
+				"modeNotesDelta": "Новые заметки ({count})",
+				"modeNotes": "Заметки ({count})",
+				"modeWithNotes": "{base} + заметки ({count})",
 				"modeUpToDate": "Всё отправлено — введите вопрос",
 				"modeNoCaptions": "Субтитров пока нет — введите вопрос"
 			}

@@ -4,7 +4,9 @@ import {
 	initialState,
 	percentOf,
 	reduce,
+	sortLiveCaptions,
 	toggleTag,
+	type LiveCaption,
 	type OverlayState,
 	type StatusPoll,
 } from '../overlayState';
@@ -171,5 +173,35 @@ describe('helpers', () => {
 		expect(toggleTag(null, 'task')).toBe('task');
 		expect(toggleTag('task', 'task')).toBeNull();
 		expect(toggleTag('task', 'dig')).toBe('dig');
+	});
+
+	it('orders live captions chronologically by startMs and tie-breaks by id', () => {
+		const input: LiveCaption[] = [
+			{
+				id: 1,
+				recordingId: 'r1',
+				startMs: 2_000,
+				endMs: 4_000,
+				speaker: 'others',
+				text: 'Second',
+			},
+			{
+				id: 3,
+				recordingId: 'r1',
+				startMs: 0,
+				endMs: 2_000,
+				speaker: 'you',
+				text: 'First tie later id',
+			},
+			{
+				id: 2,
+				recordingId: 'r1',
+				startMs: 0,
+				endMs: 1_500,
+				speaker: 'you',
+				text: 'First tie earlier id',
+			},
+		];
+		expect(sortLiveCaptions(input).map((c) => c.id)).toEqual([2, 3, 1]);
 	});
 });

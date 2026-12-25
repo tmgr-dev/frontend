@@ -30,6 +30,14 @@ export interface OverlayChatSession {
 	isManager: boolean;
 }
 
+export interface OverlayChatReply {
+	id: string;
+	sessionId: string;
+	author: string;
+	bodyMd: string;
+	tsMs: number;
+}
+
 export const status = () => invoke<StatusPoll>('recorder_status');
 
 export const stop = () => invoke<StopResult>('recorder_overlay_stop');
@@ -37,7 +45,7 @@ export const stop = () => invoke<StopResult>('recorder_overlay_stop');
 export const setMuted = (muted: boolean) =>
 	invoke<void>('recorder_set_muted', { muted });
 
-export const addNote = (text: string, tag: NoteTag | null) =>
+export const addNote = (text: string, tag: NoteTag | 'copilot' | null) =>
 	invoke<OverlayNote>('recorder_note_add', { text, tag });
 
 export const notesList = () => invoke<OverlayNote[]>('recorder_notes_list');
@@ -95,3 +103,10 @@ export const onLiveCaption = (
 	handler: (caption: LiveCaption) => void,
 ): Promise<UnlistenFn> =>
 	listen<LiveCaption>('recorder://live-caption', (e) => handler(e.payload));
+
+export const onChatReply = (
+	handler: (reply: OverlayChatReply) => void,
+): Promise<UnlistenFn> =>
+	listen<OverlayChatReply>('recorder-overlay://chat-reply', (e) =>
+		handler(e.payload),
+	);
