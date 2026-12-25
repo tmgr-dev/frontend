@@ -422,4 +422,58 @@ describe('RecorderInsights', () => {
 		expect(state.chatPickerOpen.value).toBe(false);
 		expect(state.bridgeNotice.value).toContain('Agent Main');
 	});
+
+	it('renders made and received promises with explicit user-triggered buttons', async () => {
+		const insights = {
+			summary: 'Sync',
+			decisions: [],
+			actionItems: [],
+			openQuestions: [],
+			noteSections: [],
+			promises: [
+				{
+					direction: 'made',
+					counterparty: 'Pete',
+					text: 'Send the logs',
+					dueHint: 'tomorrow',
+					startMs: 12_000,
+				},
+				{
+					direction: 'received',
+					counterparty: 'Anna',
+					text: 'Review the MR',
+					dueHint: 'by Friday',
+					startMs: 45_000,
+				},
+			],
+		};
+		const { state, emitted, render } = await mountPanel(
+			{ state: 'ready' },
+			{ detail: detail({ insights }) },
+		);
+
+		const html = await render();
+
+		expect(html).toContain('Promises');
+		expect(html).toContain('You promised');
+		expect(html).toContain('Promised to you');
+		expect(html).toContain('Pete');
+		expect(html).toContain('Send the logs');
+		expect(html).toContain('Due: tomorrow');
+		expect(html).toContain('[00:12]');
+		expect(html).toContain('+ Promise');
+		expect(html).toContain('Anna');
+		expect(html).toContain('Review the MR');
+		expect(html).toContain('Due: by Friday');
+		expect(html).toContain('[00:45]');
+		expect(html).toContain('+ Waiting');
+		expect(emitted).toHaveLength(0);
+
+		await state.createPromiseTask(insights.promises[0], 'made:0:Send the logs');
+		expect(emitted).toHaveLength(1);
+		expect(emitted[0][0]).toBe('import');
+		expect((emitted[0][1] as { text: string }).text).toContain(
+			'[Promise] Send the logs (Pete)',
+		);
+	});
 });

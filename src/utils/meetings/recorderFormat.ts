@@ -1,5 +1,6 @@
 import type {
 	InsightsActionItem,
+	InsightsPromise,
 	RecorderInsights,
 	RecorderNote,
 	RecorderSegment,
@@ -89,6 +90,44 @@ export const actionItemsDraft = (
 		.join('\n'),
 });
 
+export const promiseTaskTitle = (item: InsightsPromise): string => {
+	const text = oneLine(item.text);
+	const who = item.counterparty?.trim();
+	if (item.direction === 'received') {
+		return `[Waiting] ${who ? `${who}: ` : ''}${text}`;
+	}
+	return `[Promise] ${text}${who ? ` (${who})` : ''}`;
+};
+
+export const promiseTaskDescription = (
+	item: InsightsPromise,
+	meetingTitle: string,
+): string => {
+	const lines: string[] = [];
+	const who = item.counterparty?.trim();
+	if (who) {
+		lines.push(
+			item.direction === 'received'
+				? `Promised by: ${who}`
+				: `Promised to: ${who}`,
+		);
+	}
+	const due = item.dueHint?.trim();
+	if (due) lines.push(`Due: ${due}`);
+	const at = item.startMs === null ? '' : ` at ${formatTimecode(item.startMs)}`;
+	lines.push(`Source: meeting "${meetingTitle}"${at}`);
+	return lines.join('\n');
+};
+
+export const promiseDraft = (
+	meta: { title: string; startedAt: number },
+	item: InsightsPromise,
+): ImportDraft => ({
+	title: meta.title,
+	date: isoDate(meta.startedAt),
+	text: `[${formatTimecode(item.startMs ?? 0)}] ${promiseTaskTitle(item)}`,
+});
+
 export const insightsToText = (insights: RecorderInsights): string => {
 	const blocks = [`Summary\n${insights.summary.trim()}`];
 	const list = (title: string, lines: string[]) => {
@@ -102,6 +141,17 @@ export const insightsToText = (insights: RecorderInsights): string => {
 			(item) =>
 				`${item.startMs === null ? '' : `[${formatTimecode(item.startMs)}] `}${item.owner ? `${item.owner}: ` : ''}${oneLine(item.text)}`,
 		),
+	);
+	list(
+		'Promises',
+		(insights.promises ?? []).map((item) => {
+			const prefix = item.direction === 'received' ? 'Received' : 'Made';
+			const at =
+				item.startMs === null ? '' : `[${formatTimecode(item.startMs)}] `;
+			const who = item.counterparty ? ` (${item.counterparty})` : '';
+			const due = item.dueHint ? ` — ${item.dueHint}` : '';
+			return `${at}${prefix}${who}: ${oneLine(item.text)}${due}`;
+		}),
 	);
 	list('Open questions', insights.openQuestions.map(oneLine));
 	list(

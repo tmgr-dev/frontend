@@ -321,6 +321,103 @@
 					</li>
 				</ul>
 			</section>
+			<section v-if="promises.length" class="flex flex-col gap-2">
+				<h4 class="font-medium">
+					{{ $t('meetings.recorder.insights.promises') }}
+				</h4>
+				<div v-if="madePromises.length" class="flex flex-col gap-1">
+					<p class="text-xs font-medium text-ink-subtle">
+						{{ $t('meetings.recorder.insights.promisesMade') }}
+					</p>
+					<ul class="flex flex-col gap-1.5">
+						<li
+							v-for="entry in madePromises"
+							:key="entry.key"
+							class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-base px-2.5 py-1.5"
+						>
+							<div class="flex flex-wrap items-baseline gap-1.5">
+								<span
+									v-if="entry.item.startMs !== null"
+									class="font-mono text-xs text-ink-subtle"
+									>[{{ formatDuration(entry.item.startMs) }}]</span
+								>
+								<span v-if="entry.item.counterparty" class="font-medium">
+									{{ entry.item.counterparty }}:</span
+								>
+								<span>{{ entry.item.text }}</span>
+								<span
+									v-if="entry.item.dueHint"
+									class="rounded-full bg-surface-hover px-1.5 py-0.5 text-xs text-ink-subtle"
+									>{{
+										$t('meetings.recorder.insights.promiseDue', {
+											due: entry.item.dueHint,
+										})
+									}}</span
+								>
+							</div>
+							<Button
+								size="sm"
+								variant="outline"
+								:disabled="
+									addedPromises.has(entry.key) || creatingPromise === entry.key
+								"
+								@click="createPromiseTask(entry.item, entry.key)"
+								>{{
+									addedPromises.has(entry.key)
+										? $t('meetings.recorder.insights.promiseAdded')
+										: $t('meetings.recorder.insights.addPromise')
+								}}</Button
+							>
+						</li>
+					</ul>
+				</div>
+				<div v-if="receivedPromises.length" class="flex flex-col gap-1">
+					<p class="text-xs font-medium text-ink-subtle">
+						{{ $t('meetings.recorder.insights.promisesReceived') }}
+					</p>
+					<ul class="flex flex-col gap-1.5">
+						<li
+							v-for="entry in receivedPromises"
+							:key="entry.key"
+							class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-base px-2.5 py-1.5"
+						>
+							<div class="flex flex-wrap items-baseline gap-1.5">
+								<span
+									v-if="entry.item.startMs !== null"
+									class="font-mono text-xs text-ink-subtle"
+									>[{{ formatDuration(entry.item.startMs) }}]</span
+								>
+								<span v-if="entry.item.counterparty" class="font-medium">
+									{{ entry.item.counterparty }}:</span
+								>
+								<span>{{ entry.item.text }}</span>
+								<span
+									v-if="entry.item.dueHint"
+									class="rounded-full bg-surface-hover px-1.5 py-0.5 text-xs text-ink-subtle"
+									>{{
+										$t('meetings.recorder.insights.promiseDue', {
+											due: entry.item.dueHint,
+										})
+									}}</span
+								>
+							</div>
+							<Button
+								size="sm"
+								variant="outline"
+								:disabled="
+									addedPromises.has(entry.key) || creatingPromise === entry.key
+								"
+								@click="createPromiseTask(entry.item, entry.key)"
+								>{{
+									addedPromises.has(entry.key)
+										? $t('meetings.recorder.insights.promiseAdded')
+										: $t('meetings.recorder.insights.addWaiting')
+								}}</Button
+							>
+						</li>
+					</ul>
+				</div>
+			</section>
 			<section v-if="insights.openQuestions.length">
 				<div class="mb-1 flex flex-wrap items-center justify-between gap-2">
 					<h4 class="font-medium">
@@ -391,6 +488,7 @@
 		recorderProcess,
 		recorderProcessCancel,
 		type InsightsActionItem,
+		type InsightsPromise,
 		type LlmStatus,
 		type ProcessProgress,
 		type RecorderInsights,
@@ -402,18 +500,23 @@
 		errorMessage,
 		formatDuration,
 		insightsToText,
+		promiseDraft,
+		promiseTaskDescription,
+		promiseTaskTitle,
 		type ImportDraft,
 	} from '@/utils/meetings/recorderFormat';
 	import type { PageOption } from '@/utils/quickAddPage';
 	import {
 		computed,
 		defineComponent,
+		getCurrentInstance,
 		onMounted,
 		onUnmounted,
 		ref,
 		watch,
 		type PropType,
 	} from 'vue';
+	import { useStore } from 'vuex';
 
 	const LLM_MESSAGES: Record<string, string> = {
 		notConfigured: 'meetings.recorder.insights.notConfigured',
@@ -433,6 +536,14 @@
 		},
 		emits: ['import', 'processed'],
 		setup(props, { emit }) {
+			let store: ReturnType<typeof useStore> | null = null;
+			if (getCurrentInstance()) {
+				try {
+					store = useStore();
+				} catch {
+					store = null;
+				}
+			}
 			const llm = ref<LlmStatus | null>(null);
 			const confirmed = ref(false);
 			const processing = ref(false);
@@ -466,11 +577,29 @@
 			const sendingQuestions = ref(false);
 			const creatingTaskKeys = ref<Set<string>>(new Set());
 			const creatingPromiseKeys = ref<Set<string>>(new Set());
-
+			const creatingPromise = ref<string | null>(null);
+			const addedPromises = ref<Set<string>>(new Set());
 			let unlisten: Promise<(() => void) | null> = Promise.resolve(null);
 
 			const insights = computed<RecorderInsights | null>(
 				() => props.detail.insights,
+			);
+			const promises = computed<InsightsPromise[]>(
+				() => insights.value?.promises ?? [],
+			);
+			const keyedPromises = computed(() =>
+				promises.value.map((item, index) => ({
+					key: `${item.direction}:${index}:${item.text}`,
+					item,
+				})),
+			);
+			const madePromises = computed(() =>
+				keyedPromises.value.filter((entry) => entry.item.direction === 'made'),
+			);
+			const receivedPromises = computed(() =>
+				keyedPromises.value.filter(
+					(entry) => entry.item.direction === 'received',
+				),
 			);
 			const stale = computed(() => props.detail.insightsStale);
 			const savedPage = computed(() => bridgeState.value.page ?? null);
@@ -902,6 +1031,51 @@
 				emit('import', draft);
 			};
 
+			const createPromiseTask = async (item: InsightsPromise, key: string) => {
+				if (addedPromises.value.has(key) || creatingPromise.value === key) {
+					return;
+				}
+				error.value = null;
+				const workspace = store?.getters?.currentWorkspace;
+				if (!workspace?.id) {
+					emit('import', promiseDraft(props.detail.meta, item));
+					return;
+				}
+				creatingPromise.value = key;
+				try {
+					const [
+						{ createTask },
+						{ getStatusesOfWorkspace },
+						{ pickDefaultStatusId },
+					] = await Promise.all([
+						import('@/actions/tmgr/tasks'),
+						import('@/actions/tmgr/statuses'),
+						import('@/utils/defaultStatus'),
+					]);
+					const statuses = await getStatusesOfWorkspace(workspace.id);
+					const statusId = pickDefaultStatusId(statuses);
+					if (statusId === undefined) {
+						error.value = t('meetings.recorder.insights.promiseNoWorkspace');
+						return;
+					}
+					await createTask({
+						title: promiseTaskTitle(item),
+						description: promiseTaskDescription(item, props.detail.meta.title),
+						workspace_id: workspace.id,
+						status_id: statusId,
+						status: 'created',
+						is_daily_routine: false,
+					} as never);
+					const next = new Set(addedPromises.value);
+					next.add(key);
+					addedPromises.value = next;
+				} catch (caught) {
+					error.value = errorMessage(caught);
+				} finally {
+					creatingPromise.value = null;
+				}
+			};
+
 			onMounted(() => {
 				unlisten = listenProcess(onProgress).catch(() => null);
 				void refreshLlm();
@@ -914,6 +1088,7 @@
 			return {
 				addPromiseForItem,
 				addTaskForItem,
+				addedPromises,
 				autoDigest,
 				bridgeNotice,
 				canProcess,
@@ -925,6 +1100,8 @@
 				confirmed,
 				copied,
 				copy,
+				createPromiseTask,
+				creatingPromise,
 				creatingPromiseKeys,
 				creatingTaskKeys,
 				digestCardId,
@@ -937,6 +1114,7 @@
 				llmMessage,
 				loadingChatRooms,
 				loadingPageTargets,
+				madePromises,
 				needsConfirm,
 				pagePickerOpen,
 				parentPageOptions,
@@ -945,7 +1123,9 @@
 				processing,
 				progressLabel,
 				promiseRefFor,
+				promises,
 				questionsCardId,
+				receivedPromises,
 				remoteHost,
 				roomLabel,
 				savedPage,

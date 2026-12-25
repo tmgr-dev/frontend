@@ -128,6 +128,13 @@
 		"muteHint": "Mutes only the TMGR recording, not the call app",
 		"notePlaceholder": "Quick note at this moment",
 		"addNote": "Add note",
+		"callDetect": {
+			"toggle": "Auto-detect calls",
+			"prompt": "Call detected ({app}) — start recording?",
+			"toastBody": "Start meeting recording or dismiss for 30 min.",
+			"start": "Start recording",
+			"dismiss": "Dismiss"
+		},
 		"overlay": {
 			"expand": "Expand",
 			"collapse": "Collapse",
@@ -199,6 +206,14 @@
 			"actionItems": "Action items",
 			"openQuestions": "Open questions",
 			"noteSections": "Notes",
+			"promises": "Promises",
+			"promisesMade": "You promised",
+			"promisesReceived": "Promised to you",
+			"addPromise": "+ Promise",
+			"addWaiting": "+ Waiting",
+			"promiseAdded": "Added",
+			"promiseDue": "Due: {due}",
+			"promiseNoWorkspace": "Open a workspace first to create a task.",
 			"copy": "Copy insights",
 			"sendActions": "Send action items to Meeting transcripts",
 			"saveToPage": "Save to Page",

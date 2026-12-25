@@ -22,6 +22,9 @@
 		"allow-recorder-send-decision",
 		"allow-recorder-manager-rooms",
 		"allow-recorder-manager-send",
+		"allow-recorder-call-detect-get",
+		"allow-recorder-call-detect-set",
+		"allow-recorder-call-detect-dismiss",
 		"allow-recorder-set-consent"
 	]
 }
