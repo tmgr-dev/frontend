@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +12,8 @@ use super::wav;
 pub const MIC_FILE: &str = "mic.wav";
 pub const SYSTEM_FILE: &str = "system.wav";
 pub const MIX_FILE: &str = "mix.wav";
+pub const MP3_FILE: &str = "meeting.mp3";
+pub const EVENTS_FILE: &str = "events.jsonl";
 const META_FILE: &str = "meta.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
 const PARTIAL_FILE: &str = "transcript.partial.json";
@@ -18,6 +23,18 @@ pub const PARTIAL_VERSION: u32 = 1;
 pub const NOTE_MAX_CHARS: usize = 2000;
 pub const NOTE_TAGS: [&str; 5] = ["clarify", "task", "dig", "decision", "copilot"];
 const INSIGHTS_FILE: &str = "insights.json";
+
+static APPEND_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn audio_lock(id: &str) -> Arc<Mutex<()>> {
+  static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+  let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+  let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+  guard
+    .entry(id.to_owned())
+    .or_insert_with(|| Arc::new(Mutex::new(())))
+    .clone()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -36,6 +53,8 @@ pub struct RecordingMeta {
   pub id: String,
   pub title: String,
   pub started_at: i64,
+  #[serde(default)]
+  pub ended_at: Option<i64>,
   pub duration_ms: u64,
   pub status: Status,
   #[serde(default)]
@@ -137,6 +156,54 @@ pub struct Segment {
   pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MeetingEvent {
+  #[serde(rename_all = "camelCase")]
+  MeetingStarted {
+    ts_ms: i64,
+    title: String,
+  },
+  #[serde(rename_all = "camelCase")]
+  LiveCaption {
+    ts_ms: i64,
+    t_ms: u64,
+    end_ms: u64,
+    speaker: Speaker,
+    text: String,
+  },
+  #[serde(rename_all = "camelCase")]
+  Note {
+    ts_ms: i64,
+    t_ms: u64,
+    tag: Option<String>,
+    text: String,
+  },
+  #[serde(rename_all = "camelCase")]
+  AskChatSent {
+    ts_ms: i64,
+    t_ms: u64,
+    session_id: String,
+    session_label: Option<String>,
+    question: Option<String>,
+    body_chars: usize,
+  },
+  #[serde(rename_all = "camelCase")]
+  AgentReply {
+    ts_ms: i64,
+    t_ms: u64,
+    session_id: String,
+    author: String,
+    text: String,
+  },
+  #[serde(rename_all = "camelCase")]
+  MeetingEnded {
+    ts_ms: i64,
+    duration_ms: u64,
+    error: Option<String>,
+  },
+}
+
 pub fn root(app_dir: &Path) -> PathBuf {
   app_dir.join("recordings")
 }
@@ -234,8 +301,41 @@ pub fn append_mute_toggle(root: &Path, id: &str, toggle: &MuteToggle) -> Result<
   append_line(&d.join(MUTED_FILE), &line)
 }
 
+pub fn append_event(root: &Path, id: &str, event: &MeetingEvent) -> Result<(), String> {
+  let d = dir(root, id)?;
+  let mut line = serde_json::to_vec(event).map_err(|e| e.to_string())?;
+  line.push(b'\n');
+  append_line(&d.join(EVENTS_FILE), &line)
+}
+
+pub fn read_events(root: &Path, id: &str) -> Vec<MeetingEvent> {
+  read_lines(root, id, EVENTS_FILE)
+}
+
+pub fn live_caption_segments(root: &Path, id: &str) -> Vec<Segment> {
+  read_events(root, id)
+    .into_iter()
+    .filter_map(|ev| match ev {
+      MeetingEvent::LiveCaption {
+        t_ms,
+        end_ms,
+        speaker,
+        text,
+        ..
+      } => Some(Segment {
+        start_ms: t_ms,
+        end_ms,
+        speaker,
+        text,
+      }),
+      _ => None,
+    })
+    .collect()
+}
+
 fn append_line(path: &Path, line: &[u8]) -> Result<(), String> {
   use std::io::{Read, Seek, SeekFrom, Write};
+  let _guard = APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
   let mut f = fs::OpenOptions::new()
     .read(true)
     .append(true)
@@ -307,9 +407,11 @@ pub fn get(root: &Path, id: &str) -> Result<(RecordingMeta, Vec<Segment>), Strin
 
 pub fn delete(root: &Path, id: &str, audio_only: bool) -> Result<(), String> {
   let d = dir(root, id)?;
+  let lock = audio_lock(id);
+  let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
   let mut meta = read_meta(root, id)?;
   if audio_only {
-    for f in [MIC_FILE, SYSTEM_FILE, MIX_FILE] {
+    for f in [MIC_FILE, SYSTEM_FILE, MIX_FILE, MP3_FILE] {
       let p = d.join(f);
       if p.exists() {
         fs::remove_file(p).map_err(|e| e.to_string())?;
@@ -320,6 +422,20 @@ pub fn delete(root: &Path, id: &str, audio_only: bool) -> Result<(), String> {
     write_meta(root, &meta)
   } else {
     fs::remove_dir_all(d).map_err(|e| e.to_string())
+  }
+}
+
+fn recovered_ended_at(dir: &Path, started_at: i64, duration_ms: u64) -> i64 {
+  let fallback = started_at.saturating_add(i64::try_from(duration_ms).unwrap_or(i64::MAX));
+  let mtime = [MIC_FILE, SYSTEM_FILE, EVENTS_FILE]
+    .into_iter()
+    .filter_map(|f| fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok())
+    .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
+    .filter_map(|d| i64::try_from(d.as_millis()).ok())
+    .max();
+  match mtime {
+    Some(ms) if ms >= started_at => ms,
+    _ => fallback,
   }
 }
 
@@ -345,6 +461,9 @@ pub fn recover(app_dir: &Path) {
           }
         }
         meta.duration_ms = longest * 1000 / u64::from(wav::SAMPLE_RATE);
+        if meta.ended_at.is_none() {
+          meta.ended_at = Some(recovered_ended_at(&d, meta.started_at, meta.duration_ms));
+        }
         meta.has_audio = longest > 0;
         meta.status = Status::Interrupted;
         let toggles: Vec<MuteToggle> = read_lines(&root, &id, MUTED_FILE);
@@ -378,6 +497,7 @@ mod tests {
       id: id.to_owned(),
       title: format!("t{started_at}"),
       started_at,
+      ended_at: None,
       duration_ms: 0,
       status,
       model: None,
@@ -458,13 +578,16 @@ mod tests {
     let tmp = tempfile::tempdir().unwrap();
     let r = root(tmp.path());
     write_meta(&r, &meta(A, 1, Status::Done)).unwrap();
-    for f in [MIC_FILE, SYSTEM_FILE] {
+    for f in [MIC_FILE, SYSTEM_FILE, MIX_FILE] {
       WavWriter::create(&r.join(A).join(f)).unwrap().finalize().unwrap();
     }
+    fs::write(r.join(A).join(MP3_FILE), b"fake-mp3").unwrap();
     save_transcript(&r, A, &[]).unwrap();
     delete(&r, A, true).unwrap();
     assert!(!r.join(A).join(MIC_FILE).exists());
     assert!(!r.join(A).join(SYSTEM_FILE).exists());
+    assert!(!r.join(A).join(MIX_FILE).exists());
+    assert!(!r.join(A).join(MP3_FILE).exists());
     assert!(!read_meta(&r, A).unwrap().has_audio);
     delete(&r, A, false).unwrap();
     assert!(!r.join(A).exists());
@@ -492,6 +615,7 @@ mod tests {
     let m = read_meta(&r, A).unwrap();
     assert_eq!(m.status, Status::Interrupted);
     assert_eq!(m.duration_ms, 2000);
+    assert!(m.ended_at.is_some_and(|e| e >= m.started_at));
     assert!(m.has_audio);
     assert_eq!(wav::WavReader::open(&sys).unwrap().samples(), 16_000);
     assert_eq!(read_meta(&r, B).unwrap().status, Status::Done);
@@ -599,10 +723,85 @@ mod tests {
     .unwrap();
     let listed = list(&r);
     assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].ended_at, None);
     assert_eq!(listed[0].model, None);
     assert_eq!(listed[0].language, None);
     assert!(!listed[0].resumable);
     assert!(listed[0].muted_ranges.is_empty());
+  }
+
+  #[test]
+  fn events_jsonl_round_trips_all_six_event_kinds_and_tolerates_torn_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    fs::create_dir_all(r.join(A)).unwrap();
+    let events = vec![
+      MeetingEvent::MeetingStarted {
+        ts_ms: 1_700_000_000_000,
+        title: "Standup".into(),
+      },
+      MeetingEvent::LiveCaption {
+        ts_ms: 1_700_000_002_000,
+        t_ms: 1000,
+        end_ms: 2500,
+        speaker: Speaker::You,
+        text: "Let's ship".into(),
+      },
+      MeetingEvent::Note {
+        ts_ms: 1_700_000_005_000,
+        t_ms: 5000,
+        tag: Some("copilot".into()),
+        text: "Check API".into(),
+      },
+      MeetingEvent::AskChatSent {
+        ts_ms: 1_700_000_008_000,
+        t_ms: 8000,
+        session_id: "manager:local".into(),
+        session_label: Some("Main".into()),
+        question: Some("What did we decide?".into()),
+        body_chars: 320,
+      },
+      MeetingEvent::AgentReply {
+        ts_ms: 1_700_000_011_000,
+        t_ms: 11_000,
+        session_id: "manager:local".into(),
+        author: "claude".into(),
+        text: "You decided to ship.".into(),
+      },
+      MeetingEvent::MeetingEnded {
+        ts_ms: 1_700_000_060_000,
+        duration_ms: 60_000,
+        error: None,
+      },
+    ];
+    for ev in &events {
+      append_event(&r, A, ev).unwrap();
+    }
+    let mut f = fs::OpenOptions::new()
+      .append(true)
+      .open(r.join(A).join(EVENTS_FILE))
+      .unwrap();
+    std::io::Write::write_all(&mut f, br#"{"kind":"note","tsMs":123"#).unwrap();
+
+    let got = read_events(&r, A);
+    assert_eq!(got, events);
+
+    let segs = live_caption_segments(&r, A);
+    assert_eq!(
+      segs,
+      vec![Segment {
+        start_ms: 1000,
+        end_ms: 2500,
+        speaker: Speaker::You,
+        text: "Let's ship".into(),
+      }]
+    );
+
+    let raw = fs::read_to_string(r.join(A).join(EVENTS_FILE)).unwrap();
+    let first_json: serde_json::Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+    assert_eq!(first_json["kind"], "meeting_started");
+    assert_eq!(first_json["tsMs"], 1_700_000_000_000i64);
+    assert!(read_events(&r, B).is_empty());
   }
 
   #[test]

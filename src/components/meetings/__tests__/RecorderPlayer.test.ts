@@ -369,4 +369,38 @@ describe('RecordingList + RecorderTranscript seeking and reveal folder', () => {
 		app.unmount();
 		container.remove();
 	});
+
+	it('renders start–end time range and duration when endedAt is present', async () => {
+		const RecordingList = loadSfc('../RecordingList.vue', 'recording-list');
+		const start = new Date(2026, 11, 25, 11, 4).getTime();
+		const end = new Date(2026, 11, 25, 11, 23).getTime();
+		const timedMeta = {
+			...baseMeta,
+			startedAt: start,
+			endedAt: end,
+			durationMs: (18 * 60 + 25) * 1000,
+		};
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+
+		const app = createApp({
+			components: { RecordingList },
+			setup() {
+				return { recordings: [timedMeta] };
+			},
+			template: '<RecordingList :recordings="recordings" />',
+		});
+		app.use(i18n);
+		app.mount(container);
+		await flush();
+
+		const label = container
+			.querySelector('[data-testid="recording-time-range"]')
+			?.textContent?.trim();
+		expect(label).toContain('11:04–11:23');
+		expect(label).toContain('18:25');
+
+		app.unmount();
+		container.remove();
+	});
 });

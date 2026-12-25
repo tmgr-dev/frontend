@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::capture::tap::TapTx;
 use super::capture::{CaptureError, CaptureSession, Channel, ChunkSink, Levels};
-use super::store::{self, MuteToggle, Note, RecordingMeta, Status};
+use super::store::{self, MeetingEvent, MuteToggle, Note, RecordingMeta, Status};
 use super::wav::{WavWriter, SAMPLE_RATE};
 
 pub const MIN_FREE_BYTES: u64 = 1_000_000_000;
@@ -14,6 +14,7 @@ pub const DISK_FULL: &str = "Disk is full";
 const GAP_TOLERANCE_SAMPLES: u64 = (SAMPLE_RATE / 10) as u64;
 const SILENT_AFTER_MS: u64 = 8_000;
 const SILENT_PEAK: f32 = 0.002;
+const WAV_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 pub type Starter = dyn Fn(ChunkSink) -> Result<Box<dyn CaptureSession>, CaptureError> + Send + Sync;
 
@@ -52,9 +53,20 @@ pub fn free_bytes(_path: &Path) -> u64 {
 struct Track {
   writer: Option<WavWriter>,
   error: Option<String>,
+  last_flush: Instant,
+  flush_interval: Duration,
 }
 
 impl Track {
+  fn new(writer: WavWriter) -> Self {
+    Self {
+      writer: Some(writer),
+      error: None,
+      last_flush: Instant::now(),
+      flush_interval: WAV_FLUSH_INTERVAL,
+    }
+  }
+
   fn push(&mut self, t_ns: u64, samples: &[i16]) {
     let Some(w) = self.writer.as_mut() else {
       return;
@@ -62,6 +74,7 @@ impl Track {
     let expected = (u128::from(t_ns) * u128::from(SAMPLE_RATE) / 1_000_000_000) as u64;
     let written = w.samples();
     let mut data = samples;
+    let should_flush = self.last_flush.elapsed() >= self.flush_interval;
     let result = (|| {
       if expected > written + GAP_TOLERANCE_SAMPLES {
         w.write_silence(expected - written)?;
@@ -69,8 +82,15 @@ impl Track {
         let overlap = ((written - expected) as usize).min(data.len());
         data = &data[overlap..];
       }
-      w.write(data)
+      w.write(data)?;
+      if should_flush {
+        w.flush()?;
+      }
+      Ok::<(), std::io::Error>(())
     })();
+    if should_flush && result.is_ok() {
+      self.last_flush = Instant::now();
+    }
     if let Err(e) = result {
       self.error = Some(e.to_string());
       self.writer = None;
@@ -189,6 +209,7 @@ impl Session {
       id: id.clone(),
       title,
       started_at: now.timestamp_millis(),
+      ended_at: None,
       duration_ms: 0,
       status: Status::Recording,
       model: None,
@@ -209,14 +230,8 @@ impl Session {
     let mic = open(store::MIC_FILE).map_err(abort)?;
     let system = open(store::SYSTEM_FILE).map_err(abort)?;
     let shared = Arc::new(Shared {
-      mic: Mutex::new(Track {
-        writer: Some(mic),
-        error: None,
-      }),
-      system: Mutex::new(Track {
-        writer: Some(system),
-        error: None,
-      }),
+      mic: Mutex::new(Track::new(mic)),
+      system: Mutex::new(Track::new(system)),
       system_peak: AtomicU32::new(0),
       muted: AtomicBool::new(false),
       toggles: Mutex::new(Vec::new()),
@@ -224,6 +239,16 @@ impl Session {
     });
     let started = Instant::now();
     let capture = starter(shared.sink()).map_err(|e| abort(e.to_string()))?;
+    if let Err(e) = store::append_event(
+      root,
+      &meta.id,
+      &MeetingEvent::MeetingStarted {
+        ts_ms: meta.started_at,
+        title: meta.title.clone(),
+      },
+    ) {
+      log::warn!("[recorder] cannot log meeting_started event: {e}");
+    }
     Ok(Self {
       root: root.to_owned(),
       meta,
@@ -236,6 +261,10 @@ impl Session {
 
   pub fn id(&self) -> &str {
     &self.meta.id
+  }
+
+  pub fn root(&self) -> &Path {
+    &self.root
   }
 
   pub fn elapsed_ms(&self) -> u64 {
@@ -294,6 +323,18 @@ impl Session {
       tag: tag.map(str::to_owned),
     };
     store::append_note(&self.root, &self.meta.id, &note)?;
+    if let Err(e) = store::append_event(
+      &self.root,
+      &self.meta.id,
+      &MeetingEvent::Note {
+        ts_ms: chrono::Local::now().timestamp_millis(),
+        t_ms: note.t_ms,
+        tag: note.tag.clone(),
+        text: note.text.clone(),
+      },
+    ) {
+      log::warn!("[recorder] cannot log note event: {e}");
+    }
     Ok(note)
   }
 
@@ -343,12 +384,25 @@ impl Session {
         }
       }
     }
+    let ended_at = chrono::Local::now().timestamp_millis();
+    meta.ended_at = Some(ended_at);
     meta.duration_ms = longest * 1000 / u64::from(SAMPLE_RATE);
     meta.muted_ranges = store::muted_ranges(&toggles, meta.duration_ms);
     meta.status = Status::Recorded;
     meta.system_silent = silent;
     meta.error = errors.first().cloned();
     store::write_meta(&root, &meta)?;
+    if let Err(e) = store::append_event(
+      &root,
+      &meta.id,
+      &MeetingEvent::MeetingEnded {
+        ts_ms: ended_at,
+        duration_ms: meta.duration_ms,
+        error: meta.error.clone(),
+      },
+    ) {
+      log::warn!("[recorder] cannot log meeting_ended event: {e}");
+    }
     Ok(meta)
   }
 }
@@ -687,5 +741,48 @@ mod tests {
     assert_eq!(peak_of(&[]), 0.0);
     assert!((peak_of(&[0, -16384, 100]) - 0.5).abs() < 1e-6);
     assert_eq!(peak_of(&[i16::MIN]), 1.0);
+  }
+
+  #[test]
+  fn stop_sets_ended_at_and_logs_lifecycle_and_note_events() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (s, sink) = start(tmp.path());
+    let id = s.id().to_owned();
+    assert_eq!(store::read_meta(tmp.path(), &id).unwrap().ended_at, None);
+    sink(Channel::Mic, 0, &[1; 16_000]);
+    s.add_note("Decision reached", Some("decision")).unwrap();
+    let meta = s.stop().unwrap();
+    assert!(meta.ended_at.is_some_and(|end| end >= meta.started_at));
+    assert_eq!(store::read_meta(tmp.path(), &id).unwrap().ended_at, meta.ended_at);
+
+    let events = store::read_events(tmp.path(), &id);
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+      &events[0],
+      MeetingEvent::MeetingStarted { title, .. } if title == "Standup"
+    ));
+    assert!(matches!(
+      &events[1],
+      MeetingEvent::Note { tag, text, .. } if tag.as_deref() == Some("decision") && text == "Decision reached"
+    ));
+    assert!(matches!(
+      &events[2],
+      MeetingEvent::MeetingEnded { duration_ms: 1000, error: None, .. }
+    ));
+  }
+
+  #[test]
+  fn track_periodically_flushes_buffered_audio_to_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("periodic.wav");
+    let mut track = Track::new(WavWriter::create(&path).unwrap());
+    track.flush_interval = Duration::from_millis(10);
+    track.push(0, &[42; 160]);
+    std::thread::sleep(Duration::from_millis(15));
+    track.push(ns(160), &[42; 160]);
+    assert_eq!(
+      std::fs::metadata(&path).unwrap().len(),
+      crate::recorder::wav::HEADER_LEN + 320 * 2
+    );
   }
 }

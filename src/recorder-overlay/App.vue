@@ -954,7 +954,11 @@
 				};
 				this.chatSending = true;
 				try {
-					await api.sendToChat(session.room, payload.bodyMd);
+					const trimmedQuestion = this.chatQuestion.trim();
+					await api.sendToChat(session.room, payload.bodyMd, {
+						sessionLabel: session.title,
+						question: trimmedQuestion || undefined,
+					});
 					if (payload.nextWatermark) {
 						this.chatWatermarks = {
 							...this.chatWatermarks,

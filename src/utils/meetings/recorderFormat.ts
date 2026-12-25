@@ -166,6 +166,39 @@ export const insightsToText = (insights: RecorderInsights): string => {
 
 export const formatDuration = (ms: number): string => formatTimecode(ms);
 
+export const formatMeetingTimeRange = (
+	startedAt: number,
+	endedAt?: number | null,
+	locale?: string,
+): string => {
+	const start = new Date(startedAt);
+	const dateFmt = new Intl.DateTimeFormat(locale, {
+		year: 'numeric',
+		month: 'short',
+		day: 'numeric',
+	});
+	const timeFmt = new Intl.DateTimeFormat(locale, {
+		hour: '2-digit',
+		minute: '2-digit',
+		hourCycle: 'h23',
+	});
+	const startDate = dateFmt.format(start);
+	const startTime = timeFmt.format(start);
+	if (endedAt == null || !Number.isFinite(endedAt) || endedAt < startedAt) {
+		return `${startDate}, ${startTime}`;
+	}
+	const end = new Date(endedAt);
+	const sameDay =
+		start.getFullYear() === end.getFullYear() &&
+		start.getMonth() === end.getMonth() &&
+		start.getDate() === end.getDate();
+	const endTime = timeFmt.format(end);
+	if (sameDay) {
+		return `${startDate}, ${startTime}–${endTime}`;
+	}
+	return `${startDate}, ${startTime} – ${dateFmt.format(end)}, ${endTime}`;
+};
+
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
 
 export const formatBytes = (bytes: number): string => {

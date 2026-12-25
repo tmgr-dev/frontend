@@ -695,12 +695,28 @@ pub fn chat_reply_from_message(msg: &crate::manager::backend::ChatMessage) -> Op
 }
 
 pub fn on_manager_message<R: Runtime>(app: &AppHandle<R>, message: &crate::manager::backend::ChatMessage) {
-  let active = recorder::live(app).is_some()
+  let live = recorder::live(app);
+  let active = live.is_some()
     || app.try_state::<OverlayState>().is_some_and(|s| s.visible.load(Ordering::SeqCst));
   if !active {
     return;
   }
   if let Some(reply) = chat_reply_from_message(message) {
+    if let (Some(live), Some(app_dir)) = (live, dir(app)) {
+      let root = recorder::store::root(&app_dir);
+      let event = recorder::store::MeetingEvent::AgentReply {
+        ts_ms: i64::try_from(reply.ts_ms).unwrap_or_else(|_| chrono::Local::now().timestamp_millis()),
+        t_ms: live.elapsed_ms,
+        session_id: reply.session_id.clone(),
+        author: reply.author.clone(),
+        text: reply.body_md.clone(),
+      };
+      tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = recorder::store::append_event(&root, &live.id, &event) {
+          log::warn!("[recorder-overlay] cannot log agent_reply event: {e}");
+        }
+      });
+    }
     let _ = app.emit_to(LABEL, CHAT_REPLY_EVENT, reply);
   }
 }
@@ -721,6 +737,8 @@ pub async fn recorder_overlay_send_to_chat<R: Runtime>(
   app: AppHandle<R>,
   room: crate::manager::backend::RoomRef,
   body_md: String,
+  session_label: Option<String>,
+  question: Option<String>,
 ) -> Result<(), String> {
   let body = body_md.trim();
   if body.is_empty() {
@@ -729,6 +747,12 @@ pub async fn recorder_overlay_send_to_chat<R: Runtime>(
   if body.len() > crate::manager::backend::MAX_BODY {
     return Err("message body is too large".to_owned());
   }
+  let session_id = room_session_id(&room);
+  let body_chars = body.chars().count();
+  let session_label = session_label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+  let question = question.map(|q| q.trim().to_owned()).filter(|q| !q.is_empty());
+  let live = recorder::live(&app);
+  let app_dir = dir(&app);
   let params = crate::manager::backend::SendParams {
     room,
     body_md: body.to_owned(),
@@ -739,6 +763,23 @@ pub async fn recorder_overlay_send_to_chat<R: Runtime>(
     mention: None,
   };
   crate::manager::manager_send(app, params).await?;
+  if let (Some(live), Some(app_dir)) = (live, app_dir) {
+    let root = recorder::store::root(&app_dir);
+    let event = recorder::store::MeetingEvent::AskChatSent {
+      ts_ms: chrono::Local::now().timestamp_millis(),
+      t_ms: live.elapsed_ms,
+      session_id,
+      session_label,
+      question,
+      body_chars,
+    };
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+      if let Err(e) = recorder::store::append_event(&root, &live.id, &event) {
+        log::warn!("[recorder-overlay] cannot log ask_chat_sent event: {e}");
+      }
+    })
+    .await;
+  }
   Ok(())
 }
 

@@ -63,6 +63,10 @@ impl WavWriter {
     Ok(())
   }
 
+  pub fn flush(&mut self) -> io::Result<()> {
+    self.out.flush()
+  }
+
   pub fn finalize(mut self) -> io::Result<u64> {
     self.out.flush()?;
     let file = self.out.get_mut();
@@ -174,6 +178,20 @@ mod tests {
     let mut r = WavReader::open(&path).unwrap();
     assert_eq!(r.samples(), 800);
     assert_eq!(r.read(0, 800).unwrap(), tone(800));
+  }
+
+  #[test]
+  fn flush_persists_buffered_samples_for_crash_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flushed.wav");
+    let mut w = WavWriter::create(&path).unwrap();
+    w.write(&tone(320)).unwrap();
+    w.flush().unwrap();
+    std::mem::forget(w);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), HEADER_LEN + 640);
+    assert_eq!(recover(&path).unwrap(), 320);
+    let mut r = WavReader::open(&path).unwrap();
+    assert_eq!(r.read(0, 320).unwrap(), tone(320));
   }
 
   #[test]

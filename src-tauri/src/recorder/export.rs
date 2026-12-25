@@ -125,6 +125,7 @@ mod tests {
       id: "aaaaaaaa-0000-4000-8000-000000000001".into(),
       title: title.into(),
       started_at: 1_796_567_400_000,
+      ended_at: None,
       duration_ms,
       status: Status::Done,
       model: None,

@@ -74,8 +74,17 @@ export const open = (id: string, insights: boolean) =>
 export const listChatSessions = () =>
 	invoke<OverlayChatSession[]>('recorder_overlay_list_sessions');
 
-export const sendToChat = (room: OverlayRoomRef, bodyMd: string) =>
-	invoke<void>('recorder_overlay_send_to_chat', { room, bodyMd });
+export const sendToChat = (
+	room: OverlayRoomRef,
+	bodyMd: string,
+	options?: { sessionLabel?: string; question?: string },
+) =>
+	invoke<void>('recorder_overlay_send_to_chat', {
+		room,
+		bodyMd,
+		sessionLabel: options?.sessionLabel ?? null,
+		question: options?.question ?? null,
+	});
 
 export const segments = async (id: string): Promise<TranscriptLine[]> => {
 	const detail = await invoke<{ segments: TranscriptLine[] }>('recorder_get', {

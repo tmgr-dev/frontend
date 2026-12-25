@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,9 +15,11 @@ use super::store::{self, Status};
 use super::wav::{self, WavReader, WavWriter};
 
 pub const MIX_FILE: &str = "mix.wav";
+pub const MP3_FILE: &str = store::MP3_FILE;
 pub const PROTOCOL_PREFIX: &str = "_recordings";
 const CHUNK_SAMPLES: u64 = 16_000 * 4;
 const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
+const MP3_BITRATE: &str = "64k";
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -75,7 +78,9 @@ fn replace_file(tmp: &Path, dst: &Path) -> Result<(), String> {
     Err(first_err) => {
       #[cfg(target_os = "windows")]
       if first_err.kind() == std::io::ErrorKind::AlreadyExists && dst.exists() {
-        let bak = dst.with_extension("wav.bak");
+        let mut bak_os = dst.as_os_str().to_os_string();
+        bak_os.push(".bak");
+        let bak = PathBuf::from(bak_os);
         let _ = fs::remove_file(&bak);
         if fs::rename(dst, &bak).is_ok() {
           match fs::rename(tmp, dst) {
@@ -182,6 +187,137 @@ pub fn prepare_mix(root: &Path, id: &str) -> Result<PreparedAudio, String> {
     bytes,
     version: mtime_millis(&mix_path),
   })
+}
+
+pub fn find_ffmpeg() -> Option<PathBuf> {
+  let bin = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+  if let Some(paths) = std::env::var_os("PATH") {
+    for dir in std::env::split_paths(&paths) {
+      let candidate = dir.join(bin);
+      if candidate.is_file() {
+        return Some(candidate);
+      }
+    }
+  }
+  #[cfg(target_os = "macos")]
+  {
+    for candidate in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/local/bin/ffmpeg"] {
+      let p = PathBuf::from(candidate);
+      if p.is_file() {
+        return Some(p);
+      }
+    }
+  }
+  None
+}
+
+fn is_mp3_fresh(mp3_path: &Path, mic_path: &Path, sys_path: &Path) -> bool {
+  let Ok(mp3_meta) = fs::metadata(mp3_path) else {
+    return false;
+  };
+  if !mp3_meta.is_file() || mp3_meta.len() == 0 {
+    return false;
+  }
+  let Ok(mp3_mtime) = mp3_meta.modified() else {
+    return false;
+  };
+  if let Some(src_mtime) = latest_source_mtime(mic_path, sys_path) {
+    if mp3_mtime < src_mtime {
+      return false;
+    }
+  }
+  true
+}
+
+pub fn prepare_mp3(root: &Path, id: &str) -> Result<PathBuf, String> {
+  prepare_mp3_with_ffmpeg(root, id, find_ffmpeg().as_deref())
+}
+
+pub fn prepare_mp3_with_ffmpeg(root: &Path, id: &str, ffmpeg: Option<&Path>) -> Result<PathBuf, String> {
+  let d = store::dir(root, id)?;
+  let lock = store::audio_lock(id);
+  let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+  let mic_path = d.join(store::MIC_FILE);
+  let sys_path = d.join(store::SYSTEM_FILE);
+  let mp3_path = d.join(MP3_FILE);
+
+  if !mic_path.is_file() && !sys_path.is_file() {
+    return Err("no audio files available for this recording".to_owned());
+  }
+  if is_mp3_fresh(&mp3_path, &mic_path, &sys_path) {
+    return Ok(mp3_path);
+  }
+  let Some(ffmpeg_bin) = ffmpeg else {
+    return Err("ffmpeg not found".to_owned());
+  };
+
+  let mix = prepare_mix(root, id)?;
+  let mix_path = PathBuf::from(&mix.path);
+  let input_path = fs::canonicalize(&mix_path).unwrap_or(mix_path);
+
+  let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+  let tmp_path = d.join(format!("meeting.{}.{seq}.mp3.tmp", std::process::id()));
+
+  let mut cmd = Command::new(ffmpeg_bin);
+  cmd
+    .args(["-v", "error", "-nostdin", "-y", "-i"])
+    .arg(&input_path)
+    .args([
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-c:a",
+      "libmp3lame",
+      "-b:a",
+      MP3_BITRATE,
+      "-f",
+      "mp3",
+    ])
+    .arg(&tmp_path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+  }
+
+  let output = match cmd.output() {
+    Ok(o) => o,
+    Err(e) => {
+      let _ = fs::remove_file(&tmp_path);
+      return Err(format!("failed to launch ffmpeg: {e}"));
+    }
+  };
+  if !output.status.success() {
+    let _ = fs::remove_file(&tmp_path);
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    return Err(if stderr.is_empty() {
+      "ffmpeg failed to encode meeting.mp3".to_owned()
+    } else {
+      format!("ffmpeg failed to encode meeting.mp3: {stderr}")
+    });
+  }
+  if !fs::metadata(&tmp_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+    let _ = fs::remove_file(&tmp_path);
+    return Err("ffmpeg produced an empty meeting.mp3".to_owned());
+  }
+
+  replace_file(&tmp_path, &mp3_path)?;
+  Ok(mp3_path)
+}
+
+pub fn spawn_mp3_generation(root: PathBuf, id: String) {
+  let _ = std::thread::Builder::new()
+    .name("recorder-mp3".into())
+    .spawn(move || {
+      if let Err(err) = prepare_mp3(&root, &id) {
+        log::debug!("[recorder] background meeting.mp3 generation skipped for {id}: {err}");
+      }
+    });
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -372,18 +508,32 @@ pub fn handle_protocol<R: Runtime>(
 }
 
 fn reveal_target(root: &Path, id: &str) -> Result<(PathBuf, bool), String> {
+  reveal_target_with_ffmpeg(root, id, find_ffmpeg().as_deref())
+}
+
+fn reveal_target_with_ffmpeg(root: &Path, id: &str, ffmpeg: Option<&Path>) -> Result<(PathBuf, bool), String> {
   let dir = store::dir(root, id)?;
   let meta = store::read_meta(root, id)?;
+  let mic = dir.join(store::MIC_FILE);
+  let sys = dir.join(store::SYSTEM_FILE);
   if meta.has_audio && meta.status != Status::Recording {
+    if let Ok(mp3) = prepare_mp3_with_ffmpeg(root, id, ffmpeg) {
+      return Ok((mp3, true));
+    }
     let _ = prepare_mix(root, id);
   }
-  let mix = dir.join(MIX_FILE);
-  if mix.is_file() {
-    Ok((mix, true))
-  } else if dir.is_dir() {
-    Ok((dir, false))
+  let mp3 = dir.join(MP3_FILE);
+  if is_mp3_fresh(&mp3, &mic, &sys) {
+    Ok((mp3, true))
   } else {
-    Err("recording folder not found".to_owned())
+    let mix = dir.join(MIX_FILE);
+    if mix.is_file() {
+      Ok((mix, true))
+    } else if dir.is_dir() {
+      Ok((dir, false))
+    } else {
+      Err("recording folder not found".to_owned())
+    }
   }
 }
 
@@ -449,6 +599,7 @@ mod tests {
         id: id.to_owned(),
         title: "Test".into(),
         started_at: 1_700_000_000_000,
+        ended_at: None,
         duration_ms: 1000,
         status,
         model: None,
@@ -550,21 +701,29 @@ mod tests {
   }
 
   #[test]
-  fn reveal_target_prepares_mix_when_audio_present_and_falls_back_to_dir() {
+  fn reveal_target_falls_back_to_mix_when_ffmpeg_is_unavailable_and_prefers_mp3_when_present() {
     let tmp = tempfile::tempdir().unwrap();
     let root = store::root(tmp.path());
     write_meta(&root, A, true, Status::Done);
     let d = store::dir(&root, A).unwrap();
     write_wav(&d.join(store::MIC_FILE), &[10, 20]);
 
-    let (target, is_file) = reveal_target(&root, A).unwrap();
+    assert!(prepare_mp3_with_ffmpeg(&root, A, None).is_err());
+
+    let (target, is_file) = reveal_target_with_ffmpeg(&root, A, None).unwrap();
     assert!(is_file);
     assert_eq!(target, d.join(MIX_FILE));
     assert!(target.is_file());
 
+    fs::write(d.join(MP3_FILE), b"fake-mp3-data").unwrap();
+    let (target_mp3, is_file_mp3) = reveal_target_with_ffmpeg(&root, A, None).unwrap();
+    assert!(is_file_mp3);
+    assert_eq!(target_mp3, d.join(MP3_FILE));
+
     store::delete(&root, A, true).unwrap();
     assert!(!d.join(MIX_FILE).exists());
-    let (target_after, is_file_after) = reveal_target(&root, A).unwrap();
+    assert!(!d.join(MP3_FILE).exists());
+    let (target_after, is_file_after) = reveal_target_with_ffmpeg(&root, A, None).unwrap();
     assert!(!is_file_after);
     assert_eq!(target_after, d);
   }

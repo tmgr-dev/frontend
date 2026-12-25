@@ -15,8 +15,10 @@
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<div class="flex flex-col">
 						<span class="text-sm font-medium text-ink">{{ item.title }}</span>
-						<span class="text-xs text-ink-subtle"
-							>{{ dateLabel(item.startedAt) }} ·
+						<span
+							class="text-xs text-ink-subtle"
+							data-testid="recording-time-range"
+							>{{ timeRangeLabel(item) }} ·
 							{{ formatDuration(item.durationMs) }}</span
 						>
 					</div>
@@ -134,6 +136,7 @@
 	import {
 		errorMessage,
 		formatDuration,
+		formatMeetingTimeRange,
 		formatModelBadge,
 	} from '@/utils/meetings/recorderFormat';
 	import { computed, defineComponent, ref, watch, type PropType } from 'vue';
@@ -212,7 +215,8 @@
 				),
 			);
 
-			const dateLabel = (ms: number) => new Date(ms).toLocaleString();
+			const timeRangeLabel = (item: RecordingMeta) =>
+				formatMeetingTimeRange(item.startedAt, item.endedAt);
 			const statusLabel = (value: RecordingStatus) => t(STATUS_KEYS[value]);
 			const modelBadge = (code: string | null | undefined) =>
 				formatModelBadge(code, t('meetings.recorder.externalStt'));
@@ -242,7 +246,6 @@
 			return {
 				CHIP_CLASSES,
 				canTranscribe,
-				dateLabel,
 				emit,
 				folderButtonLabel,
 				formatDuration,
@@ -252,6 +255,7 @@
 				revealFolder,
 				seekRequest,
 				statusLabel,
+				timeRangeLabel,
 			};
 		},
 	});

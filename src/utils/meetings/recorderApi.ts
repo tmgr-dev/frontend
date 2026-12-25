@@ -32,6 +32,7 @@ export interface RecordingMeta {
 	id: string;
 	title: string;
 	startedAt: number;
+	endedAt?: number | null;
 	durationMs: number;
 	status: RecordingStatus;
 	model: string | null;

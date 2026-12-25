@@ -131,6 +131,19 @@ fn spawn_live_worker<R: Runtime>(
           text,
         };
         next_id += 1;
+        if let Err(e) = store::append_event(
+          &store::root(&dir),
+          &recording_id,
+          &store::MeetingEvent::LiveCaption {
+            ts_ms: chrono::Local::now().timestamp_millis(),
+            t_ms: caption.start_ms,
+            end_ms: caption.end_ms,
+            speaker: caption.speaker,
+            text: caption.text.clone(),
+          },
+        ) {
+          log::warn!("[recorder-live] cannot log live_caption event: {e}");
+        }
         {
           let mut buf = lock(&captions);
           buf.push(caption.clone());
@@ -288,10 +301,16 @@ impl RecorderState {
 
   fn stop_session(&self, extra_error: Option<&str>) -> Result<RecordingMeta, String> {
     let session = self.take_for_stop()?;
+    let root = session.root().to_owned();
     let _marker = StopMarker(&self.stopping);
-    let result = session.stop_with(extra_error);
     if let Some(mut worker) = lock(&self.live_worker).take() {
       worker.stop();
+    }
+    let result = session.stop_with(extra_error);
+    if let Ok(ref meta) = result {
+      if meta.has_audio && meta.duration_ms > 0 {
+        playback::spawn_mp3_generation(root, meta.id.clone());
+      }
     }
     result
   }
@@ -459,6 +478,7 @@ fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
 }
 
 pub(crate) struct Live {
+  pub id: String,
   pub muted: bool,
   pub elapsed_ms: u64,
 }
@@ -467,6 +487,7 @@ pub(crate) fn live<R: Runtime>(app: &AppHandle<R>) -> Option<Live> {
   let state = app.try_state::<RecorderState>()?;
   let session = lock(&state.session);
   session.as_ref().map(|s| Live {
+    id: s.id().to_owned(),
     muted: s.muted(),
     elapsed_ms: s.elapsed_ms(),
   })
@@ -545,7 +566,10 @@ pub async fn recorder_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Recordin
 pub async fn recorder_get<R: Runtime>(app: AppHandle<R>, id: String) -> Result<RecordingDetail, String> {
   let root = root(&app)?;
   tauri::async_runtime::spawn_blocking(move || {
-    store::get(&root, &id).map(|(meta, segments)| {
+    store::get(&root, &id).map(|(meta, mut segments)| {
+      if segments.is_empty() {
+        segments = store::live_caption_segments(&root, &id);
+      }
       let notes = store::read_notes(&root, &id);
       let insights = store::read_insights(&root, &id);
       let insights_stale = insights
@@ -812,6 +836,7 @@ mod tests {
       id: ID.into(),
       title: "t".into(),
       started_at: 0,
+      ended_at: None,
       duration_ms: 0,
       status,
       model: None,

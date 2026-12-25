@@ -3,6 +3,7 @@ import {
 	errorMessage,
 	formatBytes,
 	formatDuration,
+	formatMeetingTimeRange,
 	importDraft,
 	insightsToText,
 	mergeTimeline,
@@ -58,6 +59,37 @@ describe('formatDuration', () => {
 		expect(formatDuration(0)).toBe('00:00');
 		expect(formatDuration(754_000)).toBe('12:34');
 		expect(formatDuration(3_723_000)).toBe('1:02:03');
+	});
+});
+
+describe('formatMeetingTimeRange', () => {
+	it('formats same-day start and end times with an en-dash', () => {
+		const start = new Date(2026, 11, 25, 11, 4).getTime();
+		const end = new Date(2026, 11, 25, 11, 23).getTime();
+		expect(formatMeetingTimeRange(start, end, 'en-US')).toBe(
+			'Dec 25, 2026, 11:04–11:23',
+		);
+	});
+
+	it('formats cross-day ranges with both dates', () => {
+		const start = new Date(2026, 11, 25, 23, 50).getTime();
+		const end = new Date(2026, 11, 26, 0, 15).getTime();
+		expect(formatMeetingTimeRange(start, end, 'en-US')).toBe(
+			'Dec 25, 2026, 23:50 – Dec 26, 2026, 00:15',
+		);
+	});
+
+	it('falls back to start time when endedAt is missing or invalid', () => {
+		const start = new Date(2026, 11, 25, 11, 4).getTime();
+		expect(formatMeetingTimeRange(start, null, 'en-US')).toBe(
+			'Dec 25, 2026, 11:04',
+		);
+		expect(formatMeetingTimeRange(start, undefined, 'en-US')).toBe(
+			'Dec 25, 2026, 11:04',
+		);
+		expect(formatMeetingTimeRange(start, start - 1000, 'en-US')).toBe(
+			'Dec 25, 2026, 11:04',
+		);
 	});
 });
 
