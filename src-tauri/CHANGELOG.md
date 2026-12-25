@@ -1,3 +1,12 @@
+## 0.9.370 — 2026-12-25
+
+- Meetings macOS System Audio Sample-Rate Fix: read actual aggregate input stream format & nominal sample rate in `tap.rs` and automatically rebuild audio capture on mid-call Bluetooth A2DP↔HFP rate switches (`48 kHz ↔ 24/16 kHz`), eliminating sped-up/chipmunk `system.wav` recordings (#1420).
+- Meetings Transcription & VAD Hardening: align `VAD_BLOCK` to Silero's 512-sample window, use 12s windows for `GigaAM` (`24s` for Whisper), add energy-based fallback rescue for missed speech gaps, relax Russian repetition hallucination filtering, and fix false `systemSilent: true` (#1418).
+- Meetings Built-In Audio Player & Finder Reveal: play mixed `mic + system` audio right above the transcript (`Play/Pause`, seek bar, `1×–2×` speed, clickable `[MM:SS]` timestamp seeking) and open/reveal the recording folder in Finder (#1419).
+- Crash-Safe Meeting Persistence & Single `meeting.mp3`: record `endedAt` start–end time ranges, flush WAV buffers every 5s, append all live captions, notes, `Ask Chat` prompts, and agent replies immediately to `events.jsonl` (with live-caption fallback if final transcription fails), and generate a single compact `meeting.mp3` after stop (#1421).
+- Manul Meeting HUD Copilot Polish: include timestamped `Notes` with per-session delta tracking in `Ask Chat`, stream agent replies back into the floating HUD (`Thinking…` + reply cards) and save them to `notes.jsonl`, and sort live captions chronologically (#1417).
+- Active Timer Pop-Out Fix: ensure clicking the active task pill from Manager Chat / docked screens loads workspaces on demand, opens the task pop-out window on first click without dropping the pill, and shows the multi-timer dropdown above docked views (#1422).
+
 ## 0.9.369 — 2026-12-25
 
 - Pre-Meeting Brief: 1-click `Prepare brief` before starting a meeting pulls matching open Tasks, past Pages, and open Promises/Decisions with `Copy brief`, `Send to Manager Chat`, and `Start recording` (#1414).
