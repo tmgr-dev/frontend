@@ -11,10 +11,16 @@
 		"allow-recorder-get",
 		"allow-recorder-set-muted",
 		"allow-recorder-note-add",
+		"allow-recorder-notes-list",
+		"allow-recorder-live-captions",
+		"allow-recorder-set-live-captions",
 		"allow-recorder-cancel",
 		"allow-recorder-overlay-stop",
 		"allow-recorder-overlay-hide",
 		"allow-recorder-overlay-resize",
+		"allow-recorder-overlay-set-expanded",
+		"allow-recorder-overlay-list-sessions",
+		"allow-recorder-overlay-send-to-chat",
 		"allow-recorder-overlay-focus-note",
 		"allow-recorder-overlay-open"
 	]

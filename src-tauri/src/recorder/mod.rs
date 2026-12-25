@@ -9,15 +9,180 @@ pub mod wav;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::manager::stt::cloud;
+use crate::manager::stt::engine::{Engine, LangMode};
+use crate::manager::stt::pack::{self, ModelId};
 use session::{Session, Starter};
-use store::{Note, RecordingMeta, Segment, Status};
+use store::{Note, RecordingMeta, Segment, Speaker, Status};
 
 const SELFTEST_MS: u64 = 3_000;
+pub const LIVE_CAPTION_EVENT: &str = "recorder://live-caption";
+const MAX_LIVE_CAPTIONS: usize = 400;
+const LIVE_STT_THREADS: i32 = 2;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveCaption {
+  pub id: u64,
+  pub recording_id: String,
+  pub start_ms: u64,
+  pub end_ms: u64,
+  pub speaker: Speaker,
+  pub text: String,
+}
+
+struct LiveWorker {
+  cancel: Arc<AtomicBool>,
+  handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LiveWorker {
+  fn stop(&mut self) {
+    self.cancel.store(true, Ordering::SeqCst);
+    if let Some(handle) = self.handle.take() {
+      let _ = handle.join();
+    }
+  }
+}
+
+pub fn pick_live_model(local_model: &str, installed: impl Fn(ModelId) -> bool) -> Option<ModelId> {
+  if let Ok(selected) = ModelId::parse(Some(local_model)) {
+    if installed(selected) {
+      return Some(selected);
+    }
+  }
+  [
+    ModelId::GigaAm,
+    ModelId::Base,
+    ModelId::Small,
+    ModelId::Tiny,
+    ModelId::Turbo,
+    ModelId::Medium,
+  ]
+  .into_iter()
+  .find(|&candidate| installed(candidate))
+}
+
+fn spawn_live_worker<R: Runtime>(
+  app: AppHandle<R>,
+  recording_id: String,
+  rx: capture::tap::TapRx,
+  enabled: Arc<AtomicBool>,
+  captions: Arc<Mutex<Vec<LiveCaption>>>,
+) -> Option<LiveWorker> {
+  if !crate::manager::stt::engine::SUPPORTED {
+    return None;
+  }
+  let cancel = Arc::new(AtomicBool::new(false));
+  let worker_cancel = cancel.clone();
+  let handle = std::thread::Builder::new()
+    .name("recorder-live-stt".into())
+    .spawn(move || {
+      let Ok(dir) = app_dir(&app) else { return };
+      let settings = cloud::load_settings(&app).unwrap_or_default();
+      let Some(model) = pick_live_model(&settings.local_model, |m| {
+        pack::is_installed(&pack::pack_dir(&dir, m), pack::spec(m).files)
+      }) else {
+        return;
+      };
+      let lang = LangMode::parse(Some(&settings.language)).unwrap_or(LangMode::Auto);
+      let engine = match Engine::load_with_threads(&pack::pack_dir(&dir, model), model, lang, LIVE_STT_THREADS) {
+        Ok(e) => e,
+        Err(e) => {
+          log::warn!("[recorder-live] failed to load live STT model: {e}");
+          return;
+        }
+      };
+
+      let mut mic_acc = capture::tap::ChunkAccumulator::new(capture::Channel::Mic);
+      let mut sys_acc = capture::tap::ChunkAccumulator::new(capture::Channel::System);
+      let mut next_id: u64 = 1;
+
+      let mut decode_chunk = |chunk: capture::tap::PreviewChunk| {
+        if worker_cancel.load(Ordering::SeqCst) || !enabled.load(Ordering::Relaxed) {
+          return;
+        }
+        let Ok(text) = engine.transcribe(wav::SAMPLE_RATE as i32, &chunk.samples) else {
+          return;
+        };
+        if worker_cancel.load(Ordering::SeqCst) || !enabled.load(Ordering::Relaxed) {
+          return;
+        }
+        let text = text.trim().to_owned();
+        if text.is_empty() || job::is_hallucination(&text) {
+          return;
+        }
+        let caption = LiveCaption {
+          id: next_id,
+          recording_id: recording_id.clone(),
+          start_ms: chunk.start_ms,
+          end_ms: chunk.end_ms,
+          speaker: match chunk.channel {
+            capture::Channel::Mic => Speaker::You,
+            capture::Channel::System => Speaker::Others,
+          },
+          text,
+        };
+        next_id += 1;
+        {
+          let mut buf = lock(&captions);
+          buf.push(caption.clone());
+          if buf.len() > MAX_LIVE_CAPTIONS {
+            let drain = buf.len() - MAX_LIVE_CAPTIONS;
+            buf.drain(..drain);
+          }
+        }
+        let _ = app.emit_to(crate::recorder_overlay::LABEL, LIVE_CAPTION_EVENT, caption);
+      };
+
+      let mut idle_ticks: u8 = 0;
+      loop {
+        if worker_cancel.load(Ordering::SeqCst) {
+          break;
+        }
+        match rx.recv_timeout(Duration::from_millis(250)) {
+          Ok(raw) => {
+            idle_ticks = 0;
+            if !enabled.load(Ordering::Relaxed) {
+              mic_acc.reset();
+              sys_acc.reset();
+              continue;
+            }
+            let ready = match raw.channel {
+              capture::Channel::Mic => mic_acc.push(raw.t_ns, &raw.samples),
+              capture::Channel::System => sys_acc.push(raw.t_ns, &raw.samples),
+            };
+            if let Some(chunk) = ready {
+              decode_chunk(chunk);
+            }
+          }
+          Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            idle_ticks = idle_ticks.saturating_add(1);
+            if idle_ticks >= 3 && enabled.load(Ordering::Relaxed) {
+              if let Some(chunk) = mic_acc.flush() {
+                decode_chunk(chunk);
+              }
+              if let Some(chunk) = sys_acc.flush() {
+                decode_chunk(chunk);
+              }
+              idle_ticks = 0;
+            }
+          }
+          Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+      }
+    })
+    .ok()?;
+  Some(LiveWorker {
+    cancel,
+    handle: Some(handle),
+  })
+}
 
 struct Job {
   id: String,
@@ -31,6 +196,9 @@ pub struct RecorderState {
   process: Mutex<Option<process::ProcessJob>>,
   selftest: AtomicBool,
   last_track_error: Mutex<Option<String>>,
+  live_enabled: Arc<AtomicBool>,
+  live_captions: Arc<Mutex<Vec<LiveCaption>>>,
+  live_worker: Mutex<Option<LiveWorker>>,
   starter: Box<Starter>,
 }
 
@@ -70,6 +238,9 @@ impl RecorderState {
       process: Mutex::new(None),
       selftest: AtomicBool::new(false),
       last_track_error: Mutex::new(None),
+      live_enabled: Arc::new(AtomicBool::new(true)),
+      live_captions: Arc::new(Mutex::new(Vec::new())),
+      live_worker: Mutex::new(None),
       starter,
     }
   }
@@ -116,7 +287,11 @@ impl RecorderState {
   fn stop_session(&self, extra_error: Option<&str>) -> Result<RecordingMeta, String> {
     let session = self.take_for_stop()?;
     let _marker = StopMarker(&self.stopping);
-    session.stop_with(extra_error)
+    let result = session.stop_with(extra_error);
+    if let Some(mut worker) = lock(&self.live_worker).take() {
+      worker.stop();
+    }
+    result
   }
 
   fn auto_stop_if_low(&self, free: u64) {
@@ -175,6 +350,7 @@ pub struct RecorderStatus {
   model_installed: bool,
   model: Option<String>,
   available_models: Vec<AvailableSttModel>,
+  live_captions_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -252,6 +428,7 @@ fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
     model_installed: model.is_some(),
     model,
     available_models: models,
+    live_captions_enabled: state.live_enabled.load(Ordering::Relaxed),
   };
   if let Some(s) = lock(&state.session).as_ref() {
     let levels = s.levels();
@@ -310,14 +487,29 @@ pub async fn recorder_start<R: Runtime>(app: AppHandle<R>, title: Option<String>
     state.check_idle(&session)?;
     let dir = app_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let started = Session::start(
+    let (tap_tx, tap_rx) = capture::tap::channel(state.live_enabled.clone());
+    let started = Session::start_with_tap(
       &store::root(&dir),
       title,
       state.starter.as_ref(),
       session::free_bytes(&dir),
+      Some(tap_tx),
     )?;
-    let meta = store::read_meta(&store::root(&dir), started.id())?;
+    let recording_id = started.id().to_owned();
+    let meta = store::read_meta(&store::root(&dir), &recording_id)?;
     *lock(&state.last_track_error) = None;
+    lock(&state.live_captions).clear();
+    if let Some(mut prev) = lock(&state.live_worker).take() {
+      prev.stop();
+    }
+    let worker = spawn_live_worker(
+      app.clone(),
+      recording_id,
+      tap_rx,
+      state.live_enabled.clone(),
+      state.live_captions.clone(),
+    );
+    *lock(&state.live_worker) = worker;
     *session = Some(started);
     drop(session);
     crate::recorder_overlay::show(&app);
@@ -447,6 +639,38 @@ pub async fn recorder_note_add<R: Runtime>(
   })
   .await
   .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_notes_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Note>, String> {
+  let root = root(&app)?;
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<RecorderState>();
+    let id = lock(&state.session)
+      .as_ref()
+      .map(|s| s.id().to_owned())
+      .or_else(|| lock(&state.stopping).clone());
+    match id {
+      Some(id) => Ok(store::read_notes(&root, &id)),
+      None => Ok(Vec::new()),
+    }
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn recorder_live_captions<R: Runtime>(app: AppHandle<R>) -> Vec<LiveCaption> {
+  let state = app.state::<RecorderState>();
+  let out = lock(&state.live_captions).clone();
+  out
+}
+
+#[tauri::command]
+pub fn recorder_set_live_captions<R: Runtime>(app: AppHandle<R>, enabled: bool) -> bool {
+  let state = app.state::<RecorderState>();
+  state.live_enabled.store(enabled, Ordering::Relaxed);
+  enabled
 }
 
 #[tauri::command]
@@ -713,5 +937,19 @@ mod tests {
       job::resolve_default_model(tmp.path(), &settings).as_deref(),
       Some("external")
     );
+  }
+
+  #[test]
+  fn pick_live_model_prefers_selected_then_fast_installed_models() {
+    assert_eq!(
+      pick_live_model("gigaam", |m| m == ModelId::GigaAm || m == ModelId::Turbo),
+      Some(ModelId::GigaAm)
+    );
+    assert_eq!(
+      pick_live_model("turbo", |m| m == ModelId::GigaAm || m == ModelId::Base),
+      Some(ModelId::GigaAm)
+    );
+    assert_eq!(pick_live_model("base", |m| m == ModelId::Turbo), Some(ModelId::Turbo));
+    assert_eq!(pick_live_model("base", |_| false), None);
   }
 }

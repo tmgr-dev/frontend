@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use super::capture::tap::TapTx;
 use super::capture::{CaptureError, CaptureSession, Channel, ChunkSink, Levels};
 use super::store::{self, MuteToggle, Note, RecordingMeta, Status};
 use super::wav::{WavWriter, SAMPLE_RATE};
@@ -83,6 +84,7 @@ struct Shared {
   system_peak: AtomicU32,
   muted: AtomicBool,
   toggles: Mutex<Vec<(u64, bool)>>,
+  tap: Option<TapTx>,
 }
 
 fn mute_mask(toggles: &[(u64, bool)], t_ns: u64, samples: &[i16]) -> Option<Vec<i16>> {
@@ -125,17 +127,28 @@ impl Shared {
     let shared = self.clone();
     Arc::new(move |channel, t_ns, samples| match channel {
       Channel::Mic => {
-        let mut track = shared.mic.lock().unwrap_or_else(|e| e.into_inner());
-        let masked = mute_mask(&shared.toggles.lock().unwrap_or_else(|e| e.into_inner()), t_ns, samples);
-        track.push(t_ns, masked.as_deref().unwrap_or(samples));
+        let masked = {
+          let mut track = shared.mic.lock().unwrap_or_else(|e| e.into_inner());
+          let masked = mute_mask(&shared.toggles.lock().unwrap_or_else(|e| e.into_inner()), t_ns, samples);
+          track.push(t_ns, masked.as_deref().unwrap_or(samples));
+          masked
+        };
+        if let Some(tap) = &shared.tap {
+          tap.try_push(Channel::Mic, t_ns, masked.as_deref().unwrap_or(samples));
+        }
       }
       Channel::System => {
         bump(&shared.system_peak, peak_of(samples));
-        shared
-          .system
-          .lock()
-          .unwrap_or_else(|e| e.into_inner())
-          .push(t_ns, samples);
+        {
+          shared
+            .system
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(t_ns, samples);
+        }
+        if let Some(tap) = &shared.tap {
+          tap.try_push(Channel::System, t_ns, samples);
+        }
       }
     })
   }
@@ -151,7 +164,18 @@ pub struct Session {
 }
 
 impl Session {
+  #[cfg(test)]
   pub fn start(root: &Path, title: Option<String>, starter: &Starter, free: u64) -> Result<Self, String> {
+    Self::start_with_tap(root, title, starter, free, None)
+  }
+
+  pub fn start_with_tap(
+    root: &Path,
+    title: Option<String>,
+    starter: &Starter,
+    free: u64,
+    tap: Option<TapTx>,
+  ) -> Result<Self, String> {
     if free < MIN_FREE_BYTES {
       return Err("not enough free disk space to record (at least 1 GB is needed)".to_owned());
     }
@@ -196,6 +220,7 @@ impl Session {
       system_peak: AtomicU32::new(0),
       muted: AtomicBool::new(false),
       toggles: Mutex::new(Vec::new()),
+      tap,
     });
     let started = Instant::now();
     let capture = starter(shared.sink()).map_err(|e| abort(e.to_string()))?;

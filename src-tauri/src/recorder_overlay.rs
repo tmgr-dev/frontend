@@ -12,11 +12,12 @@ pub const LABEL: &str = "recorder-overlay";
 pub const TRAY_TOGGLE_ID: &str = "recorder-toggle";
 pub const TRAY_MUTE_ID: &str = "recorder-mute";
 const VISIBLE_EVENT: &str = "recorder-overlay://visible";
+const EXPANDED_EVENT: &str = "recorder-overlay://expanded";
 const OPEN_MEETINGS_EVENT: &str = "recorder://open-meetings";
 const OPEN_INSIGHTS_EVENT: &str = "recorder://open-insights";
 const FILE: &str = "recorder-overlay.json";
-const EXPANDED: (f64, f64) = (300.0, 84.0);
-const COLLAPSED: (f64, f64) = (150.0, 34.0);
+const EXPANDED: (f64, f64) = (380.0, 440.0);
+const COLLAPSED: (f64, f64) = (296.0, 48.0);
 const MARGIN: i32 = 16;
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 const TICK: Duration = Duration::from_secs(1);
@@ -43,11 +44,20 @@ pub fn start_allowed(recording: bool, supported: bool, consent: bool) -> bool {
   recording || (supported && consent)
 }
 
-#[derive(Default)]
 pub struct OverlayState {
   generation: AtomicU64,
   collapsed: AtomicBool,
   visible: AtomicBool,
+}
+
+impl Default for OverlayState {
+  fn default() -> Self {
+    Self {
+      generation: AtomicU64::new(0),
+      collapsed: AtomicBool::new(true),
+      visible: AtomicBool::new(false),
+    }
+  }
 }
 
 pub fn parse_settings(text: &str) -> Settings {
@@ -169,6 +179,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
   let Some(window) = app.get_webview_window(LABEL) else { return };
   let was_visible = app.try_state::<OverlayState>().is_some_and(|s| s.visible.load(Ordering::SeqCst));
   if !was_visible {
+    let _ = apply_expanded(app, &window, false);
     place(app, &window, saved_position(app));
   }
   let _ = window.show();
@@ -266,7 +277,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
   app.manage(OverlayState::default());
   let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("recorder-overlay.html".into()))
     .title("TMGR")
-    .inner_size(EXPANDED.0, EXPANDED.1)
+    .inner_size(COLLAPSED.0, COLLAPSED.1)
     .resizable(false)
     .decorations(false)
     .transparent(true)
@@ -311,6 +322,7 @@ pub struct StopResult {
 }
 
 async fn stop_and_transcribe<R: Runtime>(app: AppHandle<R>) -> Result<StopResult, String> {
+  let _ = recorder_overlay_set_expanded(app.clone(), false);
   let meta = recorder::recorder_stop(app.clone()).await?;
   let probe = app.clone();
   let ready = tauri::async_runtime::spawn_blocking(move || recorder::model_installed(&probe))
@@ -343,17 +355,117 @@ pub fn recorder_overlay_hide<R: Runtime>(app: AppHandle<R>) {
   hide(&app);
 }
 
-#[tauri::command]
-pub fn recorder_overlay_resize<R: Runtime>(app: AppHandle<R>, collapsed: bool) -> Result<(), String> {
-  let window = app.get_webview_window(LABEL).ok_or("overlay window is missing")?;
-  let (w, h) = if collapsed { COLLAPSED } else { EXPANDED };
+fn apply_expanded<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>, expanded: bool) -> Result<(), String> {
+  let (w, h) = if expanded { EXPANDED } else { COLLAPSED };
   window.set_size(LogicalSize::new(w, h)).map_err(|e| e.to_string())?;
+  if !expanded {
+    let _ = window.set_focusable(false);
+  }
   if let Some(state) = app.try_state::<OverlayState>() {
-    state.collapsed.store(collapsed, Ordering::SeqCst);
+    state.collapsed.store(!expanded, Ordering::SeqCst);
   }
   if let Ok(at) = window.outer_position() {
-    place(&app, &window, Some((at.x, at.y)));
+    place(app, window, Some((at.x, at.y)));
   }
+  let _ = app.emit_to(LABEL, EXPANDED_EVENT, expanded);
+  Ok(())
+}
+
+#[tauri::command]
+pub fn recorder_overlay_set_expanded<R: Runtime>(app: AppHandle<R>, expanded: bool) -> Result<(), String> {
+  let window = app.get_webview_window(LABEL).ok_or("overlay window is missing")?;
+  apply_expanded(&app, &window, expanded)
+}
+
+#[tauri::command]
+pub fn recorder_overlay_resize<R: Runtime>(app: AppHandle<R>, collapsed: bool) -> Result<(), String> {
+  recorder_overlay_set_expanded(app, !collapsed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayChatSession {
+  pub id: String,
+  pub title: String,
+  pub room: crate::manager::backend::RoomRef,
+  pub agent: Option<String>,
+  pub state: Option<String>,
+  pub last_ts_ms: u64,
+  pub is_manager: bool,
+}
+
+pub fn room_session_id(room: &crate::manager::backend::RoomRef) -> String {
+  match (&room.kind, room.session.as_deref()) {
+    (crate::manager::backend::RoomKind::Session, Some(sid)) => format!("session:{}:{sid}", room.machine),
+    (crate::manager::backend::RoomKind::Manager, _) => format!("manager:{}", room.machine),
+    _ => format!("other:{}", room.machine),
+  }
+}
+
+pub fn filter_and_sort_sessions(rooms: Vec<crate::manager::backend::RoomInfo>) -> Vec<OverlayChatSession> {
+  use crate::manager::backend::RoomKind;
+  let mut out: Vec<OverlayChatSession> = rooms
+    .into_iter()
+    .filter(|info| matches!(info.room.kind, RoomKind::Manager | RoomKind::Session))
+    .filter(|info| !matches!(info.state.as_deref(), Some("exited" | "closed" | "stopped")))
+    .map(|info| {
+      let id = room_session_id(&info.room);
+      let is_manager = info.room.kind == RoomKind::Manager;
+      let last_ts_ms = info.last.as_ref().map_or(0, |m| m.ts_ms);
+      OverlayChatSession {
+        id,
+        title: info.title,
+        room: info.room,
+        agent: info.agent,
+        state: info.state,
+        last_ts_ms,
+        is_manager,
+      }
+    })
+    .collect();
+  out.sort_by(|a, b| {
+    b.last_ts_ms
+      .cmp(&a.last_ts_ms)
+      .then_with(|| b.is_manager.cmp(&a.is_manager))
+      .then_with(|| a.title.cmp(&b.title))
+  });
+  out
+}
+
+#[tauri::command]
+pub async fn recorder_overlay_list_sessions<R: Runtime>(app: AppHandle<R>) -> Result<Vec<OverlayChatSession>, String> {
+  match crate::manager::manager_rooms(app).await {
+    Ok(rooms) => Ok(filter_and_sort_sessions(rooms)),
+    Err(err) => {
+      log::debug!("[recorder-overlay] manager rooms unavailable: {err}");
+      Ok(Vec::new())
+    }
+  }
+}
+
+#[tauri::command]
+pub async fn recorder_overlay_send_to_chat<R: Runtime>(
+  app: AppHandle<R>,
+  room: crate::manager::backend::RoomRef,
+  body_md: String,
+) -> Result<(), String> {
+  let body = body_md.trim();
+  if body.is_empty() {
+    return Err("message body is empty".to_owned());
+  }
+  if body.len() > crate::manager::backend::MAX_BODY {
+    return Err("message body is too large".to_owned());
+  }
+  let params = crate::manager::backend::SendParams {
+    room,
+    body_md: body.to_owned(),
+    reply_to: None,
+    attachments: Vec::new(),
+    id: None,
+    ts_ms: None,
+    mention: None,
+  };
+  crate::manager::manager_send(app, params).await?;
   Ok(())
 }
 
