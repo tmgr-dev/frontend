@@ -151,6 +151,14 @@ pub fn recover(app_dir: &std::path::Path) {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AvailableSttModel {
+  pub code: String,
+  pub label: String,
+  pub kind: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RecorderStatus {
   supported: bool,
   system_audio_supported: bool,
@@ -165,7 +173,8 @@ pub struct RecorderStatus {
   track_error: Option<String>,
   free_bytes: u64,
   model_installed: bool,
-  model: Option<&'static str>,
+  model: Option<String>,
+  available_models: Vec<AvailableSttModel>,
 }
 
 #[derive(Serialize)]
@@ -186,11 +195,42 @@ pub struct SelftestResult {
   system_supported: bool,
 }
 
+fn available_models(dir: &std::path::Path, settings: &cloud::SttSettings) -> Vec<AvailableSttModel> {
+  use crate::manager::stt::{engine, pack};
+  if !engine::SUPPORTED {
+    return Vec::new();
+  }
+  let mut models = Vec::new();
+  for m in job::FALLBACK_ORDER {
+    if pack::is_installed(&pack::pack_dir(dir, m), pack::spec(m).files) {
+      models.push(AvailableSttModel {
+        code: m.code().to_owned(),
+        label: m.label().to_owned(),
+        kind: "local",
+      });
+    }
+  }
+  if job::is_external_configured(settings) {
+    let label = if settings.cloud.model.trim().is_empty() {
+      "External STT".to_owned()
+    } else {
+      format!("External STT ({})", settings.cloud.model.trim())
+    };
+    models.push(AvailableSttModel {
+      code: job::EXTERNAL_MODEL_CODE.to_owned(),
+      label,
+      kind: "external",
+    });
+  }
+  models
+}
+
 fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
   let state = app.state::<RecorderState>();
   let dir = app_dir(app)?;
-  let local_model = cloud::load_settings(app).map(|s| s.local_model).unwrap_or_default();
-  let model = job::installed_model(&dir, &local_model);
+  let settings = cloud::load_settings(app).unwrap_or_default();
+  let models = available_models(&dir, &settings);
+  let model = job::resolve_default_model(&dir, &settings);
   let free_bytes = {
     let _ = std::fs::create_dir_all(&dir);
     session::free_bytes(&dir)
@@ -210,7 +250,8 @@ fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
     track_error: None,
     free_bytes,
     model_installed: model.is_some(),
-    model: model.map(|m| m.code()),
+    model,
+    available_models: models,
   };
   if let Some(s) = lock(&state.session).as_ref() {
     let levels = s.levels();
@@ -332,6 +373,7 @@ pub async fn recorder_transcribe<R: Runtime>(
   app: AppHandle<R>,
   id: String,
   resume: Option<bool>,
+  model: Option<String>,
 ) -> Result<(), String> {
   let root = root(&app)?;
   let state = app.state::<RecorderState>();
@@ -339,6 +381,7 @@ pub async fn recorder_transcribe<R: Runtime>(
     return Err("invalid recording id".to_owned());
   }
   let cancel = Arc::new(AtomicBool::new(false));
+  let resume_flag = resume.unwrap_or(false);
   {
     let session = lock(&state.session);
     let mut job = lock(&state.job);
@@ -371,7 +414,7 @@ pub async fn recorder_transcribe<R: Runtime>(
       root,
       id: id.clone(),
     };
-    job::run(&app, &id, &cancel, resume.unwrap_or(false));
+    job::run(&app, &id, &cancel, resume_flag, model.as_deref());
   });
   Ok(())
 }
@@ -644,5 +687,31 @@ mod tests {
     assert_eq!(lock(&st.last_track_error).as_deref(), Some("Disk is full"));
     let m = store::read_meta(tmp.path(), &id).unwrap();
     assert_eq!((m.status, m.error.as_deref()), (Status::Recorded, Some("Disk is full")));
+  }
+
+  #[test]
+  fn available_and_default_models_include_external_when_configured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut settings = cloud::SttSettings::default();
+    assert!(available_models(tmp.path(), &settings).is_empty());
+    assert_eq!(job::resolve_default_model(tmp.path(), &settings), None);
+
+    settings.cloud.base_url = "http://localhost:8000".into();
+    settings.cloud.model = "whisper-large".into();
+    let models = available_models(tmp.path(), &settings);
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].code, "external");
+    assert_eq!(models[0].kind, "external");
+    assert!(models[0].label.contains("whisper-large"));
+    assert_eq!(
+      job::resolve_default_model(tmp.path(), &settings).as_deref(),
+      Some("external")
+    );
+
+    settings.engine = "cloud".into();
+    assert_eq!(
+      job::resolve_default_model(tmp.path(), &settings).as_deref(),
+      Some("external")
+    );
   }
 }

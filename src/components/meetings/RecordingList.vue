@@ -20,11 +20,18 @@
 							{{ formatDuration(item.durationMs) }}</span
 						>
 					</div>
-					<span
-						class="rounded-full px-2 py-0.5 text-xs font-medium"
-						:class="CHIP_CLASSES[item.status]"
-						>{{ statusLabel(item.status) }}</span
-					>
+					<div class="flex flex-wrap items-center gap-1.5">
+						<span
+							v-if="modelBadge(item.model)"
+							class="rounded-full border border-line bg-surface px-2 py-0.5 text-xs text-ink-subtle"
+							>{{ modelBadge(item.model) }}</span
+						>
+						<span
+							class="rounded-full px-2 py-0.5 text-xs font-medium"
+							:class="CHIP_CLASSES[item.status]"
+							>{{ statusLabel(item.status) }}</span
+						>
+					</div>
 				</div>
 				<p v-if="item.error" class="text-xs text-destructive">
 					{{ item.error }}
@@ -47,6 +54,14 @@
 									? $t('meetings.recorder.retry')
 									: $t('meetings.recorder.transcribe')
 						}}</Button
+					>
+					<Button
+						v-if="item.status === 'done' && item.hasAudio"
+						size="sm"
+						variant="outline"
+						:disabled="busy || recording"
+						@click="emit('transcribe', item, false)"
+						>{{ $t('meetings.recorder.retranscribe') }}</Button
 					>
 					<Button
 						v-if="item.hasAudio"
@@ -94,7 +109,10 @@
 		RecordingMeta,
 		RecordingStatus,
 	} from '@/utils/meetings/recorderApi';
-	import { formatDuration } from '@/utils/meetings/recorderFormat';
+	import {
+		formatDuration,
+		formatModelBadge,
+	} from '@/utils/meetings/recorderFormat';
 	import { defineComponent, type PropType } from 'vue';
 
 	const STATUS_KEYS: Record<RecordingStatus, string> = {
@@ -153,6 +171,8 @@
 		setup(props, { emit }) {
 			const dateLabel = (ms: number) => new Date(ms).toLocaleString();
 			const statusLabel = (value: RecordingStatus) => t(STATUS_KEYS[value]);
+			const modelBadge = (code: string | null | undefined) =>
+				formatModelBadge(code, t('meetings.recorder.externalStt'));
 			const canTranscribe = (item: RecordingMeta) =>
 				TRANSCRIBABLE.includes(item.status) && !props.busy && !props.recording;
 
@@ -162,6 +182,7 @@
 				dateLabel,
 				emit,
 				formatDuration,
+				modelBadge,
 				statusLabel,
 			};
 		},

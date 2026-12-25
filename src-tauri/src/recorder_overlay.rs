@@ -316,7 +316,7 @@ async fn stop_and_transcribe<R: Runtime>(app: AppHandle<R>) -> Result<StopResult
   let ready = tauri::async_runtime::spawn_blocking(move || recorder::model_installed(&probe))
     .await
     .unwrap_or(false);
-  let transcribing = ready && recorder::recorder_transcribe(app, meta.id.clone(), None).await.is_ok();
+  let transcribing = ready && recorder::recorder_transcribe(app, meta.id.clone(), None, None).await.is_ok();
   Ok(StopResult { id: meta.id, transcribing })
 }
 
