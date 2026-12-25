@@ -909,9 +909,11 @@ mod tests {
 
   #[test]
   fn vad_block_is_a_multiple_of_silero_window_size() {
-    assert_eq!(VAD_WINDOW, 512);
-    assert_eq!(VAD_BLOCK % VAD_WINDOW as u64, 0);
-    assert!(VAD_BLOCK > 0);
+    const {
+      assert!(VAD_WINDOW == 512);
+      assert!(VAD_BLOCK > 0);
+      assert!(VAD_BLOCK.is_multiple_of(VAD_WINDOW as u64));
+    }
   }
 
   #[test]
