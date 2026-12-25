@@ -231,6 +231,7 @@ fn run(
         }
       }
       let changed = tap.as_ref().is_some_and(|t| t.output_changed());
+      let rate_changed = tap.as_ref().is_some_and(|t| t.rate_changed());
       let stale = tap.as_ref().is_some_and(|t| t.stale());
       let silent = tap.is_some() && !tap_confirmed && tap_built_at.elapsed() >= TAP_SILENT_GRACE;
       if silent {
@@ -243,7 +244,10 @@ fn run(
             log::warn!("[recorder] system audio tap stayed silent, giving up");
           }
         }
-      } else if (tap.is_none() && Instant::now() >= tap_retry_at) || changed || stale {
+      } else if (tap.is_none() && Instant::now() >= tap_retry_at) || changed || rate_changed || stale {
+        if rate_changed {
+          log::info!("[recorder] system audio sample rate changed, rebuilding tap");
+        }
         tap = None;
         let tx = fresh_lane(&mut system_stage, &sink, started);
         match tap::TapCapture::start(clock, tx) {

@@ -14,11 +14,8 @@ const SCRATCH_FRAMES: usize = 1 << 15;
 pub struct MicCapture {
   _stream: Stream,
   device_id: Option<DeviceId>,
+  sample_rate: u32,
   failed: Arc<AtomicBool>,
-}
-
-fn default_input_id() -> Option<DeviceId> {
-  cpal::default_host().default_input_device().and_then(|d| d.id().ok())
 }
 
 impl MicCapture {
@@ -49,12 +46,24 @@ impl MicCapture {
     Ok(Self {
       _stream: stream,
       device_id: device.id().ok(),
+      sample_rate: config.sample_rate,
       failed,
     })
   }
 
   pub fn needs_restart(&self) -> bool {
-    self.failed.load(Ordering::Acquire) || (self.device_id.is_some() && default_input_id() != self.device_id)
+    if self.failed.load(Ordering::Acquire) {
+      return true;
+    }
+    let Some(device) = cpal::default_host().default_input_device() else {
+      return self.device_id.is_some();
+    };
+    if self.device_id.is_some() && device.id().ok() != self.device_id {
+      return true;
+    }
+    device
+      .default_input_config()
+      .is_ok_and(|cfg| cfg.config().sample_rate != self.sample_rate)
   }
 }
 

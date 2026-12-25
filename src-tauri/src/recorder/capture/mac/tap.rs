@@ -10,12 +10,14 @@ use objc2::{AnyThread, Message};
 use objc2_core_audio::{
   kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey, kAudioAggregateDeviceNameKey,
   kAudioAggregateDeviceSubDeviceListKey, kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-  kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDefaultOutputDevice,
+  kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyNominalSampleRate,
+  kAudioDevicePropertyStreamFormat, kAudioHardwarePropertyDefaultOutputDevice,
   kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-  kAudioObjectSystemObject, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
-  kAudioTapPropertyFormat, AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
-  AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
-  AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, CATapDescription,
+  kAudioObjectPropertyScopeInput, kAudioObjectSystemObject, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
+  kAudioSubTapUIDKey, kAudioTapPropertyFormat, AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID,
+  AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
+  AudioHardwareDestroyAggregateDevice, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
+  CATapDescription,
 };
 use objc2_core_audio_types::{
   kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsSignedInteger, AudioBuffer,
@@ -90,21 +92,22 @@ fn check(what: &str, status: OsStatus) -> Result<(), CaptureError> {
   }
 }
 
-fn address(selector: u32) -> AudioObjectPropertyAddress {
+fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
   AudioObjectPropertyAddress {
     mSelector: selector,
-    mScope: kAudioObjectPropertyScopeGlobal,
+    mScope: scope,
     mElement: kAudioObjectPropertyElementMain,
   }
 }
 
-unsafe fn get_property<T: Copy>(
+unsafe fn get_property_in_scope<T: Copy>(
   object: AudioObjectID,
   selector: u32,
+  scope: u32,
   qualifier: *const c_void,
   qualifier_size: u32,
 ) -> Result<T, OsStatus> {
-  let mut addr = address(selector);
+  let mut addr = address(selector, scope);
   let mut size = std::mem::size_of::<T>() as u32;
   let mut value: T = unsafe { std::mem::zeroed() };
   let status = unsafe {
@@ -122,6 +125,28 @@ unsafe fn get_property<T: Copy>(
   } else {
     Err(status)
   }
+}
+
+unsafe fn get_property<T: Copy>(
+  object: AudioObjectID,
+  selector: u32,
+  qualifier: *const c_void,
+  qualifier_size: u32,
+) -> Result<T, OsStatus> {
+  unsafe { get_property_in_scope(object, selector, kAudioObjectPropertyScopeGlobal, qualifier, qualifier_size) }
+}
+
+fn device_nominal_rate(device: AudioObjectID) -> Option<f64> {
+  let rate = unsafe {
+    get_property::<f64>(
+      device,
+      kAudioDevicePropertyNominalSampleRate,
+      std::ptr::null(),
+      0,
+    )
+  }
+  .ok()?;
+  (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
 const SYSTEM_OBJECT: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
@@ -164,21 +189,34 @@ fn own_process_object() -> Option<AudioObjectID> {
   (object != UNKNOWN).then_some(object)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
   F32,
   I16,
   I32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Format {
   rate: u32,
   kind: Kind,
   interleaved: bool,
+  channels: u32,
 }
 
-fn parse_format(asbd: &AudioStreamBasicDescription) -> Result<Format, CaptureError> {
+fn valid_rate(rate: f64) -> Option<u32> {
+  if !rate.is_finite() {
+    return None;
+  }
+  let rounded = rate.round();
+  (8_000.0..=384_000.0).contains(&rounded).then_some(rounded as u32)
+}
+
+fn rate_differs(current: f64, expected: u32) -> bool {
+  valid_rate(current).is_some() && (current - expected as f64).abs() > 1.0
+}
+
+fn parse_layout(asbd: &AudioStreamBasicDescription) -> Result<(Kind, bool, u32), CaptureError> {
   let float = asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0;
   let signed = asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0;
   let kind = match (float, signed, asbd.mBitsPerChannel) {
@@ -192,17 +230,35 @@ fn parse_format(asbd: &AudioStreamBasicDescription) -> Result<Format, CaptureErr
       )))
     }
   };
-  let rate = asbd.mSampleRate.round();
-  if !(8_000.0..=384_000.0).contains(&rate) {
-    return Err(CaptureError::Device(format!(
-      "unsupported tap sample rate {}",
-      asbd.mSampleRate
-    )));
-  }
+  let interleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0;
+  let channels = asbd.mChannelsPerFrame.max(1);
+  Ok((kind, interleaved, channels))
+}
+
+fn resolve_tap_format(
+  tap_asbd: &AudioStreamBasicDescription,
+  agg_asbd: Option<&AudioStreamBasicDescription>,
+  agg_nominal_rate: Option<f64>,
+) -> Result<Format, CaptureError> {
+  let (kind, interleaved, channels) = match agg_asbd {
+    Some(asbd) => parse_layout(asbd)?,
+    None => parse_layout(tap_asbd)?,
+  };
+  let rate = agg_asbd
+    .and_then(|asbd| valid_rate(asbd.mSampleRate))
+    .or_else(|| agg_nominal_rate.and_then(valid_rate))
+    .or_else(|| valid_rate(tap_asbd.mSampleRate))
+    .ok_or_else(|| {
+      CaptureError::Device(format!(
+        "unsupported tap sample rate {}",
+        tap_asbd.mSampleRate
+      ))
+    })?;
   Ok(Format {
-    rate: rate as u32,
+    rate,
     kind,
-    interleaved: asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+    interleaved,
+    channels,
   })
 }
 
@@ -223,11 +279,16 @@ fn buffer_slice<T>(buffer: &AudioBuffer) -> Option<&[T]> {
   Some(unsafe { std::slice::from_raw_parts(buffer.mData as *const T, len) })
 }
 
-fn mix_buffers<T: Sample32>(buffers: &[AudioBuffer], interleaved: bool, out: &mut Vec<f32>) {
+fn mix_buffers<T: Sample32>(buffers: &[AudioBuffer], interleaved: bool, expected_channels: u32, out: &mut Vec<f32>) {
   if interleaved {
     if let Some(first) = buffers.first() {
       if let Some(data) = buffer_slice::<T>(first) {
-        mix_interleaved(data, first.mNumberChannels.max(1) as usize, out);
+        let channels = if first.mNumberChannels > 0 {
+          first.mNumberChannels
+        } else {
+          expected_channels.max(1)
+        };
+        mix_interleaved(data, channels as usize, out);
       }
     }
     return;
@@ -254,9 +315,9 @@ impl TapCtx {
     let buffers = unsafe { std::slice::from_raw_parts(input.mBuffers.as_ptr(), input.mNumberBuffers as usize) };
     self.scratch.clear();
     match self.format.kind {
-      Kind::F32 => mix_buffers::<f32>(buffers, self.format.interleaved, &mut self.scratch),
-      Kind::I16 => mix_buffers::<i16>(buffers, self.format.interleaved, &mut self.scratch),
-      Kind::I32 => mix_buffers::<i32>(buffers, self.format.interleaved, &mut self.scratch),
+      Kind::F32 => mix_buffers::<f32>(buffers, self.format.interleaved, self.format.channels, &mut self.scratch),
+      Kind::I16 => mix_buffers::<i16>(buffers, self.format.interleaved, self.format.channels, &mut self.scratch),
+      Kind::I32 => mix_buffers::<i32>(buffers, self.format.interleaved, self.format.channels, &mut self.scratch),
     }
     self
       .tx
@@ -286,6 +347,9 @@ pub struct TapCapture {
   io_proc: AudioDeviceIOProcID,
   ctx: *mut TapCtx,
   output_device: AudioObjectID,
+  rate: u32,
+  agg_nominal_rate: Option<u32>,
+  output_rate: Option<u32>,
   last_callback_ns: Arc<AtomicU64>,
 }
 
@@ -324,6 +388,9 @@ impl TapCapture {
       io_proc: None,
       ctx: std::ptr::null_mut(),
       output_device,
+      rate: 0,
+      agg_nominal_rate: None,
+      output_rate: None,
       last_callback_ns: last_callback_ns.clone(),
     };
 
@@ -333,10 +400,9 @@ impl TapCapture {
     })?;
     this.tap = tap_id;
 
-    let asbd =
+    let tap_asbd =
       unsafe { get_property::<AudioStreamBasicDescription>(tap_id, kAudioTapPropertyFormat, std::ptr::null(), 0) }
         .map_err(|s| CaptureError::Device(format!("tap format unavailable (OSStatus {})", fourcc(s))))?;
-    let format = parse_format(&asbd)?;
 
     let tap_entry = NSDictionary::<NSString, AnyObject>::from_slices(
       &[&*key(kAudioSubTapUIDKey), &*key(kAudioSubTapDriftCompensationKey)],
@@ -374,6 +440,23 @@ impl TapCapture {
     })?;
     this.aggregate = aggregate_id;
 
+    let agg_asbd = unsafe {
+      get_property_in_scope::<AudioStreamBasicDescription>(
+        aggregate_id,
+        kAudioDevicePropertyStreamFormat,
+        kAudioObjectPropertyScopeInput,
+        std::ptr::null(),
+        0,
+      )
+    }
+    .ok();
+    let agg_rate = device_nominal_rate(aggregate_id);
+    let output_rate = device_nominal_rate(output_device);
+    let format = resolve_tap_format(&tap_asbd, agg_asbd.as_ref(), agg_rate.or(output_rate))?;
+    this.rate = format.rate;
+    this.agg_nominal_rate = agg_rate.and_then(valid_rate);
+    this.output_rate = output_rate.and_then(valid_rate);
+
     let ctx = Box::new(TapCtx {
       tx,
       clock,
@@ -397,13 +480,17 @@ impl TapCapture {
       AudioDeviceStart(aggregate_id, proc_id)
     })?;
     log::info!(
-      "[recorder] system audio tap started rate={} kind={} interleaved={}",
+      "[recorder] system audio tap started rate={} (tap_rate={:.1} agg_rate={:?} output_rate={:?}) kind={} channels={} interleaved={}",
       format.rate,
+      tap_asbd.mSampleRate,
+      agg_rate,
+      output_rate,
       match format.kind {
         Kind::F32 => "f32",
         Kind::I16 => "i16",
         Kind::I32 => "i32",
       },
+      format.channels,
       format.interleaved
     );
     Ok(this)
@@ -411,6 +498,31 @@ impl TapCapture {
 
   pub fn output_changed(&self) -> bool {
     default_output_device().is_ok_and(|d| d != self.output_device)
+  }
+
+  pub fn rate_changed(&self) -> bool {
+    if self.aggregate != UNKNOWN {
+      if let Ok(asbd) = unsafe {
+        get_property_in_scope::<AudioStreamBasicDescription>(
+          self.aggregate,
+          kAudioDevicePropertyStreamFormat,
+          kAudioObjectPropertyScopeInput,
+          std::ptr::null(),
+          0,
+        )
+      } {
+        if rate_differs(asbd.mSampleRate, self.rate) {
+          return true;
+        }
+      }
+      let expected_agg = self.agg_nominal_rate.unwrap_or(self.rate);
+      if device_nominal_rate(self.aggregate).is_some_and(|r| rate_differs(r, expected_agg)) {
+        return true;
+      }
+    }
+    self
+      .output_rate
+      .is_some_and(|expected| device_nominal_rate(self.output_device).is_some_and(|r| rate_differs(r, expected)))
   }
 
   pub fn has_audio(&self) -> bool {
@@ -423,7 +535,7 @@ impl TapCapture {
   }
 
   pub fn needs_restart(&self) -> bool {
-    self.output_changed() || self.stale()
+    self.output_changed() || self.rate_changed() || self.stale()
   }
 }
 
@@ -446,5 +558,109 @@ impl Drop for TapCapture {
         drop(Box::from_raw(self.ctx));
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn make_asbd(rate: f64, flags: u32, bits: u32, channels: u32) -> AudioStreamBasicDescription {
+    AudioStreamBasicDescription {
+      mSampleRate: rate,
+      mFormatID: 0,
+      mFormatFlags: flags,
+      mBytesPerPacket: 0,
+      mFramesPerPacket: 1,
+      mBytesPerFrame: 0,
+      mChannelsPerFrame: channels,
+      mBitsPerChannel: bits,
+      mReserved: 0,
+    }
+  }
+
+  #[test]
+  fn resolve_prefers_aggregate_rate_for_bluetooth_hfp_24k() {
+    let tap = make_asbd(48_000.0, kAudioFormatFlagIsFloat, 32, 1);
+    let agg = make_asbd(24_000.0, kAudioFormatFlagIsFloat, 32, 1);
+    let fmt = resolve_tap_format(&tap, Some(&agg), Some(24_000.0)).unwrap();
+    assert_eq!(
+      fmt,
+      Format {
+        rate: 24_000,
+        kind: Kind::F32,
+        interleaved: true,
+        channels: 1,
+      }
+    );
+  }
+
+  #[test]
+  fn resolve_prefers_aggregate_rate_for_bluetooth_hfp_16k() {
+    let tap = make_asbd(48_000.0, kAudioFormatFlagIsFloat, 32, 1);
+    let agg = make_asbd(16_000.0, kAudioFormatFlagIsFloat | kAudioFormatFlagIsNonInterleaved, 32, 2);
+    let fmt = resolve_tap_format(&tap, Some(&agg), Some(16_000.0)).unwrap();
+    assert_eq!(
+      fmt,
+      Format {
+        rate: 16_000,
+        kind: Kind::F32,
+        interleaved: false,
+        channels: 2,
+      }
+    );
+  }
+
+  #[test]
+  fn resolve_prefers_aggregate_rate_for_44_1k_device() {
+    let tap = make_asbd(48_000.0, kAudioFormatFlagIsFloat, 32, 1);
+    let agg = make_asbd(44_100.0, kAudioFormatFlagIsFloat, 32, 1);
+    let fmt = resolve_tap_format(&tap, Some(&agg), Some(44_100.0)).unwrap();
+    assert_eq!(fmt.rate, 44_100);
+    let agg_zero_rate = make_asbd(0.0, kAudioFormatFlagIsFloat, 32, 1);
+    let fmt_nominal = resolve_tap_format(&tap, Some(&agg_zero_rate), Some(44_100.0)).unwrap();
+    assert_eq!(fmt_nominal.rate, 44_100);
+  }
+
+  #[test]
+  fn resolve_falls_back_when_aggregate_asbd_unavailable() {
+    let tap = make_asbd(48_000.0, kAudioFormatFlagIsSignedInteger, 16, 2);
+    let fmt_with_nominal = resolve_tap_format(&tap, None, Some(24_000.0)).unwrap();
+    assert_eq!(
+      fmt_with_nominal,
+      Format {
+        rate: 24_000,
+        kind: Kind::I16,
+        interleaved: true,
+        channels: 2,
+      }
+    );
+    let fmt_tap_only = resolve_tap_format(&tap, None, None).unwrap();
+    assert_eq!(fmt_tap_only.rate, 48_000);
+    assert_eq!(fmt_tap_only.kind, Kind::I16);
+  }
+
+  #[test]
+  fn resolve_rejects_unsupported_aggregate_asbd_layout() {
+    let tap = make_asbd(48_000.0, kAudioFormatFlagIsFloat, 32, 1);
+    let bogus_agg = make_asbd(24_000.0, 0, 24, 1);
+    assert!(resolve_tap_format(&tap, Some(&bogus_agg), Some(24_000.0)).is_err());
+  }
+
+  #[test]
+  fn rate_differs_respects_tolerance_and_invalid_values() {
+    assert!(!rate_differs(48_000.0, 48_000));
+    assert!(!rate_differs(48_000.5, 48_000));
+    assert!(!rate_differs(47_999.0, 48_000));
+    assert!(rate_differs(24_000.0, 48_000));
+    assert!(rate_differs(16_000.0, 48_000));
+    assert!(rate_differs(44_100.0, 48_000));
+    assert!(rate_differs(48_001.1, 48_000));
+    assert!(!rate_differs(0.0, 48_000));
+    assert!(!rate_differs(500.0, 48_000));
+    assert!(!rate_differs(1_000_000.0, 48_000));
+    assert!(!rate_differs(-24_000.0, 48_000));
+    assert!(!rate_differs(f64::NAN, 48_000));
+    assert!(!rate_differs(f64::INFINITY, 48_000));
   }
 }
