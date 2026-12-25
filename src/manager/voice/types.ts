@@ -115,6 +115,13 @@ export interface VoiceCallContextMessage {
 	text: string;
 }
 
+export interface VoiceContextUpdateMessage {
+	id?: string;
+	role: 'user' | 'assistant' | 'decision' | 'tool';
+	text: string;
+	ts_ms?: number;
+}
+
 export interface VoiceCallContextSession {
 	id: string;
 	name: string;
@@ -167,6 +174,11 @@ export type ClientWireMessage =
 			name: string;
 			event: SessionEventKind;
 			summary: string;
+	  }
+	| {
+			type: 'context.update';
+			room_id?: string;
+			messages: VoiceContextUpdateMessage[];
 	  }
 	| {
 			type: 'screen.frame';

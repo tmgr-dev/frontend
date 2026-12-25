@@ -1,5 +1,4 @@
 import { reactive, ref, watch, type Ref } from 'vue';
-import { isOwnerMessage } from '../components/viewHelpers';
 import {
 	roomKey,
 	type ChatMessage,
@@ -12,12 +11,15 @@ import {
 	type ScreenAssistBridge,
 } from './screenAssistBridge';
 import {
+	buildFallbackCallSummary,
 	detectSessionTransitions,
 	executeVoiceTool,
 	formatCallSummaryMarkdown,
+	formatChatMessageForVoiceContext,
 	formatLiveActionNote,
 	LIVE_ACTION_TOOLS,
 	snapshotSessions,
+	VOICE_CONTEXT_MESSAGE_MAX_CHARS,
 	type SessionSnapshot,
 	type ToolExecutionResult,
 	type VoiceToolBridgeDeps,
@@ -32,6 +34,7 @@ import type {
 	VoiceCallPhase,
 	VoiceCallSummary,
 	VoiceConfirmRequest,
+	VoiceContextUpdateMessage,
 	VoiceTranscriptItem,
 } from './types';
 import {
@@ -115,20 +118,102 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	let startedAtMs = 0;
 	let lastSessionSnapshot = new Map<string, SessionSnapshot>();
 	const emittedEvents = new Set<string>();
-	const seenReplyIds = new Set<string>();
+	const seenContextFingerprints = new Map<string, string>();
+	const seenContextFallbackKeys = new Set<string>();
+	const baselineMessageIds = new Set<string>();
 	let baselineTailId: string | null = null;
 	const postedLiveActions = new Set<string>();
 	const pendingClientActionRefs = new Map<string, number>();
 	const pendingServerActionRefs = new Map<string, number>();
 	const toolResultCache = new Map<string, Promise<ToolExecutionResult>>();
 	const approvedConfirmations = new Map<string, number>();
+	const postedSummaryCallIds = new Set<string>();
 	let summaryHandled = false;
 	let callGen = 0;
 	let endingCallGen = 0;
 	let endingPromise: Promise<void> | null = null;
 	let inFlightAudioStart: Promise<void> | null = null;
 	const originRoomRef = ref<RoomRef | null>(null);
-	const MAX_RELAY_REPLY_CHARS = 1450;
+	const MAX_CONTEXT_BATCH_MESSAGES = 10;
+	const MAX_CONTEXT_BATCH_CHARS = 2400;
+	const MAX_CONTEXT_UPDATES_PER_CALL = 60;
+	const MAX_CONTEXT_CHARS_PER_CALL = 24_000;
+	const MAX_POSTED_SUMMARY_IDS = 100;
+	let contextUpdatesSent = 0;
+	let contextCharsSent = 0;
+
+	const recordPostedSummaryCallId = (id: string) => {
+		if (!id) return;
+		postedSummaryCallIds.add(id);
+		if (postedSummaryCallIds.size > MAX_POSTED_SUMMARY_IDS) {
+			const oldest = postedSummaryCallIds.values().next().value;
+			if (oldest) postedSummaryCallIds.delete(oldest);
+		}
+	};
+
+	const emitCallSummaryOnce = (
+		serverSummary: VoiceCallSummary | null,
+		targetGen: number,
+		targetRoom: RoomRef | null,
+	) => {
+		if (!isTransportGenActive(targetGen)) {
+			return;
+		}
+		const effectiveCallId = serverSummary?.call_id || state.callId || '';
+		if (
+			summaryHandled ||
+			(effectiveCallId && postedSummaryCallIds.has(effectiveCallId))
+		) {
+			return;
+		}
+
+		const localTurns = state.transcript
+			.map((t) => ({ role: t.role, text: t.text.trim() }))
+			.filter((t) => t.text.length > 0);
+
+		let finalSummary: VoiceCallSummary | null = null;
+		if (serverSummary) {
+			const serverTurns = (serverSummary.transcript ?? [])
+				.map((t) => ({ role: t.role, text: (t.text ?? '').trim() }))
+				.filter((t) => t.text.length > 0);
+			const mergedTurns = serverTurns.length > 0 ? serverTurns : localTurns;
+			const mergedActions =
+				serverSummary.actions && serverSummary.actions.length > 0
+					? serverSummary.actions
+					: [...state.actions];
+
+			if (mergedTurns.length === 0) {
+				summaryHandled = true;
+				return;
+			}
+
+			const usedLocalFallbackTurns =
+				serverTurns.length === 0 && localTurns.length > 0;
+			finalSummary = {
+				...serverSummary,
+				call_id: effectiveCallId || 'call',
+				transcript: mergedTurns,
+				actions: mergedActions,
+				summary_md: usedLocalFallbackTurns ? '' : serverSummary.summary_md,
+			};
+		} else {
+			finalSummary = buildFallbackCallSummary({
+				callId: effectiveCallId || `call_${targetGen}`,
+				durationSec: state.durationSec,
+				transcript: state.transcript,
+				actions: state.actions,
+			});
+			if (!finalSummary) {
+				summaryHandled = true;
+				return;
+			}
+		}
+
+		summaryHandled = true;
+		recordPostedSummaryCallId(finalSummary.call_id);
+		const md = formatCallSummaryMarkdown(finalSummary);
+		options.onSummary?.(finalSummary, md, targetRoom);
+	};
 
 	const consumeRefCounter = (
 		map: Map<string, number>,
@@ -706,11 +791,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			}
 
 			case 'call.summary':
-				if (!summaryHandled) {
-					summaryHandled = true;
-					const md = formatCallSummaryMarkdown(msg);
-					options.onSummary?.(msg, md, originRoomRef.value);
-				}
+				emitCallSummaryOnce(msg, msgGen, originRoomRef.value);
 				break;
 
 			case 'error':
@@ -760,6 +841,9 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					flushOriginRoomReplies();
 				}
 				if (phase === 'idle' || phase === 'error') {
+					if (endingCallGen === 0) {
+						emitCallSummaryOnce(null, gen, originRoomRef.value);
+					}
 					stopDurationTimer();
 					audio.setAssistantSpeaking(false);
 					state.inputLevel = 0;
@@ -822,8 +906,12 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			.catch(() => undefined);
 		originRoomRef.value = params.originRoom ?? null;
 		emittedEvents.clear();
-		seenReplyIds.clear();
+		seenContextFingerprints.clear();
+		seenContextFallbackKeys.clear();
+		baselineMessageIds.clear();
 		baselineTailId = null;
+		contextUpdatesSent = 0;
+		contextCharsSent = 0;
 		postedLiveActions.clear();
 		pendingClientActionRefs.clear();
 		pendingServerActionRefs.clear();
@@ -836,7 +924,15 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			const baselineMsgs = options.getRoomMessages?.(originRoomRef.value) ?? [];
 			for (const m of baselineMsgs) {
 				if (m.id) {
-					seenReplyIds.add(m.id);
+					baselineMessageIds.add(m.id);
+					const formatted = formatChatMessageForVoiceContext(
+						m,
+						VOICE_CONTEXT_MESSAGE_MAX_CHARS,
+					);
+					seenContextFingerprints.set(
+						m.id,
+						formatted ? `${formatted.role}|${formatted.text}` : '',
+					);
 					baselineTailId = m.id;
 				}
 			}
@@ -844,7 +940,15 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				(r) => roomKey(r.room) === originKey,
 			);
 			if (originInfo?.last?.id) {
-				seenReplyIds.add(originInfo.last.id);
+				baselineMessageIds.add(originInfo.last.id);
+				const formatted = formatChatMessageForVoiceContext(
+					originInfo.last,
+					VOICE_CONTEXT_MESSAGE_MAX_CHARS,
+				);
+				seenContextFingerprints.set(
+					originInfo.last.id,
+					formatted ? `${formatted.role}|${formatted.text}` : '',
+				);
 				if (!baselineTailId) {
 					baselineTailId = originInfo.last.id;
 				}
@@ -902,6 +1006,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	const endCall = (): Promise<void> => {
 		if (endingPromise) return endingPromise;
 		const prevGen = callGen;
+		const capturedRoom = originRoomRef.value;
 		const clientToEnd = activeClient;
 		const wasConnected = state.phase === 'connected';
 		endingCallGen = wasConnected ? prevGen : 0;
@@ -917,6 +1022,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				await audio.stop().catch(() => undefined);
 				summary = await clientToEnd.hangup().catch(() => null);
 			} finally {
+				emitCallSummaryOnce(summary, prevGen, capturedRoom);
 				if (endingCallGen === prevGen) {
 					endingCallGen = 0;
 				}
@@ -925,14 +1031,6 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				if (endingPromise === run) {
 					endingPromise = null;
 				}
-			}
-			if (summary && !summaryHandled) {
-				summaryHandled = true;
-				options.onSummary?.(
-					summary,
-					formatCallSummaryMarkdown(summary),
-					originRoomRef.value,
-				);
 			}
 		})();
 		endingPromise = run;
@@ -967,61 +1065,104 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		await audio.setOutputDevice(deviceId);
 	};
 
-	const relayActiveRoomReplies = (
-		room: RoomRef,
-		messages: ChatMessage[],
-		roomsHint?: RoomInfo[],
-	) => {
+	const relayActiveRoomMessages = (room: RoomRef, messages: ChatMessage[]) => {
 		if (state.phase !== 'connected' && state.phase !== 'reconnecting') return;
 		const activeOrigin = originRoomRef.value;
 		if (!activeOrigin) return;
 		const originKey = roomKey(activeOrigin);
 		if (roomKey(room) !== originKey) return;
 
-		const rooms = roomsHint ?? currentRooms();
-		const roomInfo = rooms.find((r) => roomKey(r.room) === originKey);
-		const sessionId =
-			activeOrigin.kind === 'session' && activeOrigin.session?.trim()
-				? activeOrigin.session.trim()
-				: originKey;
-		const roomName =
-			roomInfo?.title?.trim() ||
-			(activeOrigin.kind === 'session' && activeOrigin.session?.trim()
-				? activeOrigin.session.trim()
-				: `Manager (${activeOrigin.machine})`);
-
 		let startIndex = 0;
-		if (baselineTailId) {
-			const tailIdx = messages.findIndex((m) => m.id === baselineTailId);
-			if (tailIdx >= 0) {
-				for (let i = 0; i <= tailIdx; i++) {
-					if (messages[i].id) seenReplyIds.add(messages[i].id);
+		const tailIdx = baselineTailId
+			? messages.findIndex((m) => m.id === baselineTailId)
+			: -1;
+		if (tailIdx >= 0) {
+			for (let i = 0; i <= tailIdx; i++) {
+				const m = messages[i];
+				if (m.id && !seenContextFingerprints.has(m.id)) {
+					const formatted = formatChatMessageForVoiceContext(
+						m,
+						VOICE_CONTEXT_MESSAGE_MAX_CHARS,
+					);
+					seenContextFingerprints.set(
+						m.id,
+						formatted ? `${formatted.role}|${formatted.text}` : '',
+					);
 				}
-				startIndex = tailIdx + 1;
 			}
+			startIndex = tailIdx + 1;
 		}
 
-		for (let i = startIndex; i < messages.length; i++) {
-			const m = messages[i];
-			if (!m.id || seenReplyIds.has(m.id)) continue;
-			if (
-				m.kind !== 'text' ||
-				m.author.kind === 'system' ||
-				m.author.id === 'voice-call' ||
-				isOwnerMessage(m)
-			) {
-				continue;
+		const candidates: ChatMessage[] = [];
+		// Include baseline decision/poll cards if their state changed during the call
+		if (tailIdx >= 0) {
+			for (let i = 0; i <= tailIdx; i++) {
+				const m = messages[i];
+				if (m.id && (m.decision || m.poll) && baselineMessageIds.has(m.id)) {
+					candidates.push(m);
+				}
 			}
-			const body = m.body_md?.trim();
-			if (!body) continue;
-			seenReplyIds.add(m.id);
-			activeClient.sendSessionEvent(
-				sessionId,
-				roomName,
-				'completed',
-				body.slice(0, MAX_RELAY_REPLY_CHARS),
-			);
 		}
+		for (let i = startIndex; i < messages.length; i++) {
+			candidates.push(messages[i]);
+		}
+
+		const toSend: VoiceContextUpdateMessage[] = [];
+		for (const m of candidates) {
+			const formatted = formatChatMessageForVoiceContext(
+				m,
+				VOICE_CONTEXT_MESSAGE_MAX_CHARS,
+			);
+			if (!formatted) continue;
+			const fingerprint = `${formatted.role}|${formatted.text}`;
+			const isStatefulCard = Boolean(m.decision || m.poll);
+			if (m.id) {
+				const prev = seenContextFingerprints.get(m.id);
+				if (prev !== undefined) {
+					if (!isStatefulCard || prev === fingerprint) continue;
+				}
+				seenContextFingerprints.set(m.id, fingerprint);
+			} else {
+				const fbKey = `${formatted.ts_ms ?? 0}|${fingerprint}`;
+				if (seenContextFallbackKeys.has(fbKey)) continue;
+				seenContextFallbackKeys.add(fbKey);
+			}
+			toSend.push(formatted);
+		}
+
+		if (toSend.length === 0) return;
+
+		let batch: VoiceContextUpdateMessage[] = [];
+		let batchChars = 0;
+		const flushBatch = () => {
+			if (batch.length === 0) return;
+			if (
+				contextUpdatesSent >= MAX_CONTEXT_UPDATES_PER_CALL ||
+				contextCharsSent + batchChars > MAX_CONTEXT_CHARS_PER_CALL
+			) {
+				batch = [];
+				batchChars = 0;
+				return;
+			}
+			contextUpdatesSent += 1;
+			contextCharsSent += batchChars;
+			activeClient.sendContextUpdate(batch, originKey);
+			batch = [];
+			batchChars = 0;
+		};
+
+		for (const item of toSend) {
+			const itemChars = item.role.length + item.text.length + 2;
+			if (
+				batch.length >= MAX_CONTEXT_BATCH_MESSAGES ||
+				(batch.length > 0 && batchChars + itemChars > MAX_CONTEXT_BATCH_CHARS)
+			) {
+				flushBatch();
+			}
+			batch.push(item);
+			batchChars += itemChars;
+		}
+		flushBatch();
 	};
 
 	const flushOriginRoomReplies = () => {
@@ -1029,19 +1170,19 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		if (!room) return;
 		const msgs = options.getRoomMessages?.(room);
 		if (msgs) {
-			relayActiveRoomReplies(room, msgs);
+			relayActiveRoomMessages(room, msgs);
 		}
 		const originKey = roomKey(room);
 		const originInfo = currentRooms().find(
 			(r) => roomKey(r.room) === originKey,
 		);
 		if (originInfo?.last) {
-			relayActiveRoomReplies(originInfo.room, [originInfo.last]);
+			relayActiveRoomMessages(originInfo.room, [originInfo.last]);
 		}
 	};
 
 	const syncRoomMessages = (room: RoomRef, messages: ChatMessage[]) => {
-		relayActiveRoomReplies(room, messages);
+		relayActiveRoomMessages(room, messages);
 	};
 
 	const stopMessagesWatch = options.getRoomMessages
@@ -1049,13 +1190,18 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				() => {
 					const room = originRoomRef.value;
 					const list = room ? options.getRoomMessages?.(room) : undefined;
-					return list ? list.map((m) => m.id) : undefined;
+					return list
+						? list.map(
+								(m) =>
+									`${m.id}:${m.decision?.closed ?? ''}:${m.poll?.closed ?? ''}:${m.poll?.picked ?? ''}`,
+							)
+						: undefined;
 				},
 				() => {
 					const room = originRoomRef.value;
 					const list = room ? options.getRoomMessages?.(room) : undefined;
 					if (room && list) {
-						relayActiveRoomReplies(room, list);
+						relayActiveRoomMessages(room, list);
 					}
 				},
 				{ flush: 'sync' },
@@ -1083,7 +1229,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				const originKey = roomKey(activeOrigin);
 				const originInfo = rooms.find((r) => roomKey(r.room) === originKey);
 				if (originInfo?.last) {
-					relayActiveRoomReplies(originInfo.room, [originInfo.last], rooms);
+					relayActiveRoomMessages(originInfo.room, [originInfo.last]);
 				}
 			}
 		}
@@ -1099,6 +1245,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 
 	const dispose = async () => {
 		stopMessagesWatch?.();
+		emitCallSummaryOnce(null, callGen, originRoomRef.value);
 		endingCallGen = 0;
 		callGen += 1;
 		stopDurationTimer();

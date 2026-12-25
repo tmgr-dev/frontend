@@ -15,11 +15,14 @@ import type {
 } from '../types';
 import type {
 	SessionEventKind,
+	VoiceActionCard,
 	VoiceActionRef,
 	VoiceCallContext,
 	VoiceCallContextMessage,
 	VoiceCallContextSession,
 	VoiceCallSummary,
+	VoiceContextUpdateMessage,
+	VoiceTranscriptItem,
 } from './types';
 
 export interface VoiceToolBridgeDeps {
@@ -432,8 +435,115 @@ export function detectSessionTransitions(
 }
 
 const MAX_CONTEXT_MESSAGES = 20;
-const MAX_CONTEXT_MESSAGE_CHARS = 600;
+export const VOICE_CONTEXT_MESSAGE_MAX_CHARS = 600;
+const MAX_CONTEXT_MESSAGE_CHARS = VOICE_CONTEXT_MESSAGE_MAX_CHARS;
 const MAX_CONTEXT_SESSIONS = 25;
+
+const VOICE_CALL_SELF_ID_PREFIXES = [
+	'vc-summary-',
+	'vc-note-',
+	'vc-tool-',
+	'vc-act-',
+];
+
+const collapseContextText = (raw: string, maxChars: number): string => {
+	const cleaned = raw.replace(/\s+/g, ' ').trim();
+	if (!cleaned) return '';
+	if (cleaned.length <= maxChars) return cleaned;
+	return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+};
+
+export function formatChatMessageForVoiceContext(
+	msg: ChatMessage,
+	maxChars = VOICE_CONTEXT_MESSAGE_MAX_CHARS,
+): VoiceContextUpdateMessage | null {
+	if (msg.author.kind === 'system' || msg.author.id === 'voice-call') {
+		return null;
+	}
+	if (
+		msg.id &&
+		VOICE_CALL_SELF_ID_PREFIXES.some((prefix) => msg.id.startsWith(prefix))
+	) {
+		return null;
+	}
+
+	let role: VoiceContextUpdateMessage['role'] = isOwnerMessage(msg)
+		? 'user'
+		: 'assistant';
+	let rawText = msg.body_md?.trim() ?? '';
+
+	if (msg.kind === 'decision' || msg.decision) {
+		role = 'decision';
+		const parts: string[] = [];
+		if (msg.decision?.permit) {
+			const p = msg.decision.permit;
+			parts.push(
+				`Permission (${p.tool}): ${p.text}${p.path ? ` [${p.path}]` : ''}`,
+			);
+		} else if (msg.decision?.spawn) {
+			parts.push(`Spawn request: ${msg.decision.spawn.summary}`);
+		} else if (rawText) {
+			parts.push(rawText);
+		}
+		if (msg.decision?.closed) {
+			parts.push(`status: ${msg.decision.closed}`);
+		}
+		rawText = parts.join(' — ');
+	} else if (msg.poll) {
+		role = 'decision';
+		const qText =
+			msg.poll.questions
+				?.map((q) => q.question || q.header)
+				.filter(Boolean)
+				.join('; ') || rawText;
+		const statusParts: string[] = [];
+		if (msg.poll.picked) statusParts.push(`picked: ${msg.poll.picked}`);
+		if (msg.poll.closed) statusParts.push(`closed: ${msg.poll.closed}`);
+		rawText = [
+			qText ? `Poll: ${qText}` : 'Poll',
+			statusParts.length > 0 ? `(${statusParts.join(', ')})` : '',
+		]
+			.filter(Boolean)
+			.join(' ');
+	} else if (msg.artifact) {
+		role = 'tool';
+		const detail = msg.artifact.summary || rawText;
+		rawText = `Artifact ${msg.artifact.action} ${msg.artifact.name}${detail ? `: ${detail}` : ''}`;
+	}
+
+	const text = collapseContextText(rawText, maxChars);
+	if (!text) return null;
+
+	return {
+		...(msg.id ? { id: msg.id } : {}),
+		role,
+		text,
+		...(typeof msg.ts_ms === 'number' && Number.isFinite(msg.ts_ms)
+			? { ts_ms: msg.ts_ms }
+			: {}),
+	};
+}
+
+export function buildFallbackCallSummary(params: {
+	callId: string;
+	durationSec: number;
+	transcript: VoiceTranscriptItem[];
+	actions: VoiceActionCard[];
+}): VoiceCallSummary | null {
+	const turns = params.transcript
+		.map((t) => ({ role: t.role, text: t.text.trim() }))
+		.filter((t) => t.text.length > 0);
+	if (turns.length === 0) {
+		return null;
+	}
+	return {
+		call_id: params.callId || 'call',
+		duration_sec: Math.max(0, Math.round(params.durationSec)),
+		transcript: turns,
+		actions: [...(params.actions ?? [])],
+		summary_md: '',
+	};
+}
 
 export function buildVoiceCallContext(params: {
 	activeRoom?: RoomInfo | null;

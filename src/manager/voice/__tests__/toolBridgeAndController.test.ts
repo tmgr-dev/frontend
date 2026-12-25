@@ -1034,7 +1034,7 @@ describe('createVoiceCallController', () => {
 		expect(ctrl.state.phase).toBe('idle');
 	});
 
-	it('relays new non-owner / non-voice-call replies in the active call room up to 1450 chars, deduplicated by message id', async () => {
+	it('streams live chat context.update frames for user, assistant, decision, and artifact messages with deduplication and truncation', async () => {
 		let handlers: VoiceTransportHandlers | null = null;
 		const sent: Array<Record<string, unknown>> = [];
 		const transport: VoiceCallTransport = {
@@ -1081,6 +1081,25 @@ describe('createVoiceCallController', () => {
 					kind: 'text',
 					body_md: 'Pre-call message should not be relayed',
 				},
+				{
+					v: 1,
+					id: 'm_pre_decision',
+					room: room.room,
+					author: { kind: 'manager', id: 'mgr' },
+					ts_ms: 1050,
+					kind: 'decision',
+					body_md: '',
+					decision: {
+						card_id: 'c1',
+						permit: {
+							session: 'sess-1',
+							agent: 'claude',
+							tool: 'Bash',
+							text: 'Run migrations',
+							exp_ms: 99999,
+						},
+					},
+				},
 			],
 		});
 
@@ -1098,7 +1117,7 @@ describe('createVoiceCallController', () => {
 
 		await ctrl.startCall({ callId: 'vc_relay', originRoom: room.room });
 
-		// Reply arriving while still connecting (before call.ready) must be flushed on connect
+		// Message arriving while still connecting (before call.ready) must be flushed on connect
 		messagesByRoom['session:mac:sess-1'].push({
 			v: 1,
 			id: 'm_during_connecting',
@@ -1119,9 +1138,9 @@ describe('createVoiceCallController', () => {
 			} satisfies ServerWireMessage),
 		);
 
-		const longReply = 'A'.repeat(1600);
+		const longReply = 'A'.repeat(900);
 		// Reactive update with: equal-timestamp pre-call history prepended before baseline,
-		// owner message, voice-call note, system message, and valid agent reply
+		// resolved baseline decision, owner message, voice-call note, system message, and long agent reply
 		messagesByRoom['session:mac:sess-1'] = [
 			{
 				v: 1,
@@ -1132,7 +1151,15 @@ describe('createVoiceCallController', () => {
 				kind: 'text',
 				body_md: 'Equal-timestamp pre-call history from loadOlder',
 			},
-			...messagesByRoom['session:mac:sess-1'],
+			messagesByRoom['session:mac:sess-1'][0],
+			{
+				...messagesByRoom['session:mac:sess-1'][1],
+				decision: {
+					...messagesByRoom['session:mac:sess-1'][1].decision!,
+					closed: 'approved',
+				},
+			},
+			...messagesByRoom['session:mac:sess-1'].slice(2),
 			{
 				v: 1,
 				id: 'm_owner',
@@ -1140,11 +1167,11 @@ describe('createVoiceCallController', () => {
 				author: { kind: 'owner', id: 'owner' },
 				ts_ms: 2000,
 				kind: 'text',
-				body_md: 'Owner prompt',
+				body_md: 'Owner typed message',
 			},
 			{
 				v: 1,
-				id: 'm_voice_note',
+				id: 'vc-summary-vc_relay',
 				room: room.room,
 				author: { kind: 'manager', id: 'voice-call' },
 				ts_ms: 2100,
@@ -1171,7 +1198,7 @@ describe('createVoiceCallController', () => {
 			},
 		];
 
-		// In-place push (without replacing array reference) also triggers relay, even with clock skew
+		// In-place push (without replacing array reference) also triggers context.update
 		messagesByRoom['session:mac:sess-1'].push({
 			v: 1,
 			id: 'm_pushed_reply',
@@ -1182,7 +1209,7 @@ describe('createVoiceCallController', () => {
 			body_md: 'In-place pushed reply',
 		});
 
-		// Re-syncing the same reply via syncRoomMessages and syncRooms must not duplicate
+		// Re-syncing the same messages via syncRoomMessages and syncRooms must not duplicate
 		ctrl.syncRoomMessages(room.room, messagesByRoom['session:mac:sess-1']);
 		ctrl.syncRooms([
 			{
@@ -1208,31 +1235,151 @@ describe('createVoiceCallController', () => {
 
 		await new Promise((r) => setTimeout(r, 0));
 
-		const sessionEvents = sent.filter((m) => m.type === 'session.event');
-		expect(sessionEvents).toHaveLength(3);
-		expect(sessionEvents[0]).toEqual({
-			type: 'session.event',
-			session_id: 'sess-1',
-			name: 'API Refactor',
-			event: 'completed',
-			summary: 'Arrived while connecting',
+		// Must NOT send unsolicited session.event for chat messages
+		expect(sent.filter((m) => m.type === 'session.event')).toHaveLength(0);
+
+		const contextUpdates = sent.filter((m) => m.type === 'context.update');
+		const allMessages = contextUpdates.flatMap(
+			(u) =>
+				(u.messages as Array<{
+					id?: string;
+					role: string;
+					text: string;
+					ts_ms?: number;
+				}>) ?? [],
+		);
+		expect(allMessages.map((m) => m.id)).toEqual([
+			'm_during_connecting',
+			'm_pre_decision',
+			'm_owner',
+			'm_agent_reply',
+			'm_pushed_reply',
+		]);
+		expect(allMessages[0]).toMatchObject({
+			id: 'm_during_connecting',
+			role: 'assistant',
+			text: 'Arrived while connecting',
 		});
-		expect(sessionEvents[1]).toEqual({
-			type: 'session.event',
-			session_id: 'sess-1',
-			name: 'API Refactor',
-			event: 'completed',
-			summary: 'A'.repeat(1450),
+		expect(allMessages[1]).toMatchObject({
+			id: 'm_pre_decision',
+			role: 'decision',
 		});
-		expect(sessionEvents[2]).toEqual({
-			type: 'session.event',
-			session_id: 'sess-1',
-			name: 'API Refactor',
-			event: 'completed',
-			summary: 'In-place pushed reply',
+		expect(allMessages[1].text).toContain('Run migrations');
+		expect(allMessages[1].text).toContain('status: approved');
+		expect(allMessages[2]).toMatchObject({
+			id: 'm_owner',
+			role: 'user',
+			text: 'Owner typed message',
+		});
+		expect(allMessages[3]).toMatchObject({
+			id: 'm_agent_reply',
+			role: 'assistant',
+			text: `${'A'.repeat(599)}…`,
+		});
+		expect(allMessages[4]).toMatchObject({
+			id: 'm_pushed_reply',
+			role: 'assistant',
+			text: 'In-place pushed reply',
 		});
 
 		await ctrl.dispose();
+	});
+
+	it('writes a local recap to chat on hangup timeout, disconnect, or unmount only when >= 1 real spoken turn occurred and never double-posts', async () => {
+		const transportHandlers: VoiceTransportHandlers[] = [];
+		const makeTransport = (): VoiceCallTransport => ({
+			connect: async (h) => {
+				transportHandlers.push(h);
+			},
+			send: async () => undefined,
+			close: async () => undefined,
+		});
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		const room = makeRoom({
+			room: { kind: 'session', machine: 'mac', session: 'sess-recap' },
+			title: 'Recap Room',
+		});
+		const summaries: Array<{ callId: string; md: string }> = [];
+		const ctrl = createVoiceCallController({
+			createTransport: makeTransport,
+			audioEngine: fakeAudio,
+			getRooms: () => [room],
+			onSummary: (summary, md) =>
+				summaries.push({ callId: summary.call_id, md }),
+		});
+
+		// Call 1: 0 spoken turns and 0 actions -> empty server call.summary is suppressed
+		await ctrl.startCall({ callId: 'vc_empty', originRoom: room.room });
+		transportHandlers[0].onMessage(
+			JSON.stringify({
+				type: 'call.ready',
+				call_id: 'vc_empty',
+				provider: 'openai',
+				sample_rate: 24000,
+				server_time_ms: 1,
+			} satisfies ServerWireMessage),
+		);
+		transportHandlers[0].onMessage(
+			JSON.stringify({
+				type: 'call.summary',
+				call_id: 'vc_empty',
+				duration_sec: 2,
+				transcript: [],
+				actions: [],
+				summary_md: '### Voice check-in in Recap Room',
+			} satisfies ServerWireMessage),
+		);
+		await ctrl.endCall();
+		expect(summaries).toHaveLength(0);
+
+		// Call 2: spoken turns collected, then unmount (dispose) without server call.summary -> local recap written once
+		await ctrl.startCall({ callId: 'vc_local_recap', originRoom: room.room });
+		transportHandlers[1].onMessage(
+			JSON.stringify({
+				type: 'call.ready',
+				call_id: 'vc_local_recap',
+				provider: 'openai',
+				sample_rate: 24000,
+				server_time_ms: 1,
+			} satisfies ServerWireMessage),
+		);
+		transportHandlers[1].onMessage(
+			JSON.stringify({
+				type: 'transcript.delta',
+				role: 'user',
+				item_id: 'u1',
+				text: 'Deploy after tests pass',
+				final: true,
+			} satisfies ServerWireMessage),
+		);
+		transportHandlers[1].onMessage(
+			JSON.stringify({
+				type: 'transcript.delta',
+				role: 'assistant',
+				item_id: 'a1',
+				text: 'Got it, waiting for green CI.',
+				final: true,
+			} satisfies ServerWireMessage),
+		);
+
+		await ctrl.dispose();
+		// Second dispose or late call.summary must NOT double-post
+		await ctrl.dispose();
+		expect(summaries).toHaveLength(1);
+		expect(summaries[0].callId).toBe('vc_local_recap');
+		expect(summaries[0].md).toContain('Deploy after tests pass');
+		expect(summaries[0].md).toContain('Got it, waiting for green CI.');
 	});
 
 	it('send_to_session "current" inside controller always resolves to active call originRoom, ignoring injected toolDeps.activeRoom', async () => {

@@ -13,6 +13,7 @@ import type {
 	VoiceCallContext,
 	VoiceCallPhase,
 	VoiceCallSummary,
+	VoiceContextUpdateMessage,
 } from './types';
 
 export interface VoiceTransportHandlers {
@@ -523,6 +524,18 @@ export class VoiceCallClient {
 			name,
 			event,
 			summary,
+		});
+	}
+
+	sendContextUpdate(
+		messages: VoiceContextUpdateMessage[],
+		roomId?: string,
+	): void {
+		if (messages.length === 0) return;
+		this.sendReliable({
+			type: 'context.update',
+			...(roomId ? { room_id: roomId } : {}),
+			messages,
 		});
 	}
 
