@@ -302,7 +302,7 @@ impl Session {
   }
 
   pub fn system_silent(&self) -> bool {
-    self.elapsed_ms() > SILENT_AFTER_MS && (!self.capture.system_active() || self.shared.quiet())
+    self.elapsed_ms() > SILENT_AFTER_MS && self.shared.quiet()
   }
 
   pub fn track_error(&self) -> Option<String> {
@@ -504,6 +504,38 @@ mod tests {
     let tmp = tempfile::tempdir().unwrap();
     let (s, sink) = start(tmp.path());
     sink(Channel::System, 0, &[10; 100]);
+    assert!(!s.system_silent());
+    assert!(!s.stop().unwrap().system_silent);
+  }
+
+  #[test]
+  fn system_silent_is_false_when_system_peak_reached_threshold_even_if_tap_is_inactive() {
+    struct InactiveTap;
+    impl CaptureSession for InactiveTap {
+      fn levels(&self) -> Levels {
+        Levels::default()
+      }
+      fn system_active(&self) -> bool {
+        false
+      }
+      fn stop(self: Box<Self>) {}
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let slot: Slot = Arc::default();
+    let starter = {
+      let slot = slot.clone();
+      move |sink: ChunkSink| -> Result<Box<dyn CaptureSession>, CaptureError> {
+        *slot.lock().unwrap() = Some(sink);
+        Ok(Box::new(InactiveTap))
+      }
+    };
+    let mut s = Session::start(tmp.path(), None, &starter, GB).unwrap();
+    let sink = slot.lock().unwrap().clone().unwrap();
+    s.started = Instant::now() - std::time::Duration::from_millis(SILENT_AFTER_MS + 1000);
+    assert!(s.system_silent());
+
+    sink(Channel::System, 0, &[2000; 160]);
     assert!(!s.system_silent());
     assert!(!s.stop().unwrap().system_silent);
   }
