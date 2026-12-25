@@ -103,6 +103,8 @@ probes!(
   recorder_process,
   recorder_process_cancel,
   recorder_set_consent,
+  recorder_hotkey_get,
+  recorder_hotkey_set,
   recorder_overlay_stop,
   recorder_overlay_hide,
   recorder_overlay_resize,
@@ -369,7 +371,7 @@ fn the_recorder_overlay_window_reaches_only_what_it_needs() {
   ] {
     assert!(call("recorder-overlay", cmd).is_ok(), "{cmd} on the overlay");
   }
-  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest", "recorder_set_consent"] {
+  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest", "recorder_set_consent", "recorder_hotkey_get", "recorder_hotkey_set"] {
     assert!(call("recorder-overlay", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on the overlay");
   }
   for cmd in [

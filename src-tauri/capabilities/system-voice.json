@@ -13,6 +13,8 @@
 		"allow-system-voice-history-clear",
 		"allow-system-voice-set-in-app-voice-active",
 		"allow-system-voice-retry-last",
-		"allow-system-voice-action-result"
+		"allow-system-voice-action-result",
+		"allow-recorder-hotkey-get",
+		"allow-recorder-hotkey-set"
 	]
 }

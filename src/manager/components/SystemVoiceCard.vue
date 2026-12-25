@@ -218,6 +218,55 @@
 			<p class="hint">{{ $t('manager.systemVoice.actionExamplesHint') }}</p>
 		</div>
 
+		<div class="svc-action-section svc-meeting-section">
+			<p class="svc-label">{{ $t('manager.systemVoice.meetingTitle') }}</p>
+			<p class="hint">{{ $t('manager.systemVoice.meetingIntro') }}</p>
+
+			<label class="vt-row">
+				<input
+					class="svc-meeting-enabled"
+					type="checkbox"
+					:checked="meetingHotkeyEnabled"
+					@change="onMeetingHotkeyToggle"
+				/>
+				<span>{{ $t('manager.systemVoice.meetingEnable') }}</span>
+			</label>
+
+			<label class="vt-row svc-hotkey-row">
+				<span>{{ $t('manager.systemVoice.meetingHotkey') }}</span>
+				<input
+					class="svc-meeting-hotkey"
+					type="text"
+					readonly
+					:value="meetingHotkey"
+					:placeholder="$t('manager.systemVoice.hotkeyCapture')"
+					@keydown="onMeetingHotkeyKey"
+				/>
+			</label>
+			<p
+				v-if="meetingHotkeyProblem"
+				class="hint svc-meeting-hotkey-problem"
+				role="alert"
+			>
+				{{
+					$t(
+						meetingHotkeyProblem === 'collision'
+							? 'manager.systemVoice.meetingHotkeyCollision'
+							: meetingHotkeyProblem === 'reserved'
+								? 'manager.systemVoice.hotkeyReserved'
+								: 'manager.systemVoice.hotkeyNeedsModifier',
+					)
+				}}
+			</p>
+			<p v-if="meetingHotkeyError" class="mgr-error" role="alert">
+				{{
+					$t('manager.systemVoice.hotkeyError', {
+						error: meetingHotkeyError,
+					})
+				}}
+			</p>
+		</div>
+
 		<label class="vt-row">
 			<input
 				class="svc-switch"
@@ -381,8 +430,18 @@
 		type SystemVoiceStatus,
 		type TriggerMode,
 	} from '../stt/systemVoice';
+	import { invoke } from '@tauri-apps/api/core';
 	import { sttModels } from '../stt/talkMode';
 	import SystemVoiceWizard from './SystemVoiceWizard.vue';
+
+	interface RecorderHotkeyStatus {
+		enabled: boolean;
+		hotkey: string;
+		ok: boolean;
+		error?: string | null;
+	}
+
+	const DEFAULT_MEETING_HOTKEY = 'Control+Shift+M';
 
 	const POLL_MS = 1000;
 	const RESTART_HINT_POLLS = 3;
@@ -418,6 +477,11 @@
 				saveError: null as string | null,
 				hotkeyProblem: null as 'needs-modifier' | 'reserved' | null,
 				actionHotkeyProblem: null as
+					'needs-modifier' | 'reserved' | 'collision' | null,
+				meetingHotkeyEnabled: true,
+				meetingHotkey: DEFAULT_MEETING_HOTKEY,
+				meetingHotkeyError: null as string | null,
+				meetingHotkeyProblem: null as
 					'needs-modifier' | 'reserved' | 'collision' | null,
 				accessibilityPolls: null as number | null,
 				pollTimer: null as ReturnType<typeof setInterval> | null,
@@ -474,6 +538,7 @@
 		async mounted() {
 			if (!isDesktopApp()) return;
 			await this.refresh();
+			void this.refreshMeetingHotkey();
 			this.devices = await listSystemVoiceInputDevices().catch(() => []);
 			this.unlisten = await subscribeSystemVoiceState((next) => {
 				this.status = next;
@@ -551,6 +616,58 @@
 				}
 				this.actionHotkeyProblem = null;
 				void this.save({ actionHotkey: accelerator });
+			},
+			async refreshMeetingHotkey(): Promise<void> {
+				try {
+					const st = await invoke<RecorderHotkeyStatus>('recorder_hotkey_get');
+					this.meetingHotkeyEnabled = st.enabled;
+					if (st.hotkey) this.meetingHotkey = st.hotkey;
+					this.meetingHotkeyError = st.error ?? null;
+				} catch {
+					return;
+				}
+			},
+			async saveMeetingHotkey(enabled: boolean, hotkey: string): Promise<void> {
+				this.meetingHotkeyError = null;
+				try {
+					const st = await invoke<RecorderHotkeyStatus>('recorder_hotkey_set', {
+						enabled,
+						hotkey,
+					});
+					this.meetingHotkeyEnabled = st.enabled;
+					this.meetingHotkey = st.hotkey || hotkey;
+					this.meetingHotkeyError = st.error ?? null;
+				} catch (e) {
+					this.meetingHotkeyError = String(e);
+				}
+			},
+			onMeetingHotkeyToggle(event: Event): void {
+				const checked = (event.target as HTMLInputElement).checked;
+				this.meetingHotkeyEnabled = checked;
+				this.meetingHotkeyProblem = null;
+				void this.saveMeetingHotkey(checked, this.meetingHotkey);
+			},
+			onMeetingHotkeyKey(event: KeyboardEvent): void {
+				const accelerator = eventToAccelerator(event);
+				if (!accelerator) return;
+				event.preventDefault();
+				const problem = validateAccelerator(accelerator);
+				if (problem) {
+					this.meetingHotkeyProblem = problem;
+					return;
+				}
+				const norm = accelerator.toLowerCase();
+				const dictation = this.systemVoice.settings.hotkey.trim().toLowerCase();
+				const inbox = this.systemVoice.settings.actionHotkey
+					.trim()
+					.toLowerCase();
+				if (norm === dictation || norm === inbox) {
+					this.meetingHotkeyProblem = 'collision';
+					return;
+				}
+				this.meetingHotkeyProblem = null;
+				this.meetingHotkey = accelerator;
+				void this.saveMeetingHotkey(this.meetingHotkeyEnabled, accelerator);
 			},
 			onActionDefaultPage(event: Event): void {
 				const value = (event.target as HTMLInputElement).value.trim();

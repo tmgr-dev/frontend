@@ -1,16 +1,19 @@
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewWindow, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::recorder;
 
 pub const LABEL: &str = "recorder-overlay";
 pub const TRAY_TOGGLE_ID: &str = "recorder-toggle";
 pub const TRAY_MUTE_ID: &str = "recorder-mute";
+pub const DEFAULT_HOTKEY_START: &str = "Control+Shift+M";
 const VISIBLE_EVENT: &str = "recorder-overlay://visible";
 const EXPANDED_EVENT: &str = "recorder-overlay://expanded";
 const OPEN_MEETINGS_EVENT: &str = "recorder://open-meetings";
@@ -24,14 +27,99 @@ const TICK: Duration = Duration::from_secs(1);
 
 pub type Rect = (i32, i32, i32, i32);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+  true
+}
+
+fn default_shortcut_start() -> String {
+  DEFAULT_HOTKEY_START.to_owned()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
   pub x: Option<i32>,
   pub y: Option<i32>,
+  #[serde(default = "default_true")]
+  pub hotkey_enabled: bool,
+  #[serde(default = "default_shortcut_start")]
   pub shortcut_start: String,
   pub shortcut_mute: String,
   pub consent: bool,
+}
+
+impl Default for Settings {
+  fn default() -> Self {
+    Self {
+      x: None,
+      y: None,
+      hotkey_enabled: true,
+      shortcut_start: default_shortcut_start(),
+      shortcut_mute: String::new(),
+      consent: false,
+    }
+  }
+}
+
+const RESERVED_HOTKEYS: &[(Modifiers, Code)] = &[
+  (Modifiers::SUPER, Code::Space),
+  (Modifiers::SUPER, Code::Tab),
+  (Modifiers::CONTROL, Code::Space),
+  (Modifiers::SUPER.union(Modifiers::ALT), Code::Space),
+  (Modifiers::SUPER.union(Modifiers::CONTROL), Code::Space),
+  (Modifiers::CONTROL.union(Modifiers::ALT), Code::Space),
+  (Modifiers::SUPER.union(Modifiers::SHIFT), Code::Tab),
+  (Modifiers::SUPER.union(Modifiers::CONTROL), Code::KeyQ),
+  (Modifiers::SUPER, Code::KeyQ),
+  (Modifiers::SUPER, Code::KeyW),
+  (Modifiers::SUPER, Code::KeyH),
+  (Modifiers::SUPER, Code::KeyM),
+  (Modifiers::SUPER, Code::KeyC),
+  (Modifiers::SUPER, Code::KeyV),
+  (Modifiers::SUPER, Code::KeyX),
+  (Modifiers::SUPER, Code::KeyZ),
+  (Modifiers::SUPER, Code::KeyA),
+  (Modifiers::SUPER.union(Modifiers::SHIFT), Code::Digit3),
+  (Modifiers::SUPER.union(Modifiers::SHIFT), Code::Digit4),
+  (Modifiers::SUPER.union(Modifiers::SHIFT), Code::Digit5),
+];
+
+pub fn validate_hotkey(accelerator: &str) -> Result<Shortcut, String> {
+  let shortcut = Shortcut::from_str(accelerator.trim()).map_err(|e| format!("Invalid hotkey: {e}"))?;
+  if !shortcut.mods.intersects(Modifiers::SUPER | Modifiers::CONTROL) {
+    return Err("The hotkey must include Command or Control".to_owned());
+  }
+  if RESERVED_HOTKEYS.iter().any(|&(mods, key)| shortcut.mods == mods && shortcut.key == key) {
+    return Err("This combination is reserved by the OS, choose another hotkey".to_owned());
+  }
+  Ok(shortcut)
+}
+
+pub fn hotkeys_collide(first: &str, second: &str) -> bool {
+  match (Shortcut::from_str(first.trim()), Shortcut::from_str(second.trim())) {
+    (Ok(a), Ok(b)) => a == b,
+    _ => false,
+  }
+}
+
+pub fn check_hotkey_collision(accelerator: &str, dictation_hotkey: &str, voice_inbox_hotkey: &str) -> Result<(), String> {
+  if !dictation_hotkey.trim().is_empty() && hotkeys_collide(accelerator, dictation_hotkey) {
+    return Err("Hotkey conflicts with the Dictation hotkey".to_owned());
+  }
+  if !voice_inbox_hotkey.trim().is_empty() && hotkeys_collide(accelerator, voice_inbox_hotkey) {
+    return Err("Hotkey conflicts with the Voice Inbox hotkey".to_owned());
+  }
+  Ok(())
+}
+
+fn read_system_voice_hotkeys(dir: &Path) -> (String, String) {
+  let defaults = crate::system_voice::SystemVoiceSettings::default();
+  let path = dir.join("system-voice.json");
+  let loaded = std::fs::read(&path)
+    .ok()
+    .and_then(|bytes| serde_json::from_slice::<crate::system_voice::SystemVoiceSettings>(&bytes).ok())
+    .unwrap_or(defaults);
+  (loaded.hotkey, loaded.action_hotkey)
 }
 
 static CONSENT: AtomicBool = AtomicBool::new(false);
@@ -48,6 +136,8 @@ pub struct OverlayState {
   generation: AtomicU64,
   collapsed: AtomicBool,
   visible: AtomicBool,
+  registered_start: Mutex<Option<Shortcut>>,
+  hotkey_error: Mutex<Option<String>>,
 }
 
 impl Default for OverlayState {
@@ -56,8 +146,19 @@ impl Default for OverlayState {
       generation: AtomicU64::new(0),
       collapsed: AtomicBool::new(true),
       visible: AtomicBool::new(false),
+      registered_start: Mutex::new(None),
+      hotkey_error: Mutex::new(None),
     }
   }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecorderHotkeyStatus {
+  pub enabled: bool,
+  pub hotkey: String,
+  pub ok: bool,
+  pub error: Option<String>,
 }
 
 pub fn parse_settings(text: &str) -> Settings {
@@ -251,21 +352,86 @@ pub fn on_tray_item<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
   true
 }
 
-fn register_shortcuts<R: Runtime>(app: &AppHandle<R>, settings: &Settings) {
-  let start: fn(&AppHandle<R>) = start_stop::<R>;
-  let mute: fn(&AppHandle<R>) = toggle_mute::<R>;
-  for (keys, action) in [(&settings.shortcut_start, start), (&settings.shortcut_mute, mute)] {
-    let keys = keys.trim();
-    if keys.is_empty() {
-      continue;
+fn apply_start_hotkey<R: Runtime>(app: &AppHandle<R>, enabled: bool, accelerator: &str) -> RecorderHotkeyStatus {
+  let hotkey = accelerator.trim().to_owned();
+  if let Some(state) = app.try_state::<OverlayState>() {
+    if let Some(prev) = state.registered_start.lock().unwrap_or_else(|e| e.into_inner()).take() {
+      let _ = app.global_shortcut().unregister(prev);
     }
-    let result = app.global_shortcut().on_shortcut(keys, move |app, _, event| {
+    *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+  }
+
+  if !enabled || hotkey.is_empty() {
+    return RecorderHotkeyStatus {
+      enabled,
+      hotkey,
+      ok: true,
+      error: None,
+    };
+  }
+
+  let (dictation, voice_inbox) = dir(app)
+    .map(|d| read_system_voice_hotkeys(&d))
+    .unwrap_or_else(|| {
+      let d = crate::system_voice::SystemVoiceSettings::default();
+      (d.hotkey, d.action_hotkey)
+    });
+
+  let reg_result = validate_hotkey(&hotkey)
+    .and_then(|shortcut| {
+      check_hotkey_collision(&hotkey, &dictation, &voice_inbox)?;
+      Ok(shortcut)
+    })
+    .and_then(|shortcut| {
+      app
+        .global_shortcut()
+        .on_shortcut(shortcut, move |app, _, event| {
+          if event.state == ShortcutState::Pressed {
+            start_stop(app);
+          }
+        })
+        .map(|()| shortcut)
+        .map_err(|e| format!("Hotkey unavailable: {e}"))
+    });
+
+  match reg_result {
+    Ok(shortcut) => {
+      if let Some(state) = app.try_state::<OverlayState>() {
+        *state.registered_start.lock().unwrap_or_else(|e| e.into_inner()) = Some(shortcut);
+      }
+      RecorderHotkeyStatus {
+        enabled,
+        hotkey,
+        ok: true,
+        error: None,
+      }
+    }
+    Err(error) => {
+      log::warn!("[recorder-overlay] start hotkey {hotkey} not registered: {error}");
+      if let Some(state) = app.try_state::<OverlayState>() {
+        *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.clone());
+      }
+      RecorderHotkeyStatus {
+        enabled,
+        hotkey,
+        ok: false,
+        error: Some(error),
+      }
+    }
+  }
+}
+
+fn register_shortcuts<R: Runtime>(app: &AppHandle<R>, settings: &Settings) {
+  let _ = apply_start_hotkey(app, settings.hotkey_enabled, &settings.shortcut_start);
+  let mute_keys = settings.shortcut_mute.trim();
+  if !mute_keys.is_empty() {
+    let result = app.global_shortcut().on_shortcut(mute_keys, move |app, _, event| {
       if event.state == ShortcutState::Pressed {
-        action(app);
+        toggle_mute(app);
       }
     });
     if let Err(error) = result {
-      log::warn!("[recorder-overlay] shortcut {keys} not registered: {error}");
+      log::warn!("[recorder-overlay] shortcut {mute_keys} not registered: {error}");
     }
   }
 }
@@ -348,6 +514,42 @@ pub fn recorder_set_consent<R: Runtime>(app: AppHandle<R>, consent: bool) -> Res
   CONSENT.store(consent, Ordering::SeqCst);
   crate::tray::refresh_recorder_items(&app);
   Ok(())
+}
+
+#[tauri::command]
+pub fn recorder_hotkey_get<R: Runtime>(app: AppHandle<R>) -> RecorderHotkeyStatus {
+  let settings = dir(&app).map(|d| load(&d)).unwrap_or_default();
+  let error = app
+    .try_state::<OverlayState>()
+    .and_then(|s| s.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()).clone());
+  RecorderHotkeyStatus {
+    enabled: settings.hotkey_enabled,
+    hotkey: settings.shortcut_start,
+    ok: error.is_none(),
+    error,
+  }
+}
+
+#[tauri::command]
+pub fn recorder_hotkey_set<R: Runtime>(
+  app: AppHandle<R>,
+  enabled: bool,
+  hotkey: String,
+) -> Result<RecorderHotkeyStatus, String> {
+  let dir = dir(&app).ok_or("app data directory is unavailable")?;
+  let trimmed = hotkey.trim().to_owned();
+  if enabled && !trimmed.is_empty() {
+    validate_hotkey(&trimmed)?;
+    let (dictation, voice_inbox) = read_system_voice_hotkeys(&dir);
+    check_hotkey_collision(&trimmed, &dictation, &voice_inbox)?;
+  }
+  let mut settings = load(&dir);
+  settings.hotkey_enabled = enabled;
+  if !trimmed.is_empty() {
+    settings.shortcut_start = trimmed;
+  }
+  save(&dir, &settings)?;
+  Ok(apply_start_hotkey(&app, settings.hotkey_enabled, &settings.shortcut_start))
 }
 
 #[tauri::command]
@@ -540,13 +742,47 @@ mod tests {
   }
 
   #[test]
-  fn settings_default_to_no_position_and_no_shortcuts() {
+  fn settings_default_to_no_position_and_default_start_hotkey() {
     let s = parse_settings("");
     assert_eq!(s, Settings::default());
+    assert!(s.hotkey_enabled);
+    assert_eq!(s.shortcut_start, DEFAULT_HOTKEY_START);
     assert_eq!(parse_settings("{not json"), Settings::default());
     let s = parse_settings(r#"{"x":10,"y":20,"shortcut_mute":"Alt+M","extra":1}"#);
     assert_eq!((s.x, s.y), (Some(10), Some(20)));
-    assert_eq!((s.shortcut_start.as_str(), s.shortcut_mute.as_str()), ("", "Alt+M"));
+    assert!(s.hotkey_enabled);
+    assert_eq!((s.shortcut_start.as_str(), s.shortcut_mute.as_str()), (DEFAULT_HOTKEY_START, "Alt+M"));
+  }
+
+  #[test]
+  fn default_start_hotkey_is_valid_and_distinct_from_voice_hotkeys() {
+    assert!(validate_hotkey(DEFAULT_HOTKEY_START).is_ok());
+    let defaults = crate::system_voice::SystemVoiceSettings::default();
+    assert!(check_hotkey_collision(DEFAULT_HOTKEY_START, &defaults.hotkey, &defaults.action_hotkey).is_ok());
+  }
+
+  #[test]
+  fn hotkey_validation_rejects_missing_modifier_reserved_and_garbage() {
+    for bad in ["Alt+M", "Shift+M", "M", "F5"] {
+      assert!(validate_hotkey(bad).unwrap_err().contains("Command or Control"), "{bad}");
+    }
+    for reserved in ["Command+Space", "Control+Space", "Command+M", "Command+Q"] {
+      assert!(validate_hotkey(reserved).unwrap_err().contains("reserved"), "{reserved}");
+    }
+    for garbage in ["", "Control+", "Control+Bogus"] {
+      assert!(validate_hotkey(garbage).unwrap_err().starts_with("Invalid hotkey"), "{garbage}");
+    }
+  }
+
+  #[test]
+  fn hotkey_collision_detects_dictation_and_voice_inbox_across_aliases() {
+    assert!(check_hotkey_collision("Control+Shift+Space", "Control+Shift+Space", "Control+Shift+A")
+      .unwrap_err()
+      .contains("Dictation"));
+    assert!(check_hotkey_collision("  Ctrl+Shift+KeyA ", "Control+Shift+Space", "Control+Shift+A")
+      .unwrap_err()
+      .contains("Voice Inbox"));
+    assert!(check_hotkey_collision("Control+Shift+M", "Control+Shift+Space", "Control+Shift+A").is_ok());
   }
 
   #[test]

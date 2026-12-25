@@ -76,6 +76,8 @@ const APP_COMMANDS: &[&str] = &[
   "recorder_process",
   "recorder_process_cancel",
   "recorder_set_consent",
+  "recorder_hotkey_get",
+  "recorder_hotkey_set",
   "recorder_overlay_stop",
   "recorder_overlay_hide",
   "recorder_overlay_resize",
