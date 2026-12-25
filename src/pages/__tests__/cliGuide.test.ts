@@ -135,6 +135,7 @@ const POSITIONAL = new Set([
 	'runner unbind',
 	'time idle',
 	'time sync',
+	'transcribe',
 	'usage accounts remove',
 ]);
 
