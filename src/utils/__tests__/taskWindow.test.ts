@@ -50,6 +50,36 @@ describe('taskWindowTarget', () => {
 		).toBeNull();
 	});
 
+	it('uses inline workspace.code or workspace_code when workspaces are not loaded', () => {
+		expect(
+			taskWindowTarget(
+				{
+					id: 8,
+					title: 'Inline',
+					workspace_id: 42,
+					workspace: { id: 42, code: 'inline-ws' },
+				},
+				[],
+				null,
+			),
+		).toEqual({
+			taskId: 8,
+			workspaceCode: 'inline-ws',
+			title: 'Inline',
+		});
+		expect(
+			taskWindowTarget(
+				{ id: 9, title: 'Code', workspace_id: 42, workspace_code: 'raw-ws' },
+				[],
+				null,
+			),
+		).toEqual({
+			taskId: 9,
+			workspaceCode: 'raw-ws',
+			title: 'Code',
+		});
+	});
+
 	it('is null without an id or a workspace code', () => {
 		expect(taskWindowTarget({ title: 'x' }, workspaces, current)).toBeNull();
 		expect(taskWindowTarget({ id: 5 }, [], null)).toBeNull();

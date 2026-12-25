@@ -10,6 +10,8 @@ interface TaskLike {
 	id?: number | string | null;
 	title?: string | null;
 	workspace_id?: number | string | null;
+	workspace_code?: string | null;
+	workspace?: WorkspaceLike | null;
 }
 
 interface WorkspaceLike {
@@ -47,11 +49,18 @@ export const taskWindowTarget = (
 ): TaskWindowTarget | null => {
 	const taskId = Number(task?.id);
 	if (!task || !Number.isFinite(taskId) || taskId === 0) return null;
+	const taskWorkspaceId = task.workspace_id ?? task.workspace?.id;
+	const inlineCode =
+		(typeof task.workspace?.code === 'string' && task.workspace.code.trim()) ||
+		(typeof task.workspace_code === 'string' && task.workspace_code.trim()) ||
+		null;
 	const workspace =
 		(workspaces ?? []).find(
 			(w) =>
-				task.workspace_id != null && Number(w.id) === Number(task.workspace_id),
-		) ?? currentWorkspace;
+				taskWorkspaceId != null && Number(w.id) === Number(taskWorkspaceId),
+		) ??
+		(inlineCode ? { id: taskWorkspaceId, code: inlineCode } : null) ??
+		currentWorkspace;
 	if (!workspace?.code) return null;
 	return {
 		taskId,

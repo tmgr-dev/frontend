@@ -1,16 +1,29 @@
 /** @jest-environment jsdom */
 import { activeScreen } from '@/components/desktop/rail/activeScreen';
+import {
+	dockedSuspended,
+	RESTORE_DEBOUNCE_MS,
+} from '@/components/desktop/rail/dockedSuspend';
 import { i18n, setLocale } from '@/i18n';
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
-import { createApp, nextTick } from 'vue';
+import { createApp, nextTick, reactive, ref } from 'vue';
 
 const mockOpenTimerTask = jest.fn();
 const mockStop = jest.fn();
 const mockCommit = jest.fn();
+const mockSuspendDocked = jest.fn();
+const mockRoute = reactive({ fullPath: '/cloud/list' });
+let dropdownEmitOpen: ((open: boolean) => void) | null = null;
 
+jest.mock('vue-router', () => ({
+	useRoute: () => mockRoute,
+}));
+jest.mock('@/components/desktop/rail/suspendDocked', () => ({
+	suspendDocked: (...a: unknown[]) => mockSuspendDocked(...a),
+}));
 jest.mock('@/router', () => ({
 	__esModule: true,
 	default: { currentRoute: { value: { name: 'Notifications', params: {} } } },
@@ -36,7 +49,15 @@ jest.mock('@/components/ui/dropdown-menu', () => {
 		},
 	};
 	return {
-		DropdownMenu: passthrough,
+		DropdownMenu: {
+			props: { open: Boolean },
+			emits: ['update:open'],
+			setup(props: any, { emit, slots }: any) {
+				dropdownEmitOpen = (value: boolean) => emit('update:open', value);
+				return () =>
+					h('div', { 'data-open': String(props.open) }, slots.default?.());
+			},
+		},
 		DropdownMenuContent: passthrough,
 		DropdownMenuItem: {
 			render(this: any) {
@@ -83,21 +104,39 @@ const load = () => {
 };
 
 const NOW = 10_000;
+const mountedApps: Array<ReturnType<typeof createApp>> = [];
+
 const mount = async (tasks: unknown[], side = 'top') => {
 	const container = document.createElement('div');
 	document.body.appendChild(container);
-	createApp(load(), { tasks, side }).use(i18n).mount(container);
+	const app = createApp(load(), { tasks, side });
+	app.use(i18n).mount(container);
+	mountedApps.push(app);
 	await nextTick();
 	return container;
+};
+
+const flushTimersAndMicrotasks = async (ms = 0) => {
+	await nextTick();
+	for (let i = 0; i < 4; i++) await Promise.resolve();
+	if (ms > 0) jest.advanceTimersByTime(ms);
+	for (let i = 0; i < 6; i++) await Promise.resolve();
+	await nextTick();
 };
 
 beforeEach(async () => {
 	jest.useFakeTimers().setSystemTime(NOW * 1000);
 	jest.clearAllMocks();
+	mockSuspendDocked.mockResolvedValue(undefined);
+	dropdownEmitOpen = null;
+	dockedSuspended.value = false;
 	await setLocale('en', { persist: false });
 });
-afterEach(() => {
+afterEach(async () => {
+	while (mountedApps.length) mountedApps.pop()?.unmount();
+	await flushTimersAndMicrotasks(RESTORE_DEBOUNCE_MS + 50);
 	activeScreen.value = null;
+	dockedSuspended.value = false;
 	jest.useRealTimers();
 	document.body.innerHTML = '';
 });
@@ -153,4 +192,59 @@ test('selecting a task hands it to the routing decision with activeScreen', asyn
 		params: {},
 	});
 	expect(mockOpenTimerTask.mock.calls[0][4]).toBe('manager');
+});
+
+test('clicking a single active timer pill on a docked screen keeps it visible and routes with activeScreen', async () => {
+	activeScreen.value = 'manager';
+	const c = await mount([task(1, 'Write docs', 65, NOW - 5)]);
+	const btn = c.querySelector(
+		'[data-testid="active-timers-single"]',
+	) as HTMLElement;
+	btn.click();
+	await nextTick();
+	expect(mockOpenTimerTask.mock.calls[0][0].id).toBe(1);
+	expect(mockOpenTimerTask.mock.calls[0][4]).toBe('manager');
+	expect(
+		c.querySelector('[data-testid="active-timers-single"]'),
+	).not.toBeNull();
+});
+
+test('multi-timer dropdown suspends docked webview while open and restores on close', async () => {
+	activeScreen.value = 'manager';
+	await mount([task(1, 'A', 0), task(2, 'B', 0)], 'bottom');
+
+	dropdownEmitOpen?.(true);
+	await flushTimersAndMicrotasks(50);
+	expect(dockedSuspended.value).toBe(true);
+	expect(mockSuspendDocked).toHaveBeenCalledWith(true);
+
+	dropdownEmitOpen?.(false);
+	await flushTimersAndMicrotasks(RESTORE_DEBOUNCE_MS + 20);
+	expect(mockSuspendDocked).toHaveBeenLastCalledWith(false);
+	expect(dockedSuspended.value).toBe(false);
+});
+
+test('multi-timer dropdown releases docked suspend if task count drops to 1 while open', async () => {
+	activeScreen.value = 'manager';
+	const tasksRef = ref([task(1, 'A', 0), task(2, 'B', 0)]);
+	const container = document.createElement('div');
+	document.body.appendChild(container);
+	const ActiveTimersComp = load();
+	const { h } = jest.requireActual('vue');
+	const app = createApp({
+		render: () =>
+			h(ActiveTimersComp, { tasks: tasksRef.value, side: 'bottom' }),
+	});
+	app.use(i18n).mount(container);
+	mountedApps.push(app);
+	await nextTick();
+
+	dropdownEmitOpen?.(true);
+	await flushTimersAndMicrotasks(50);
+	expect(dockedSuspended.value).toBe(true);
+
+	tasksRef.value = [task(1, 'A', 0)];
+	await flushTimersAndMicrotasks(RESTORE_DEBOUNCE_MS + 20);
+	expect(mockSuspendDocked).toHaveBeenLastCalledWith(false);
+	expect(dockedSuspended.value).toBe(false);
 });

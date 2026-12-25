@@ -437,4 +437,163 @@ describe('openTimerTask', () => {
 		);
 		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
 	});
+
+	it('loads workspaces on demand when clicking from a docked screen before workspaces are populated', async () => {
+		const store = {
+			state: { workspaces: [] as { id: number; code: string }[] },
+			getters: { currentWorkspaceId: 1 },
+			commit: jest.fn(),
+			dispatch: jest.fn(async (action: string) => {
+				if (action === 'loadWorkspaces') {
+					store.state.workspaces = workspaces;
+					return workspaces;
+				}
+				return [];
+			}),
+		};
+		const router = { push: jest.fn() };
+		const openWindow = jest.fn().mockResolvedValue(undefined);
+		const focusWindow = jest.fn().mockResolvedValue(false);
+
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'cloud' } },
+			'manager',
+			openWindow,
+			focusWindow,
+		);
+
+		expect(store.dispatch).toHaveBeenCalledWith('loadWorkspaces');
+		expect(focusWindow).toHaveBeenCalledWith(7, 'cloud');
+		expect(openWindow).toHaveBeenCalledWith({
+			taskId: 7,
+			workspaceCode: 'cloud',
+			title: 'T',
+		});
+		expect(store.commit).not.toHaveBeenCalled();
+		expect(router.push).not.toHaveBeenCalled();
+	});
+
+	it('uses inline task workspace_code on a docked screen without reloading workspaces', async () => {
+		const store = {
+			state: { workspaces: [] as { id: number; code: string }[] },
+			getters: { currentWorkspaceId: 1 },
+			commit: jest.fn(),
+			dispatch: jest.fn(),
+		};
+		const router = { push: jest.fn() };
+		const openWindow = jest.fn().mockResolvedValue(undefined);
+		const focusWindow = jest.fn().mockResolvedValue(false);
+
+		await openTimerTask(
+			{ id: 7, title: 'T', workspace_id: 1, workspace_code: 'cloud' },
+			store,
+			router,
+			{ name: 'Notifications', params: {} },
+			'manager',
+			openWindow,
+			focusWindow,
+		);
+
+		expect(store.dispatch).not.toHaveBeenCalled();
+		expect(openWindow).toHaveBeenCalledWith({
+			taskId: 7,
+			workspaceCode: 'cloud',
+			title: 'T',
+		});
+		expect(store.commit).not.toHaveBeenCalled();
+		expect(router.push).not.toHaveBeenCalled();
+	});
+
+	it('never commits a hidden modal or navigates when a docked screen cannot open a window', async () => {
+		const store = {
+			state: { workspaces: [] as { id: number; code: string }[] },
+			getters: { currentWorkspaceId: 1 },
+			commit: jest.fn(),
+			dispatch: jest.fn().mockResolvedValue([]),
+		};
+		const router = { push: jest.fn() };
+		const openWindow = jest.fn().mockRejectedValue(new Error('no window'));
+		const focusWindow = jest.fn().mockResolvedValue(false);
+
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'cloud' } },
+			'manager',
+			openWindow,
+			focusWindow,
+		);
+
+		expect(store.commit).not.toHaveBeenCalled();
+		expect(router.push).not.toHaveBeenCalled();
+
+		const populated = setup(-2);
+		await openTimerTask(
+			task,
+			populated.store,
+			populated.router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'local' } },
+			'manager',
+			jest.fn().mockRejectedValue(new Error('no window')),
+			populated.focusWindow,
+		);
+		expect(populated.store.commit).not.toHaveBeenCalled();
+		expect(populated.router.push).not.toHaveBeenCalled();
+	});
+
+	it('resolves nested task.workspace.id before currentWorkspaceId', async () => {
+		const { store, router, openWindow, focusWindow } = setup(-2);
+		await openTimerTask(
+			{ id: 7, title: 'Nested', workspace: { id: 1, code: 'cloud' } },
+			store,
+			router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'local' } },
+			null,
+			openWindow,
+			focusWindow,
+		);
+		expect(openWindow).toHaveBeenCalledWith({
+			taskId: 7,
+			workspaceCode: 'cloud',
+			title: 'Nested',
+		});
+		expect(store.commit).not.toHaveBeenCalled();
+	});
+
+	it('aborts if sessionGeneration changes while loading workspaces', async () => {
+		const store = {
+			state: {
+				workspaces: [] as { id: number; code: string }[],
+				sessionGeneration: 1,
+				user: { id: 10 },
+			},
+			getters: { currentWorkspaceId: 1 },
+			commit: jest.fn(),
+			dispatch: jest.fn(async () => {
+				store.state.sessionGeneration = 2;
+				return workspaces;
+			}),
+		};
+		const router = { push: jest.fn() };
+		const openWindow = jest.fn().mockResolvedValue(undefined);
+		const focusWindow = jest.fn().mockResolvedValue(false);
+
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'cloud' } },
+			'manager',
+			openWindow,
+			focusWindow,
+		);
+
+		expect(openWindow).not.toHaveBeenCalled();
+		expect(focusWindow).not.toHaveBeenCalled();
+		expect(store.commit).not.toHaveBeenCalled();
+	});
 });

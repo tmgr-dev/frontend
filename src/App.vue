@@ -334,6 +334,9 @@
 				this.activeTasks = [];
 				this.activeTasksLoaded = false;
 				this.loadActiveTasks();
+				if (this.$store.getters.canUseApp) {
+					this.ensureWorkspacesLoaded();
+				}
 			},
 			'$store.state.reloadActiveTasksKey'() {
 				this.loadActiveTasks();

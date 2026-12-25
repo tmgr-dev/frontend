@@ -16,7 +16,7 @@
 				{{ formatElapsed(taskElapsed(tasks[0], now)) }}
 			</span>
 		</button>
-		<DropdownMenu v-else>
+		<DropdownMenu v-else v-model:open="menuOpen">
 			<DropdownMenuTrigger as-child>
 				<button
 					type="button"
@@ -69,6 +69,7 @@
 <script>
 	import { stopTaskTimeCounter } from '@/actions/tmgr/tasks';
 	import { activeScreen } from '@/components/desktop/rail/activeScreen';
+	import { useDockedSuspend } from '@/components/desktop/rail/dockedSuspend';
 	import {
 		DropdownMenu,
 		DropdownMenuContent,
@@ -84,7 +85,9 @@
 	} from '@/utils/activeTimers';
 	import { openTimerTask } from '@/utils/openTaskInWorkspace';
 	import { Square } from 'lucide-vue-next';
-	import { defineComponent, onBeforeUnmount, onMounted, ref } from 'vue';
+	import { defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+
+	let nextActiveTimersMenuId = 0;
 
 	export default defineComponent({
 		name: 'ActiveTimers',
@@ -99,8 +102,19 @@
 			tasks: { type: Array, default: () => [] },
 			side: { type: String, default: 'top' },
 		},
-		setup() {
+		setup(props) {
 			const now = ref(Math.floor(Date.now() / 1000));
+			const menuOpen = ref(false);
+			useDockedSuspend(
+				`active-timers-menu-${++nextActiveTimersMenuId}`,
+				menuOpen,
+			);
+			watch(
+				() => props.tasks.length,
+				(len) => {
+					if (len <= 1) menuOpen.value = false;
+				},
+			);
 			let ticker = null;
 			onMounted(() => {
 				ticker = setInterval(() => {
@@ -108,20 +122,23 @@
 				}, 1000);
 			});
 			onBeforeUnmount(() => clearInterval(ticker));
-			const openTask = (task) =>
-				openTimerTask(
+			const openTask = (task) => {
+				menuOpen.value = false;
+				return openTimerTask(
 					task,
 					store,
 					router,
 					router.currentRoute?.value,
 					activeScreen.value,
 				);
+			};
 			const stopTask = async (task) => {
 				await stopTaskTimeCounter(task.id, task.workspace_id);
 				store.commit('incrementReloadActiveTasksKey');
 			};
 			return {
 				now,
+				menuOpen,
 				openTask,
 				stopTask,
 				formatElapsed,
