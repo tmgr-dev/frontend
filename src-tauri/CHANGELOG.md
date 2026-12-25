@@ -1,3 +1,11 @@
+## 0.9.368 — 2026-12-25
+
+- Voice Call Direct WebRTC & Live Chat Sync: connect directly to OpenAI Realtime over WebRTC using backend-minted ephemeral client secrets (~300ms latency, automatic WS fallback) and sync live Manager Chat messages into active calls + post concise call recaps back into the chat timeline (#1405, #1407).
+- Manul Meeting HUD, Live Captions & Live Chat Copilot: redesign the floating meeting recorder into a 2-state animated Manul pill / expanded HUD with rolling live captions, clear `Task / Decision / Explain / Deep dive` chips, 1-click `Mark moment` bookmarks, live `Ask Active Chat` with per-session delta watermark & session picker, and global `Control+Shift+M` Start/Stop recording hotkey (#1408).
+- Meetings Model Selector & Re-transcribe: choose any installed STT model (`GigaAM v4`, `Whisper`, or External STT) in Meetings, display model badges, and re-transcribe finished recordings from saved audio (#1406).
+- Post-Meeting Autopilot: explicit `Save / Update Page` with Workspace + Parent Page picker (Insights + full timestamped transcript without duplicates), approval-gated `+ Task` / `+ Promise` per Action Item, single-card `Decisions` digest, and Manager Chat handoff (#1410).
+- Manager Chat & Decisions UX: add up to 5 customizable Quick Reply chips in the text-selection `Reply ↩` popover (empty by default, synced across Macs) (#1409), add `Split` (`Раздробить`) action on Decisions cards (#1411), and fix left-rail `... More` / `Cmd+K` flashing Tasks underneath docked Manager Chat / Terminal views (#1412).
+
 ## 0.9.367 — 2026-12-25
 
 - Dictation Power Pack: add Voice Snippets (`trigger → verbatim multiline/URL`), RU/EN filler cleanup & self-correction, on-the-fly translation (`translateTargetLang`), custom per-mode prompts, 1-click `+ Dictionary` from history, and fix stray template lines in `RecorderConsent.vue` (#1401).
