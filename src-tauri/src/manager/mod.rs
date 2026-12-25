@@ -843,6 +843,39 @@ pub async fn manager_send<R: Runtime>(app: AppHandle<R>, params: SendParams) -> 
   sent
 }
 
+const RECORDER_HANDOFF_MAX_CHARS: usize = 16_000;
+
+#[tauri::command]
+pub async fn recorder_manager_rooms<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Window<R>,
+) -> Result<Vec<RoomInfo>, String> {
+  if window.label() != "main" {
+    return Err("recorder_manager_rooms may only be called from the main window".into());
+  }
+  manager_rooms(app).await
+}
+
+#[tauri::command]
+pub async fn recorder_manager_send<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Window<R>,
+  mut params: SendParams,
+) -> Result<ChatMessage, String> {
+  if window.label() != "main" {
+    return Err("recorder_manager_send may only be called from the main window".into());
+  }
+  if params.body_md.chars().count() > RECORDER_HANDOFF_MAX_CHARS {
+    return Err("meeting handoff message is too long".into());
+  }
+  let trimmed = params.body_md.trim().to_owned();
+  if trimmed.is_empty() {
+    return Err("meeting handoff message must not be empty".into());
+  }
+  params.body_md = trimmed;
+  manager_send(app, params).await
+}
+
 #[tauri::command]
 pub async fn manager_put_blob<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
   let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
