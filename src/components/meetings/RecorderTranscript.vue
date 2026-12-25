@@ -3,9 +3,16 @@
 		class="flex flex-col gap-2 rounded-card border border-line bg-surface p-3"
 	>
 		<div class="flex flex-wrap items-center justify-between gap-2">
-			<h3 class="text-sm font-semibold text-ink">
-				{{ $t('meetings.recorder.transcript') }}
-			</h3>
+			<div class="flex flex-wrap items-center gap-2">
+				<h3 class="text-sm font-semibold text-ink">
+					{{ $t('meetings.recorder.transcript') }}
+				</h3>
+				<span
+					v-if="modelBadge"
+					class="rounded-full border border-line bg-surface-base px-2 py-0.5 text-xs text-ink-subtle"
+					>{{ modelBadge }}</span
+				>
+			</div>
 			<div v-if="segments.length" class="flex flex-wrap gap-2">
 				<Button size="sm" variant="outline" @click="exportAs('md')">{{
 					$t('meetings.recorder.exportMd')
@@ -69,10 +76,12 @@
 </template>
 
 <script lang="ts">
+	import { t } from '@/i18n';
 	import { Button } from '@/components/ui/button';
 	import {
 		transcriptToText,
 		formatDuration,
+		formatModelBadge,
 		copyToClipboard,
 		errorMessage,
 		importDraft,
@@ -114,6 +123,9 @@
 			const timeline = computed(() =>
 				mergeTimeline(props.segments, props.notes),
 			);
+			const modelBadge = computed(() =>
+				formatModelBadge(props.meta.model, t('meetings.recorder.externalStt')),
+			);
 
 			const copy = async () => {
 				const ok = await copyToClipboard(transcriptToText(props.segments));
@@ -142,6 +154,7 @@
 				exportAs,
 				exportError,
 				formatDuration,
+				modelBadge,
 				savedPath,
 				sendToMeetings,
 				timeline,

@@ -251,6 +251,9 @@ fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
   }
   units.retain(|u| u.speaker != Speaker::You || !mostly_muted(&opts.muted, ms(u.start), ms(u.end)));
   let total: u64 = units.iter().map(|u| ms(u.end - u.start)).sum();
+  if !opts.resume {
+    store::discard_partial(io.root, io.id);
+  }
   let resumed = if opts.resume {
     store::read_partial(io.root, io.id).filter(|p| header_matches(&p.header, opts))
   } else {
@@ -405,15 +408,57 @@ fn silero(_model: &Path, _reader: &mut WavReader, _cancel: &AtomicBool) -> Resul
   Err("local speech recognition is not available on this platform".to_owned())
 }
 
-pub fn pick_model(local_model: &str, installed: impl Fn(ModelId) -> bool) -> Option<ModelId> {
-  if installed(ModelId::Turbo) {
-    return Some(ModelId::Turbo);
+pub const EXTERNAL_MODEL_CODE: &str = "external";
+
+pub const FALLBACK_ORDER: [ModelId; 6] = [
+  ModelId::GigaAm,
+  ModelId::Turbo,
+  ModelId::Medium,
+  ModelId::Small,
+  ModelId::Base,
+  ModelId::Tiny,
+];
+
+pub fn pick_model(
+  requested: Option<&str>,
+  local_model: &str,
+  installed: impl Fn(ModelId) -> bool,
+) -> Option<ModelId> {
+  if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+    return ModelId::parse(Some(req)).ok().filter(|m| installed(*m));
   }
-  ModelId::parse(Some(local_model)).ok().filter(|m| installed(*m))
+  if let Some(configured) = ModelId::parse(Some(local_model)).ok().filter(|m| installed(*m)) {
+    return Some(configured);
+  }
+  FALLBACK_ORDER.into_iter().find(|&m| installed(m))
+}
+
+pub fn is_external_configured(settings: &cloud::SttSettings) -> bool {
+  !settings.cloud.base_url.trim().is_empty()
+    && cloud::parse_cloud_base(&settings.cloud.base_url, settings.cloud.allow_remote).is_ok()
+}
+
+pub fn resolve_default_model(app_dir: &Path, settings: &cloud::SttSettings) -> Option<String> {
+  if !crate::manager::stt::engine::SUPPORTED {
+    return None;
+  }
+  if settings.engine == "cloud" && is_external_configured(settings) {
+    return Some(EXTERNAL_MODEL_CODE.to_owned());
+  }
+  if let Some(local) = installed_model(app_dir, &settings.local_model) {
+    return Some(local.code().to_owned());
+  }
+  if is_external_configured(settings) {
+    return Some(EXTERNAL_MODEL_CODE.to_owned());
+  }
+  None
 }
 
 pub fn installed_model(app_dir: &Path, local_model: &str) -> Option<ModelId> {
-  pick_model(local_model, |m| {
+  if !crate::manager::stt::engine::SUPPORTED {
+    return None;
+  }
+  pick_model(None, local_model, |m| {
     pack::is_installed(&pack::pack_dir(app_dir, m), pack::spec(m).files)
   })
 }
@@ -436,33 +481,108 @@ fn batch_threads() -> i32 {
   std::thread::available_parallelism().map_or(2, |n| n.get().min(8)) as i32
 }
 
+enum Decoder {
+  Local(Engine),
+  External {
+    settings: cloud::CloudSettings,
+    api_key: Option<zeroize::Zeroizing<String>>,
+    lang: LangMode,
+  },
+}
+
+impl Decoder {
+  fn transcribe(&self, samples: &[f32]) -> Result<String, String> {
+    match self {
+      Self::Local(engine) => engine.transcribe(SAMPLE_RATE as i32, samples),
+      Self::External { settings, api_key, lang } => {
+        let pcm16: Vec<i16> = samples
+          .iter()
+          .map(|&s| (s * 32768.0).clamp(-32768.0, 32767.0).round() as i16)
+          .collect();
+        tauri::async_runtime::block_on(cloud::transcribe_cloud_with_prompt(
+          settings,
+          api_key.clone(),
+          SAMPLE_RATE,
+          &pcm16,
+          *lang,
+          None,
+        ))
+      }
+    }
+  }
+}
+
 struct Prepared {
-  model: ModelId,
-  engine: Engine,
+  model_code: String,
+  partial_model: String,
+  decoder: Decoder,
   vad_model: PathBuf,
   language: String,
 }
 
-fn prepare<R: Runtime>(app: &AppHandle<R>, app_dir: &Path) -> Result<Prepared, String> {
+fn prepare<R: Runtime>(app: &AppHandle<R>, app_dir: &Path, requested_model: Option<&str>) -> Result<Prepared, String> {
   let settings = cloud::load_settings(app)?;
-  let model = installed_model(app_dir, &settings.local_model)
-    .ok_or("speech model not installed: install a Whisper model in Voice settings first")?;
   let lang = LangMode::parse(Some(&settings.language))?;
-  let engine = Engine::load_with_threads(&pack::pack_dir(app_dir, model), model, lang, batch_threads())?;
+  let requested = requested_model.map(str::trim).filter(|s| !s.is_empty());
+  let resolved = match requested {
+    Some(code) => code.to_owned(),
+    None => resolve_default_model(app_dir, &settings)
+      .ok_or("speech model not installed: install a speech model in Voice settings first")?,
+  };
+  let (model_code, partial_model, decoder) = if resolved == EXTERNAL_MODEL_CODE {
+    if !crate::manager::stt::engine::SUPPORTED {
+      return Err("local speech recognition is not available on this platform".to_owned());
+    }
+    if !is_external_configured(&settings) {
+      return Err("external STT is not configured in Voice settings".to_owned());
+    }
+    let api_key = cloud::get_api_key_for_base(&settings.cloud.base_url)?;
+    let partial_key = format!(
+      "{EXTERNAL_MODEL_CODE}:{}:{}",
+      settings.cloud.base_url.trim(),
+      settings.cloud.model.trim()
+    );
+    (
+      EXTERNAL_MODEL_CODE.to_owned(),
+      partial_key,
+      Decoder::External {
+        settings: settings.cloud.clone(),
+        api_key,
+        lang,
+      },
+    )
+  } else {
+    let parsed = ModelId::parse(Some(&resolved))?;
+    if !crate::manager::stt::engine::SUPPORTED
+      || !pack::is_installed(&pack::pack_dir(app_dir, parsed), pack::spec(parsed).files)
+    {
+      return Err(format!("{} is not installed", parsed.label()));
+    }
+    let engine = Engine::load_with_threads(&pack::pack_dir(app_dir, parsed), parsed, lang, batch_threads())?;
+    let code = parsed.code().to_owned();
+    (code.clone(), code, Decoder::Local(engine))
+  };
   Ok(Prepared {
-    model,
-    engine,
+    model_code,
+    partial_model,
+    decoder,
     vad_model: vad_model_path(app)?,
     language: settings.language,
   })
 }
 
-pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, cancel: &AtomicBool, resume: bool) {
+pub fn run<R: Runtime>(
+  app: &AppHandle<R>,
+  id: &str,
+  cancel: &AtomicBool,
+  resume: bool,
+  model: Option<&str>,
+) {
   let emit = |p: &Progress| {
     let _ = app.emit_to("main", PROGRESS_EVENT, p.clone());
     let _ = app.emit_to(crate::recorder_overlay::LABEL, PROGRESS_EVENT, p.clone());
   };
-  let result = run_inner(app, id, cancel, resume, &emit);
+  let result = run_inner(app, id, cancel, resume, model, &emit);
   let app_dir = app.path().app_data_dir().ok();
   let Some(root) = app_dir.as_deref().map(store::root) else {
     return;
@@ -536,6 +656,7 @@ fn run_inner<R: Runtime>(
   id: &str,
   cancel: &AtomicBool,
   resume: bool,
+  model: Option<&str>,
   emit: &dyn Fn(&Progress),
 ) -> Result<(Outcome, (String, String)), String> {
   let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -547,9 +668,9 @@ fn run_inner<R: Runtime>(
     total_ms: 0,
     error: None,
   });
-  let p = prepare(app, &app_dir)?;
+  let p = prepare(app, &app_dir, model)?;
   let vad = |r: &mut WavReader, c: &AtomicBool| silero(&p.vad_model, r, c);
-  let decode = |s: &[f32]| p.engine.transcribe(SAMPLE_RATE as i32, s);
+  let decode = |s: &[f32]| p.decoder.transcribe(s);
   let io = Io {
     root: &root,
     id,
@@ -559,13 +680,13 @@ fn run_inner<R: Runtime>(
     decode: &decode,
   };
   let opts = Options {
-    model: p.model.code().to_owned(),
+    model: p.partial_model,
     language: p.language.clone(),
     resume,
     muted: store::read_meta(&root, id).map(|m| m.muted_ranges).unwrap_or_default(),
   };
   let outcome = execute(&io, &opts)?;
-  Ok((outcome, (opts.model, opts.language)))
+  Ok((outcome, (p.model_code, opts.language)))
 }
 
 #[cfg(test)]
@@ -672,11 +793,76 @@ mod tests {
   }
 
   #[test]
-  fn the_turbo_model_is_preferred_then_the_configured_one_then_none() {
-    assert_eq!(pick_model("small", |_| true), Some(ModelId::Turbo));
-    assert_eq!(pick_model("small", |m| m == ModelId::Small), Some(ModelId::Small));
-    assert_eq!(pick_model("small", |m| m == ModelId::Base), None);
-    assert_eq!(pick_model("bogus", |_| false), None);
+  fn pick_model_prefers_requested_then_configured_then_fallback() {
+    assert_eq!(pick_model(Some("small"), "gigaam", |_| true), Some(ModelId::Small));
+    assert_eq!(
+      pick_model(Some("small"), "gigaam", |m| m == ModelId::GigaAm),
+      None
+    );
+    assert_eq!(pick_model(None, "gigaam", |_| true), Some(ModelId::GigaAm));
+    assert_eq!(pick_model(None, "small", |_| true), Some(ModelId::Small));
+    assert_eq!(
+      pick_model(None, "small", |m| m == ModelId::GigaAm || m == ModelId::Turbo),
+      Some(ModelId::GigaAm)
+    );
+    assert_eq!(
+      pick_model(None, "small", |m| m == ModelId::Turbo || m == ModelId::Base),
+      Some(ModelId::Turbo)
+    );
+    assert_eq!(
+      pick_model(None, "small", |m| m == ModelId::Base),
+      Some(ModelId::Base)
+    );
+    assert_eq!(pick_model(None, "bogus", |_| false), None);
+  }
+
+  #[test]
+  fn retranscribe_without_resume_discards_stale_partial_and_preserves_notes() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path(), 30, 0);
+    store::save_transcript(tmp.path(), ID, &[old_segment()]).unwrap();
+    store::append_note(
+      tmp.path(),
+      ID,
+      &store::Note {
+        t_ms: 500,
+        text: "keep me".into(),
+        tag: Some("task".into()),
+      },
+    )
+    .unwrap();
+    store::save_partial(
+      tmp.path(),
+      ID,
+      &Partial {
+        header: PartialHeader {
+          version: store::PARTIAL_VERSION,
+          model: "turbo".into(),
+          language: "auto".into(),
+          done_until_ms: DoneUntil { you: 10_000, others: 0 },
+        },
+        segments: vec![old_segment()],
+      },
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let decode = |_: &[f32]| Ok("retranscribed".to_owned());
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &fake_vad,
+      decode: &decode,
+    };
+    assert_eq!(execute(&io, &opts("gigaam", false)).unwrap(), Outcome::Done);
+    let segs = store::read_transcript(tmp.path(), ID);
+    assert!(!segs.is_empty() && segs.iter().all(|x| x.text == "retranscribed"));
+    assert!(store::read_partial(tmp.path(), ID).is_none());
+    let notes = store::read_notes(tmp.path(), ID);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "keep me");
   }
 
   const ID: &str = "aaaaaaaa-0000-4000-8000-000000000001";

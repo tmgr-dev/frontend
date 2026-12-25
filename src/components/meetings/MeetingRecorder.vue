@@ -47,7 +47,11 @@
 			<RecorderConsent v-if="!acknowledged" />
 
 			<p class="text-xs text-ink-subtle">
-				{{ $t('meetings.recorder.privacy') }}
+				{{
+					selectedModel === 'external'
+						? $t('meetings.recorder.privacyExternal')
+						: $t('meetings.recorder.privacy')
+				}}
 			</p>
 
 			<div class="flex flex-col gap-3">
@@ -91,6 +95,32 @@
 				<p class="text-xs text-ink-subtle">
 					{{ $t('meetings.recorder.selfTestHint') }}
 				</p>
+				<div
+					v-if="availableModels.length"
+					class="flex flex-wrap items-center gap-2"
+				>
+					<Label for="meeting-recorder-model" class="text-xs text-ink-subtle">{{
+						$t('meetings.recorder.modelLabel')
+					}}</Label>
+					<select
+						id="meeting-recorder-model"
+						v-model="selectedModel"
+						:disabled="busy || recording"
+						class="rounded-md border border-line bg-surface-base px-2 py-1 text-xs text-ink focus:ring-1 focus:ring-primary focus:outline-none disabled:opacity-50"
+					>
+						<option
+							v-for="opt in availableModels"
+							:key="opt.code"
+							:value="opt.code"
+						>
+							{{
+								opt.kind === 'external'
+									? $t('meetings.recorder.externalStt')
+									: opt.label
+							}}
+						</option>
+					</select>
+				</div>
 				<div v-if="selfTest" class="flex flex-col gap-1 text-sm text-ink">
 					<p>
 						{{ $t('meetings.recorder.mic') }}:
@@ -314,11 +344,15 @@
 			const activeId = ref<string | null>(null);
 			const noteDraft = ref('');
 			const noteTag = ref<NoteTag | null>(null);
+			const selectedModel = ref('');
 
 			let timer: ReturnType<typeof setInterval> | null = null;
 			let unlisten: Promise<(() => void) | null> = Promise.resolve(null);
 			let disposed = false;
 
+			const availableModels = computed(
+				() => status.value?.availableModels ?? [],
+			);
 			const recording = computed(() => status.value?.state === 'recording');
 			const toggleLocked = computed(
 				() =>
@@ -371,6 +405,16 @@
 					const previous = status.value?.state;
 					const next = await recorderStatus();
 					status.value = next;
+					const models = next.availableModels ?? [];
+					if (
+						models.length &&
+						(!selectedModel.value ||
+							!models.some((m) => m.code === selectedModel.value))
+					) {
+						selectedModel.value = next.model ?? models[0].code;
+					} else if (!models.length) {
+						selectedModel.value = '';
+					}
 					if (
 						next.state === 'transcribing' &&
 						activeId.value === null &&
@@ -416,6 +460,12 @@
 					progress.value = null;
 					activeId.value = null;
 					void refreshList();
+					if (
+						payload.phase === 'done' &&
+						viewing.value?.meta.id === payload.id
+					) {
+						void reloadViewing();
+					}
 					return;
 				}
 				if (payload.phase === 'failed') {
@@ -439,7 +489,11 @@
 					totalMs: 0,
 				};
 				try {
-					await recorderTranscribe(item.id, resume);
+					await recorderTranscribe(
+						item.id,
+						resume,
+						selectedModel.value || undefined,
+					);
 				} catch (caught) {
 					if (activeId.value === item.id) {
 						activeId.value = null;
@@ -624,6 +678,7 @@
 				reloadViewing,
 				toggleMute,
 				acknowledged,
+				availableModels,
 				busy,
 				canRecord,
 				cancelTranscription,
@@ -638,6 +693,7 @@
 				removeAudio,
 				removeRecording,
 				runSelfTest,
+				selectedModel,
 				selfTest,
 				selfTesting,
 				setEnabled,

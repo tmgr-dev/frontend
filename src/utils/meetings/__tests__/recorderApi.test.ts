@@ -32,6 +32,18 @@ describe('recorder api wrappers', () => {
 			{ id: 'r1', resume: true },
 		],
 		[
+			'recorderTranscribe',
+			['r1', false, 'gigaam'],
+			'recorder_transcribe',
+			{ id: 'r1', model: 'gigaam' },
+		],
+		[
+			'recorderTranscribe',
+			['r1', true, 'external'],
+			'recorder_transcribe',
+			{ id: 'r1', resume: true, model: 'external' },
+		],
+		[
 			'recorderNoteAdd',
 			['hi', 'task'],
 			'recorder_note_add',

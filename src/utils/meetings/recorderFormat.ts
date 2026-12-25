@@ -147,3 +147,22 @@ export const errorMessage = (caught: unknown): string => {
 	if (caught instanceof Error) return caught.message;
 	return String(caught);
 };
+
+const MODEL_BADGES: Record<string, string> = {
+	gigaam: 'GigaAM v4',
+	turbo: 'Whisper turbo',
+	medium: 'Whisper medium',
+	small: 'Whisper small',
+	base: 'Whisper base',
+	tiny: 'Whisper tiny',
+};
+
+export const formatModelBadge = (
+	code: string | null | undefined,
+	externalLabel = 'External STT',
+): string | null => {
+	const trimmed = code?.trim();
+	if (!trimmed) return null;
+	if (trimmed === 'external') return externalLabel;
+	return MODEL_BADGES[trimmed] ?? trimmed;
+};

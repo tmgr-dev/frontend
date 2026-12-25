@@ -3,6 +3,12 @@ export type RecorderState = 'idle' | 'recording' | 'transcribing';
 export type RecordingStatus =
 	'recording' | 'recorded' | 'transcribing' | 'done' | 'failed' | 'interrupted';
 
+export interface AvailableSttModel {
+	code: string;
+	label: string;
+	kind: 'local' | 'external';
+}
+
 export interface RecorderStatus {
 	supported: boolean;
 	systemAudioSupported: boolean;
@@ -16,7 +22,8 @@ export interface RecorderStatus {
 	consentGiven: boolean;
 	freeBytes: number;
 	modelInstalled: boolean;
-	model: string;
+	model: string | null;
+	availableModels?: AvailableSttModel[];
 	trackError?: string | null;
 }
 
@@ -26,8 +33,8 @@ export interface RecordingMeta {
 	startedAt: number;
 	durationMs: number;
 	status: RecordingStatus;
-	model: string;
-	language: string;
+	model: string | null;
+	language: string | null;
 	hasAudio: boolean;
 	error: string | null;
 	systemSilent: boolean;
@@ -159,8 +166,16 @@ export const recorderList = (): Promise<RecordingMeta[]> =>
 export const recorderGet = (id: string): Promise<RecordingDetail> =>
 	call<RecordingDetail>('recorder_get', { id });
 
-export const recorderTranscribe = (id: string, resume = false): Promise<void> =>
-	call<void>('recorder_transcribe', resume ? { id, resume } : { id });
+export const recorderTranscribe = (
+	id: string,
+	resume = false,
+	model?: string | null,
+): Promise<void> => {
+	const args: Record<string, unknown> = { id };
+	if (resume) args.resume = true;
+	if (model) args.model = model;
+	return call<void>('recorder_transcribe', args);
+};
 
 export const recorderNoteAdd = (
 	text: string,

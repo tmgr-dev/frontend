@@ -37,7 +37,9 @@ pub struct RecordingMeta {
   pub started_at: i64,
   pub duration_ms: u64,
   pub status: Status,
+  #[serde(default)]
   pub model: Option<String>,
+  #[serde(default)]
   pub language: Option<String>,
   pub has_audio: bool,
   pub error: Option<String>,
@@ -591,11 +593,13 @@ mod tests {
     fs::create_dir_all(r.join(A)).unwrap();
     fs::write(
       r.join(A).join(META_FILE),
-      r#"{"id":"aaaaaaaa-0000-4000-8000-000000000001","title":"old","startedAt":5,"durationMs":9,"status":"done","model":null,"language":null,"hasAudio":true,"error":null,"systemSilent":false}"#,
+      r#"{"id":"aaaaaaaa-0000-4000-8000-000000000001","title":"old","startedAt":5,"durationMs":9,"status":"done","hasAudio":true,"error":null,"systemSilent":false}"#,
     )
     .unwrap();
     let listed = list(&r);
     assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].model, None);
+    assert_eq!(listed[0].language, None);
     assert!(!listed[0].resumable);
     assert!(listed[0].muted_ranges.is_empty());
   }
