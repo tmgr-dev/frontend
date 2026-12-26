@@ -5,10 +5,12 @@ use super::{ActionResult, CapturedFrame, ScreenActionRequest};
 
 pub fn capture_frontmost_frame(
     _policy: &AppExclusionPolicy,
+    _capture_rev: u64,
 ) -> Result<(CapturedFrame, CaptureMetadata), String> {
     Err("screen_assist_unsupported_platform".to_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute_action(
     req: &ScreenActionRequest,
     guard: &RevisionGuard,
@@ -17,6 +19,7 @@ pub fn execute_action(
     _prev_luma: &[u8],
     _last_capture: Option<CaptureMetadata>,
     action_lock: &Mutex<()>,
+    _bump_revision_on_success: bool,
 ) -> ActionResult {
     let _serialized = action_lock.lock().unwrap_or_else(|e| e.into_inner());
     let revision = match guard.validate_action(req.revision) {

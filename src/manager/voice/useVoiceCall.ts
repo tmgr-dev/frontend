@@ -654,12 +654,29 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					msg.text.trim()
 				) {
 					const activeGen = msgGen;
+					const spoken = msg.text.trim();
 					void screenAssist
-						.tryLocalCommand(msg.text.trim())
+						.tryLocalCommand(spoken)
 						.then((outcome) => {
 							if (activeGen !== callGen) return;
 							if (outcome.matched && outcome.result?.ok) {
 								state.screenRevision = outcome.result.revision;
+								msgClient.sendBargeIn();
+								const summary =
+									outcome.action?.kind === 'click'
+										? `click "${outcome.action.label ?? outcome.action.element_id ?? ''}"`
+										: outcome.action?.kind === 'open_app'
+											? `open_app "${outcome.action.app_name ?? ''}"`
+											: outcome.action?.kind === 'scroll'
+												? `scroll dy=${outcome.action.dy ?? 0}`
+												: spoken;
+								msgClient.sendContextUpdate([
+									{
+										role: 'tool',
+										text: `[LOCAL ACTION EXECUTED] ${summary} (revision ${outcome.result.revision}). Already done locally — do not repeat this action.`,
+										ts_ms: Date.now(),
+									},
+								]);
 								void captureAndSendScreenFrame('post_action');
 							}
 						})

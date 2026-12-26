@@ -1,28 +1,29 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::process::Command;
 use std::ptr;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use core_foundation::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFRelease, CFRetain, CFTypeRef, TCFType};
 use core_foundation::data::{CFDataGetBytePtr, CFDataGetLength, CFMutableDataRef};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryGetValue, CFDictionaryRef};
-use core_foundation::number::CFNumber;
+use core_foundation::number::{CFNumber, CFNumberGetTypeID, CFNumberRef};
 use core_foundation::string::{CFString, CFStringGetTypeID, CFStringRef};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 
 use super::policy::{
-    compute_frame_diff, downsample_rgba_to_luma, resolve_action_target,
-    scale_image_point_to_display, AppExclusionPolicy, AxElement, CaptureMetadata, RevisionGuard,
-    ScreenShareMode,
+    compute_frame_diff, downsample_rgba_to_luma, resolve_action_target, resolve_ax_element,
+    scale_display_rect_to_image, scale_image_point_to_display, AppExclusionPolicy, AxElement,
+    CaptureMetadata, RevisionGuard, ScreenShareMode,
 };
 use super::{ActionResult, CapturedFrame, ScreenActionRequest};
 
@@ -32,11 +33,19 @@ const MAX_AX_ELEMENTS: usize = 80;
 const MAX_AX_VISITED: usize = 400;
 const MAX_AX_DEPTH: usize = 8;
 const POST_ACTION_WAIT_MS: u64 = 180;
+const FOCUS_SETTLE_WAIT_MS: u64 = 50;
+const MAX_UTF16_CHUNK_UNITS: usize = 20;
 const K_AX_VALUE_CGPOINT: i32 = 1;
 const K_AX_VALUE_CGSIZE: i32 = 2;
+const K_VK_RETURN: u16 = 36;
+const K_VK_TAB: u16 = 48;
 const K_VK_ESCAPE: u16 = 53;
+const SYNTHETIC_ESC_SUPPRESS_MS: u64 = 180;
 // kCGWindowListOptionOnScreenOnly (1 << 0) | kCGWindowListExcludeDesktopElements (1 << 4)
 const K_CG_WINDOW_LIST_VISIBLE: u32 = (1 << 0) | (1 << 4);
+
+static SYNTHETIC_ESC_IGNORE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 
 const INTERACTIVE_ROLES: &[&str] = &[
     "AXButton",
@@ -50,6 +59,8 @@ const INTERACTIVE_ROLES: &[&str] = &[
     "AXComboBox",
     "AXRadioButton",
 ];
+
+const EDITABLE_TEXT_ROLES: &[&str] = &["AXTextField", "AXTextArea", "AXComboBox"];
 
 type AXUIElementRef = *const c_void;
 type CGImageRef = *const c_void;
@@ -73,9 +84,16 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGMainDisplayID() -> u32;
+    fn CGGetDisplaysWithPoint(
+        point: CGPoint,
+        max_displays: u32,
+        displays: *mut u32,
+        matching_display_count: *mut u32,
+    ) -> i32;
     fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayCreateImage(display: u32) -> CGImageRef;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFArrayRef;
+    fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> bool;
     fn CGImageGetWidth(image: CGImageRef) -> usize;
     fn CGImageGetHeight(image: CGImageRef) -> usize;
     fn CGImageRelease(image: CGImageRef);
@@ -94,12 +112,13 @@ extern "C" {
     fn CGBitmapContextCreateImage(c: CGContextRef) -> CGImageRef;
     fn CGContextRelease(c: CGContextRef);
     fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
-    fn CGEventCreateScrollWheelEvent(
+    fn CGEventCreateScrollWheelEvent2(
         source: *const c_void,
         units: u32,
         wheel_count: u32,
         wheel1: i32,
         wheel2: i32,
+        wheel3: i32,
     ) -> CGEventRefRaw;
     fn CGEventPost(tap: u32, event: CGEventRefRaw);
 }
@@ -196,6 +215,21 @@ fn frontmost_app_info() -> FrontmostApp {
     }
 }
 
+fn monotonic_ms() -> u64 {
+    let origin = MONOTONIC_EPOCH.get_or_init(Instant::now);
+    origin.elapsed().as_millis() as u64
+}
+
+fn bundle_id_for_pid(pid: i32) -> String {
+    if pid <= 0 {
+        return String::new();
+    }
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|app| app.bundleIdentifier())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
 unsafe fn cf_type_to_string(val: CFTypeRef) -> Option<String> {
     if val.is_null() || CFGetTypeID(val) != CFStringGetTypeID() {
         return None;
@@ -209,15 +243,31 @@ unsafe fn cf_type_to_string(val: CFTypeRef) -> Option<String> {
     }
 }
 
+unsafe fn cf_type_to_i32(val: CFTypeRef) -> Option<i32> {
+    if val.is_null() || CFGetTypeID(val) != CFNumberGetTypeID() {
+        return None;
+    }
+    CFNumber::wrap_under_get_rule(val as CFNumberRef).to_i32()
+}
+
+unsafe fn cf_type_to_f64(val: CFTypeRef) -> Option<f64> {
+    if val.is_null() || CFGetTypeID(val) != CFNumberGetTypeID() {
+        return None;
+    }
+    CFNumber::wrap_under_get_rule(val as CFNumberRef).to_f64()
+}
+
 fn check_visible_windows_allowed(policy: &AppExclusionPolicy) -> Result<(), String> {
     unsafe {
         let list = CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_VISIBLE, 0);
         if list.is_null() {
-            return Ok(());
+            return Err("window_list_unavailable".to_owned());
         }
         let _guard = OwnedCF(list.cast());
+        let pid_key = CFString::new("kCGWindowOwnerPID");
         let owner_key = CFString::new("kCGWindowOwnerName");
         let name_key = CFString::new("kCGWindowName");
+        let mut bundle_cache: HashMap<i32, String> = HashMap::new();
         let count = CFArrayGetCount(list);
         for i in 0..count {
             let item = CFArrayGetValueAtIndex(list, i);
@@ -225,6 +275,14 @@ fn check_visible_windows_allowed(policy: &AppExclusionPolicy) -> Result<(), Stri
                 continue;
             }
             let dict = item as CFDictionaryRef;
+            let pid = cf_type_to_i32(CFDictionaryGetValue(
+                dict,
+                pid_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or(0);
+            let bundle_id = bundle_cache
+                .entry(pid)
+                .or_insert_with(|| bundle_id_for_pid(pid));
             let owner = cf_type_to_string(CFDictionaryGetValue(
                 dict,
                 owner_key.as_concrete_TypeRef().cast(),
@@ -235,7 +293,90 @@ fn check_visible_windows_allowed(policy: &AppExclusionPolicy) -> Result<(), Stri
                 name_key.as_concrete_TypeRef().cast(),
             ))
             .unwrap_or_default();
-            policy.check_allowed("", &owner, &title)?;
+            policy.check_allowed(bundle_id, &owner, &title)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_point_window_allowed(
+    x: f64,
+    y: f64,
+    policy: &AppExclusionPolicy,
+) -> Result<(), String> {
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_VISIBLE, 0);
+        if list.is_null() {
+            return Err("window_list_unavailable".to_owned());
+        }
+        let _guard = OwnedCF(list.cast());
+        let pid_key = CFString::new("kCGWindowOwnerPID");
+        let owner_key = CFString::new("kCGWindowOwnerName");
+        let name_key = CFString::new("kCGWindowName");
+        let bounds_key = CFString::new("kCGWindowBounds");
+        let alpha_key = CFString::new("kCGWindowAlpha");
+        let layer_key = CFString::new("kCGWindowLayer");
+        let mut bundle_cache: HashMap<i32, String> = HashMap::new();
+        let count = CFArrayGetCount(list);
+        for i in 0..count {
+            let item = CFArrayGetValueAtIndex(list, i);
+            if item.is_null() {
+                continue;
+            }
+            let dict = item as CFDictionaryRef;
+            let alpha = cf_type_to_f64(CFDictionaryGetValue(
+                dict,
+                alpha_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or(1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let layer = cf_type_to_i32(CFDictionaryGetValue(
+                dict,
+                layer_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or(0);
+            if layer < 0 {
+                continue;
+            }
+            let bounds_val = CFDictionaryGetValue(dict, bounds_key.as_concrete_TypeRef().cast());
+            if bounds_val.is_null() {
+                continue;
+            }
+            let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
+            if !CGRectMakeWithDictionaryRepresentation(bounds_val as CFDictionaryRef, &mut rect) {
+                continue;
+            }
+            if rect.size.width <= 0.0 || rect.size.height <= 0.0 {
+                continue;
+            }
+            let inside = x >= rect.origin.x
+                && x < rect.origin.x + rect.size.width
+                && y >= rect.origin.y
+                && y < rect.origin.y + rect.size.height;
+            if !inside {
+                continue;
+            }
+            let pid = cf_type_to_i32(CFDictionaryGetValue(
+                dict,
+                pid_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or(0);
+            let bundle_id = bundle_cache
+                .entry(pid)
+                .or_insert_with(|| bundle_id_for_pid(pid));
+            let owner = cf_type_to_string(CFDictionaryGetValue(
+                dict,
+                owner_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or_default();
+            let title = cf_type_to_string(CFDictionaryGetValue(
+                dict,
+                name_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or_default();
+            policy.check_allowed(bundle_id, &owner, &title)?;
         }
     }
     Ok(())
@@ -297,7 +438,64 @@ fn focused_window_title(pid: i32) -> Option<String> {
     }
 }
 
-fn collect_ax_elements(pid: i32) -> Vec<AxElement> {
+fn focused_window_bounds(pid: i32) -> Option<CGRect> {
+    if pid <= 0 {
+        return None;
+    }
+    unsafe {
+        if !AXIsProcessTrusted() {
+            return None;
+        }
+        let app_el = AXUIElementCreateApplication(pid);
+        if app_el.is_null() {
+            return None;
+        }
+        let _app_guard = OwnedCF(app_el);
+        ax_copy_attr(app_el, "AXFocusedWindow").and_then(|win| {
+            let _win_guard = OwnedCF(win);
+            let pos = ax_point_attr(win, "AXPosition")?;
+            let size = ax_size_attr(win, "AXSize")?;
+            if size.width > 1.0 && size.height > 1.0 {
+                Some(CGRect::new(&pos, &size))
+            } else {
+                None
+            }
+        })
+    }
+}
+
+fn resolve_display_for_point(x: f64, y: f64) -> u32 {
+    unsafe {
+        let mut display_id: u32 = 0;
+        let mut count: u32 = 0;
+        let err = CGGetDisplaysWithPoint(CGPoint::new(x, y), 1, &mut display_id, &mut count);
+        if err == 0 && count > 0 {
+            display_id
+        } else {
+            CGMainDisplayID()
+        }
+    }
+}
+
+fn resolve_display_for_window(pid: i32) -> u32 {
+    if let Some(bounds) = focused_window_bounds(pid) {
+        let cx = bounds.origin.x + bounds.size.width / 2.0;
+        let cy = bounds.origin.y + bounds.size.height / 2.0;
+        resolve_display_for_point(cx, cy)
+    } else {
+        unsafe { CGMainDisplayID() }
+    }
+}
+
+fn is_editable_ax_role(role: &str) -> bool {
+    EDITABLE_TEXT_ROLES.contains(&role)
+}
+
+fn is_secure_ax_subrole(subrole: Option<&str>) -> bool {
+    matches!(subrole, Some("AXSecureTextField"))
+}
+
+fn collect_ax_elements(pid: i32, capture_rev: u64, meta: &CaptureMetadata) -> Vec<AxElement> {
     if pid <= 0 {
         return Vec::new();
     }
@@ -329,25 +527,56 @@ fn collect_ax_elements(pid: i32) -> Vec<AxElement> {
 
             if let Some(role) = ax_string_attr(node, "AXRole") {
                 if INTERACTIVE_ROLES.contains(&role.as_str()) {
-                    let label = ax_string_attr(node, "AXTitle")
-                        .or_else(|| ax_string_attr(node, "AXDescription"))
-                        .or_else(|| ax_string_attr(node, "AXValue"))
-                        .or_else(|| ax_string_attr(node, "AXHelp"));
+                    let subrole = ax_string_attr(node, "AXSubrole");
+                    if is_secure_ax_subrole(subrole.as_deref()) {
+                        continue;
+                    }
+                    let editable = is_editable_ax_role(&role);
+                    let label = if editable {
+                        ax_string_attr(node, "AXTitle")
+                            .or_else(|| ax_string_attr(node, "AXDescription"))
+                            .or_else(|| ax_string_attr(node, "AXPlaceholderValue"))
+                            .or_else(|| ax_string_attr(node, "AXHelp"))
+                            .or_else(|| Some(String::new()))
+                    } else {
+                        ax_string_attr(node, "AXTitle")
+                            .or_else(|| ax_string_attr(node, "AXDescription"))
+                            .or_else(|| ax_string_attr(node, "AXValue"))
+                            .or_else(|| ax_string_attr(node, "AXHelp"))
+                    };
                     if let (Some(label), Some(pos), Some(size)) = (
                         label,
                         ax_point_attr(node, "AXPosition"),
                         ax_size_attr(node, "AXSize"),
                     ) {
                         if size.width > 1.0 && size.height > 1.0 {
-                            elements.push(AxElement {
-                                id: format!("e{}", elements.len() + 1),
-                                role,
-                                label: label.chars().take(80).collect(),
-                                x: pos.x.round(),
-                                y: pos.y.round(),
-                                w: size.width.round(),
-                                h: size.height.round(),
-                            });
+                            let cx = pos.x + size.width / 2.0;
+                            let cy = pos.y + size.height / 2.0;
+                            let on_captured_display = cx >= meta.display_origin_x
+                                && cx < meta.display_origin_x + meta.display_width
+                                && cy >= meta.display_origin_y
+                                && cy < meta.display_origin_y + meta.display_height;
+                            if !on_captured_display {
+                                continue;
+                            }
+                            let (ix, iy, iw, ih) = scale_display_rect_to_image(
+                                pos.x,
+                                pos.y,
+                                size.width,
+                                size.height,
+                                meta,
+                            );
+                            if iw >= 1.0 && ih >= 1.0 {
+                                elements.push(AxElement {
+                                    id: format!("r{capture_rev}-e{}", elements.len() + 1),
+                                    role,
+                                    label: label.chars().take(80).collect(),
+                                    x: ix,
+                                    y: iy,
+                                    w: iw,
+                                    h: ih,
+                                });
+                            }
                         }
                     }
                 }
@@ -414,12 +643,15 @@ struct DisplayCapture {
     jpeg: Vec<u8>,
     width: u32,
     height: u32,
+    display_origin_x: f64,
+    display_origin_y: f64,
     display_width: f64,
     display_height: f64,
     luma: Vec<u8>,
 }
 
-fn capture_main_display(
+fn capture_display(
+    display: u32,
     need_jpeg: bool,
     policy: Option<&AppExclusionPolicy>,
 ) -> Result<DisplayCapture, String> {
@@ -427,7 +659,6 @@ fn capture_main_display(
         check_visible_windows_allowed(pol)?;
     }
     unsafe {
-        let display = CGMainDisplayID();
         let bounds = CGDisplayBounds(display);
         let raw_image = OwnedCGImage(CGDisplayCreateImage(display));
         if raw_image.0.is_null() {
@@ -513,6 +744,8 @@ fn capture_main_display(
             jpeg,
             width: dst_w as u32,
             height: dst_h as u32,
+            display_origin_x: bounds.origin.x,
+            display_origin_y: bounds.origin.y,
             display_width: disp_w,
             display_height: disp_h,
             luma,
@@ -522,22 +755,26 @@ fn capture_main_display(
 
 pub fn capture_frontmost_frame(
     policy: &AppExclusionPolicy,
+    capture_rev: u64,
 ) -> Result<(CapturedFrame, CaptureMetadata), String> {
     let front = frontmost_app_info();
     policy.check_allowed(&front.bundle_id, &front.app_name, &front.window_title)?;
 
-    let cap = capture_main_display(true, Some(policy))?;
-    let ax_elements = collect_ax_elements(front.pid);
-    let data_b64 = base64::engine::general_purpose::STANDARD.encode(cap.jpeg);
-
+    let display_id = resolve_display_for_window(front.pid);
+    let cap = capture_display(display_id, true, Some(policy))?;
     let meta = CaptureMetadata {
-        revision: 0,
+        revision: capture_rev,
         target_pid: front.pid,
+        display_origin_x: cap.display_origin_x,
+        display_origin_y: cap.display_origin_y,
         display_width: cap.display_width,
         display_height: cap.display_height,
         image_width: cap.width,
         image_height: cap.height,
     };
+    let ax_elements = collect_ax_elements(front.pid, capture_rev, &meta);
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(cap.jpeg);
+
     let frame = CapturedFrame {
         data_b64,
         width: cap.width,
@@ -621,42 +858,92 @@ fn modifier_flags(modifiers: Option<&[String]>) -> CGEventFlags {
     flags
 }
 
-fn verify_ready_to_post(
-    guard: &RevisionGuard,
+struct ActionCtx<'a> {
+    guard: &'a RevisionGuard,
     expected_rev: u64,
-    policy: &AppExclusionPolicy,
+    expected_cancel_gen: u64,
+    policy: &'a AppExclusionPolicy,
     required_target_pid: Option<i32>,
-) -> Result<(), String> {
-    if !guard.is_still_valid(expected_rev) {
+}
+
+fn verify_ready_to_post(ctx: &ActionCtx<'_>) -> Result<(), String> {
+    if !ctx
+        .guard
+        .is_action_still_valid(ctx.expected_rev, ctx.expected_cancel_gen)
+    {
         return Err("cancelled".to_owned());
     }
     let front = frontmost_app_info();
-    policy.check_allowed(&front.bundle_id, &front.app_name, &front.window_title)?;
-    if let Some(target_pid) = required_target_pid {
+    ctx.policy
+        .check_allowed(&front.bundle_id, &front.app_name, &front.window_title)?;
+    if let Some(target_pid) = ctx.required_target_pid {
         if target_pid > 0 && front.pid != target_pid {
             return Err("target_changed".to_owned());
         }
     } else {
-        check_visible_windows_allowed(policy)?;
+        check_visible_windows_allowed(ctx.policy)?;
     }
     Ok(())
 }
 
-fn post_mouse_click(
-    x: f64,
-    y: f64,
-    double_click: bool,
-    guard: &RevisionGuard,
-    expected_rev: u64,
-    policy: &AppExclusionPolicy,
-    required_target_pid: Option<i32>,
-) -> Result<(), String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TypeSegment {
+    Text(String),
+    Key(u16),
+}
+
+fn split_type_segments(text: &str) -> Vec<TypeSegment> {
+    let mut segments = Vec::new();
+    let mut buf = String::new();
+    let mut buf_utf16_units = 0usize;
+    let mut chars = text.chars().peekable();
+
+    let flush_buf = |buf: &mut String, units: &mut usize, segments: &mut Vec<TypeSegment>| {
+        if !buf.is_empty() {
+            segments.push(TypeSegment::Text(std::mem::take(buf)));
+            *units = 0;
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                flush_buf(&mut buf, &mut buf_utf16_units, &mut segments);
+                segments.push(TypeSegment::Key(K_VK_RETURN));
+            }
+            '\n' => {
+                flush_buf(&mut buf, &mut buf_utf16_units, &mut segments);
+                segments.push(TypeSegment::Key(K_VK_RETURN));
+            }
+            '\t' => {
+                flush_buf(&mut buf, &mut buf_utf16_units, &mut segments);
+                segments.push(TypeSegment::Key(K_VK_TAB));
+            }
+            _ => {
+                let len = ch.len_utf16();
+                if buf_utf16_units + len > MAX_UTF16_CHUNK_UNITS {
+                    flush_buf(&mut buf, &mut buf_utf16_units, &mut segments);
+                }
+                buf.push(ch);
+                buf_utf16_units += len;
+            }
+        }
+    }
+    flush_buf(&mut buf, &mut buf_utf16_units, &mut segments);
+    segments
+}
+
+fn post_mouse_click(x: f64, y: f64, double_click: bool, ctx: &ActionCtx<'_>) -> Result<(), String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "event_source_failed")?;
     let pt = CGPoint::new(x, y);
     let clicks = if double_click { 2 } else { 1 };
     for click_state in 1..=clicks {
-        verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
+        verify_ready_to_post(ctx)?;
+        check_point_window_allowed(x, y, ctx.policy)?;
         let down = CGEvent::new_mouse_event(
             source.clone(),
             CGEventType::LeftMouseDown,
@@ -664,6 +951,7 @@ fn post_mouse_click(
             CGMouseButton::Left,
         )
         .map_err(|_| "mouse_down_failed")?;
+        down.set_flags(CGEventFlags::CGEventFlagNull);
         down.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, click_state);
         down.post(CGEventTapLocation::HID);
 
@@ -674,57 +962,67 @@ fn post_mouse_click(
             CGMouseButton::Left,
         )
         .map_err(|_| "mouse_up_failed")?;
+        up.set_flags(CGEventFlags::CGEventFlagNull);
         up.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, click_state);
         up.post(CGEventTapLocation::HID);
     }
     Ok(())
 }
 
-fn post_type_text(
-    text: &str,
-    guard: &RevisionGuard,
-    expected_rev: u64,
-    policy: &AppExclusionPolicy,
-    required_target_pid: Option<i32>,
-) -> Result<(), String> {
+fn post_type_text(text: &str, ctx: &ActionCtx<'_>) -> Result<(), String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "event_source_failed")?;
-    let chars: Vec<char> = text.chars().collect();
-    for chunk in chars.chunks(16) {
-        verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
-        let part: String = chunk.iter().collect();
-        let down =
-            CGEvent::new_keyboard_event(source.clone(), 0, true).map_err(|_| "key_event_failed")?;
-        down.set_string(&part);
-        down.post(CGEventTapLocation::HID);
+    for seg in split_type_segments(text) {
+        verify_ready_to_post(ctx)?;
+        match seg {
+            TypeSegment::Text(part) => {
+                let down = CGEvent::new_keyboard_event(source.clone(), 0, true)
+                    .map_err(|_| "key_event_failed")?;
+                down.set_flags(CGEventFlags::CGEventFlagNull);
+                down.set_string(&part);
+                down.post(CGEventTapLocation::HID);
 
-        let up = CGEvent::new_keyboard_event(source.clone(), 0, false)
-            .map_err(|_| "key_event_failed")?;
-        up.post(CGEventTapLocation::HID);
+                let up = CGEvent::new_keyboard_event(source.clone(), 0, false)
+                    .map_err(|_| "key_event_failed")?;
+                up.set_flags(CGEventFlags::CGEventFlagNull);
+                up.post(CGEventTapLocation::HID);
+            }
+            TypeSegment::Key(code) => {
+                for down in [true, false] {
+                    let ev = CGEvent::new_keyboard_event(source.clone(), code, down)
+                        .map_err(|_| "key_event_failed")?;
+                    ev.set_flags(CGEventFlags::CGEventFlagNull);
+                    ev.post(CGEventTapLocation::HID);
+                }
+            }
+        }
     }
     Ok(())
 }
 
-fn post_key(
-    key: &str,
-    modifiers: Option<&[String]>,
-    guard: &RevisionGuard,
-    expected_rev: u64,
-    policy: &AppExclusionPolicy,
-    required_target_pid: Option<i32>,
-) -> Result<(), String> {
+fn post_key(key: &str, modifiers: Option<&[String]>, ctx: &ActionCtx<'_>) -> Result<(), String> {
     let code = map_keycode(key).ok_or_else(|| format!("unsupported_key:{key}"))?;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "event_source_failed")?;
     let flags = modifier_flags(modifiers);
-    verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
+    verify_ready_to_post(ctx)?;
+    if code == K_VK_ESCAPE {
+        SYNTHETIC_ESC_IGNORE_UNTIL_MS.store(
+            monotonic_ms().saturating_add(SYNTHETIC_ESC_SUPPRESS_MS),
+            Ordering::SeqCst,
+        );
+    }
     for down in [true, false] {
         let ev = CGEvent::new_keyboard_event(source.clone(), code, down)
             .map_err(|_| "key_event_failed")?;
-        if !flags.is_empty() {
-            ev.set_flags(flags);
-        }
+        ev.set_flags(flags);
         ev.post(CGEventTapLocation::HID);
+    }
+    if code == K_VK_ESCAPE {
+        SYNTHETIC_ESC_IGNORE_UNTIL_MS.store(
+            monotonic_ms().saturating_add(SYNTHETIC_ESC_SUPPRESS_MS),
+            Ordering::SeqCst,
+        );
     }
     Ok(())
 }
@@ -732,15 +1030,27 @@ fn post_key(
 fn post_scroll(
     dx: i32,
     dy: i32,
-    guard: &RevisionGuard,
-    expected_rev: u64,
-    policy: &AppExclusionPolicy,
-    required_target_pid: Option<i32>,
+    scroll_point: Option<(f64, f64)>,
+    ctx: &ActionCtx<'_>,
 ) -> Result<(), String> {
-    verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
+    verify_ready_to_post(ctx)?;
+    if let Some((px, py)) = scroll_point {
+        check_point_window_allowed(px, py, ctx.policy)?;
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .map_err(|_| "event_source_failed")?;
+        let move_ev = CGEvent::new_mouse_event(
+            source,
+            CGEventType::MouseMoved,
+            CGPoint::new(px, py),
+            CGMouseButton::Left,
+        )
+        .map_err(|_| "mouse_move_failed")?;
+        move_ev.set_flags(CGEventFlags::CGEventFlagNull);
+        move_ev.post(CGEventTapLocation::HID);
+    }
     unsafe {
         // kCGScrollEventUnitPixel = 0, kCGHIDEventTap = 0
-        let ev = CGEventCreateScrollWheelEvent(ptr::null(), 0, 2, dy, dx);
+        let ev = CGEventCreateScrollWheelEvent2(ptr::null(), 0, 2, dy, dx, 0);
         if ev.is_null() {
             return Err("scroll_event_failed".to_owned());
         }
@@ -750,6 +1060,7 @@ fn post_scroll(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute_action(
     req: &ScreenActionRequest,
     guard: &RevisionGuard,
@@ -758,9 +1069,11 @@ pub fn execute_action(
     prev_luma: &[u8],
     last_capture: Option<CaptureMetadata>,
     action_lock: &Mutex<()>,
+    bump_revision_on_success: bool,
 ) -> ActionResult {
     let _serialized = action_lock.lock().unwrap_or_else(|e| e.into_inner());
 
+    let expected_cancel_gen = guard.cancel_gen();
     let expected_rev = match guard.validate_action(req.revision) {
         Ok(rev) => rev,
         Err(err) => {
@@ -801,7 +1114,15 @@ pub fn execute_action(
         }
     };
 
-    if let Err(err) = verify_ready_to_post(guard, expected_rev, policy, required_target_pid) {
+    let ctx = ActionCtx {
+        guard,
+        expected_rev,
+        expected_cancel_gen,
+        policy,
+        required_target_pid,
+    };
+
+    if let Err(err) = verify_ready_to_post(&ctx) {
         return ActionResult {
             ok: false,
             screen_changed: false,
@@ -810,8 +1131,17 @@ pub fn execute_action(
         };
     }
 
+    let target_display = last_capture
+        .map(|m| {
+            resolve_display_for_point(
+                m.display_origin_x + m.display_width / 2.0,
+                m.display_origin_y + m.display_height / 2.0,
+            )
+        })
+        .unwrap_or_else(|| resolve_display_for_window(front.pid));
+
     let pre_luma = if prev_luma.is_empty() {
-        match capture_main_display(false, Some(policy)) {
+        match capture_display(target_display, false, Some(policy)) {
             Ok(c) => c.luma,
             Err(err) => {
                 return ActionResult {
@@ -826,72 +1156,97 @@ pub fn execute_action(
         prev_luma.to_vec()
     };
 
-    let resolved_point = req
+    let resolved_point = if let Some(id) = req
         .element_id
         .as_deref()
-        .and_then(|id| {
-            elements
-                .iter()
-                .find(|el| el.id == id)
-                .map(AxElement::center)
-        })
-        .or_else(|| match (req.x, req.y) {
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match resolve_ax_element(id, expected_rev, elements) {
+            Ok(el) => {
+                let (cx, cy) = el.center();
+                Some(match last_capture {
+                    Some(meta) => scale_image_point_to_display(cx, cy, &meta),
+                    None => (cx, cy),
+                })
+            }
+            Err(err) => {
+                return ActionResult {
+                    ok: false,
+                    screen_changed: false,
+                    error: Some(err),
+                    revision: guard.current_revision(),
+                };
+            }
+        }
+    } else {
+        match (req.x, req.y) {
             (Some(x), Some(y)) => Some(match last_capture {
                 Some(meta) => scale_image_point_to_display(x, y, &meta),
                 None => (x.max(0.0), y.max(0.0)),
             }),
             _ => None,
-        });
+        }
+    };
+
+    let focus_element_if_requested = || -> Result<(), String> {
+        if req
+            .element_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            let (x, y) = resolved_point.ok_or_else(|| "missing_coordinates".to_owned())?;
+            post_mouse_click(x, y, false, &ctx)?;
+            std::thread::sleep(Duration::from_millis(FOCUS_SETTLE_WAIT_MS));
+            verify_ready_to_post(&ctx)?;
+        }
+        Ok(())
+    };
 
     let action_res = match req.action.as_str() {
         "click" => match resolved_point {
-            Some((x, y)) => post_mouse_click(
-                x,
-                y,
-                false,
-                guard,
-                expected_rev,
-                policy,
-                required_target_pid,
-            ),
+            Some((x, y)) => post_mouse_click(x, y, false, &ctx),
             None => Err("missing_coordinates".to_owned()),
         },
         "double_click" => match resolved_point {
-            Some((x, y)) => {
-                post_mouse_click(x, y, true, guard, expected_rev, policy, required_target_pid)
-            }
+            Some((x, y)) => post_mouse_click(x, y, true, &ctx),
             None => Err("missing_coordinates".to_owned()),
         },
         "type" => match req.text.as_deref() {
             Some(text) if !text.is_empty() => {
-                post_type_text(text, guard, expected_rev, policy, required_target_pid)
+                focus_element_if_requested().and_then(|()| post_type_text(text, &ctx))
             }
             _ => Err("missing_text".to_owned()),
         },
         "key" => match req.key.as_deref() {
-            Some(k) if !k.is_empty() => post_key(
-                k,
-                req.modifiers.as_deref(),
-                guard,
-                expected_rev,
-                policy,
-                required_target_pid,
-            ),
+            Some(k) if !k.is_empty() => focus_element_if_requested()
+                .and_then(|()| post_key(k, req.modifiers.as_deref(), &ctx)),
             _ => Err("missing_key".to_owned()),
         },
-        "scroll" => post_scroll(
-            req.dx.unwrap_or(0),
-            req.dy.unwrap_or(-320),
-            guard,
-            expected_rev,
-            policy,
-            required_target_pid,
-        ),
+        "scroll" => {
+            let scroll_point = resolved_point.or_else(|| {
+                required_target_pid
+                    .and_then(focused_window_bounds)
+                    .map(|r| {
+                        (
+                            r.origin.x + r.size.width / 2.0,
+                            r.origin.y + r.size.height / 2.0,
+                        )
+                    })
+            });
+            post_scroll(
+                req.dx.unwrap_or(0),
+                req.dy.unwrap_or(-320),
+                scroll_point,
+                &ctx,
+            )
+        }
         "open_app" => match req.app_name.as_deref().map(str::trim) {
             Some(app) if !app.is_empty() => {
-                if let Err(err) = policy.check_allowed("", app, "") {
+                if let Err(err) = policy.check_open_app_allowed(app) {
                     Err(err)
-                } else if !guard.is_still_valid(expected_rev) {
+                } else if !guard.is_action_still_valid(expected_rev, expected_cancel_gen) {
                     Err("cancelled".to_owned())
                 } else {
                     Command::new("/usr/bin/open")
@@ -926,7 +1281,7 @@ pub fn execute_action(
     while waited < POST_ACTION_WAIT_MS {
         std::thread::sleep(Duration::from_millis(20));
         waited += 20;
-        if !guard.is_still_valid(expected_rev) {
+        if !guard.is_action_still_valid(expected_rev, expected_cancel_gen) {
             return ActionResult {
                 ok: false,
                 screen_changed: false,
@@ -936,7 +1291,7 @@ pub fn execute_action(
         }
     }
 
-    let post_luma = match capture_main_display(false, Some(policy)) {
+    let post_luma = match capture_display(target_display, false, Some(policy)) {
         Ok(c) => c.luma,
         Err(err) if err == "excluded_app" => {
             return ActionResult {
@@ -949,12 +1304,17 @@ pub fn execute_action(
         Err(_) => Vec::new(),
     };
     let screen_changed = compute_frame_diff(&pre_luma, &post_luma);
+    let final_revision = if bump_revision_on_success {
+        guard.bump_revision()
+    } else {
+        guard.current_revision()
+    };
 
     ActionResult {
         ok: true,
         screen_changed,
         error: None,
-        revision: guard.current_revision(),
+        revision: final_revision,
     }
 }
 
@@ -967,9 +1327,15 @@ pub fn spawn_escape_kill_monitor(
         .spawn(move || {
             let mut was_pressed = false;
             loop {
-                if guard.mode() == ScreenShareMode::Off {
+                if guard.mode() != ScreenShareMode::Do {
                     was_pressed = false;
                     std::thread::sleep(Duration::from_millis(120));
+                    continue;
+                }
+                let ignore_until = SYNTHETIC_ESC_IGNORE_UNTIL_MS.load(Ordering::SeqCst);
+                if monotonic_ms() < ignore_until {
+                    was_pressed = false;
+                    std::thread::sleep(Duration::from_millis(25));
                     continue;
                 }
                 // kCGEventSourceStateCombinedSessionState = 0
@@ -1026,6 +1392,7 @@ mod tests {
             &[],
             None,
             &lock,
+            false,
         );
         assert!(!res.ok);
         if res.error.as_deref() != Some("excluded_app") {
@@ -1049,6 +1416,7 @@ mod tests {
             &[],
             None,
             &lock,
+            false,
         );
         assert!(!denied_mode.ok);
         assert_eq!(denied_mode.error.as_deref(), Some("mode_not_do"));
@@ -1065,6 +1433,7 @@ mod tests {
             &[],
             None,
             &lock,
+            false,
         );
         assert!(!denied_kill.ok);
         assert_eq!(denied_kill.error.as_deref(), Some("killed"));
@@ -1079,6 +1448,8 @@ mod tests {
         let stale_meta = CaptureMetadata {
             revision: rev.saturating_sub(1),
             target_pid: 1234,
+            display_origin_x: 0.0,
+            display_origin_y: 0.0,
             display_width: 1440.0,
             display_height: 900.0,
             image_width: 1280,
@@ -1093,10 +1464,90 @@ mod tests {
             &[],
             Some(stale_meta),
             &lock,
+            false,
         );
         assert!(!res.ok);
         if res.error.as_deref() != Some("excluded_app") {
             assert_eq!(res.error.as_deref(), Some("stale_revision"));
+        }
+    }
+
+    #[test]
+    fn split_type_segments_chunks_by_utf16_units_and_maps_newlines_and_tabs() {
+        let emojis = "😀".repeat(12); // 24 UTF-16 code units -> 10 emojis (20 units) + 2 emojis (4 units)
+        let segs = split_type_segments(&emojis);
+        assert_eq!(
+            segs,
+            vec![
+                TypeSegment::Text("😀".repeat(10)),
+                TypeSegment::Text("😀".repeat(2)),
+            ]
+        );
+        for s in &segs {
+            if let TypeSegment::Text(t) = s {
+                assert!(t.encode_utf16().count() <= MAX_UTF16_CHUNK_UNITS);
+            }
+        }
+
+        let mixed = "hello\nworld\r\nfoo\tbar";
+        assert_eq!(
+            split_type_segments(mixed),
+            vec![
+                TypeSegment::Text("hello".into()),
+                TypeSegment::Key(K_VK_RETURN),
+                TypeSegment::Text("world".into()),
+                TypeSegment::Key(K_VK_RETURN),
+                TypeSegment::Text("foo".into()),
+                TypeSegment::Key(K_VK_TAB),
+                TypeSegment::Text("bar".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn ax_role_and_subrole_helpers_protect_secure_and_editable_fields() {
+        assert!(is_secure_ax_subrole(Some("AXSecureTextField")));
+        assert!(!is_secure_ax_subrole(Some("AXSearchField")));
+        assert!(!is_secure_ax_subrole(None));
+
+        assert!(is_editable_ax_role("AXTextField"));
+        assert!(is_editable_ax_role("AXTextArea"));
+        assert!(is_editable_ax_role("AXComboBox"));
+        assert!(!is_editable_ax_role("AXButton"));
+    }
+
+    #[test]
+    fn execute_action_rejects_blocked_open_app_and_path_traversal() {
+        let guard = RevisionGuard::new();
+        let rev = guard.set_mode(ScreenShareMode::Do);
+        let policy = AppExclusionPolicy::default();
+        let lock = Mutex::new(());
+
+        for (app_name, expected_err) in [
+            ("Terminal", "excluded_app"),
+            ("com.apple.Terminal", "excluded_app"),
+            ("dev.tmgr.desktop", "excluded_app"),
+            ("/Applications/Terminal.app", "invalid_app_name"),
+            ("../Evil", "invalid_app_name"),
+        ] {
+            let req = ScreenActionRequest {
+                action: "open_app".into(),
+                element_id: None,
+                x: None,
+                y: None,
+                text: None,
+                key: None,
+                modifiers: None,
+                dx: None,
+                dy: None,
+                app_name: Some(app_name.into()),
+                revision: Some(rev),
+            };
+            let res = execute_action(&req, &guard, &policy, &[], &[100u8; 4], None, &lock, false);
+            assert!(!res.ok);
+            if res.error.as_deref() != Some("excluded_app") {
+                assert_eq!(res.error.as_deref(), Some(expected_err));
+            }
         }
     }
 }

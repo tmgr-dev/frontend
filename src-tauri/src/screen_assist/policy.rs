@@ -15,8 +15,35 @@ pub const DEFAULT_EXCLUDED_PATTERNS: &[&str] = &[
     "passwords",
     "bitwarden",
     "keepassxc",
-    "auth",
+    "authenticator",
+    "authy",
+    "com.apple.securityagent",
+    "coreauthui",
+    "com.apple.passwords",
+    "com.apple.keychainaccess",
+    "com.agilebits",
+    "com.bitwarden",
+    "org.keepassxc",
     "banking",
+];
+
+pub const OPEN_APP_BLOCKED_PATTERNS: &[&str] = &[
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.warp-stable",
+    "com.mitchellh.ghostty",
+    "com.apple.systempreferences",
+    "com.apple.systemsettings",
+    "dev.tmgr.desktop",
+    "terminal",
+    "iterm",
+    "warp",
+    "ghostty",
+    "system preferences",
+    "system settings",
+    "системные настройки",
+    "терминал",
+    "tmgr",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -49,6 +76,8 @@ impl AxElement {
 pub struct CaptureMetadata {
     pub revision: u64,
     pub target_pid: i32,
+    pub display_origin_x: f64,
+    pub display_origin_y: f64,
     pub display_width: f64,
     pub display_height: f64,
     pub image_width: u32,
@@ -61,13 +90,72 @@ pub fn scale_image_point_to_display(x: f64, y: f64, meta: &CaptureMetadata) -> (
         || meta.display_width <= 0.0
         || meta.display_height <= 0.0
     {
-        return (x.max(0.0), y.max(0.0));
+        return (meta.display_origin_x + x.max(0.0), meta.display_origin_y + y.max(0.0));
     }
     let max_x = (meta.display_width - 1.0).max(0.0);
     let max_y = (meta.display_height - 1.0).max(0.0);
-    let sx = (x * meta.display_width / f64::from(meta.image_width)).clamp(0.0, max_x);
-    let sy = (y * meta.display_height / f64::from(meta.image_height)).clamp(0.0, max_y);
+    let sx =
+        meta.display_origin_x + (x * meta.display_width / f64::from(meta.image_width)).clamp(0.0, max_x);
+    let sy =
+        meta.display_origin_y + (y * meta.display_height / f64::from(meta.image_height)).clamp(0.0, max_y);
     (sx, sy)
+}
+
+pub fn scale_display_rect_to_image(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    meta: &CaptureMetadata,
+) -> (f64, f64, f64, f64) {
+    if meta.image_width == 0
+        || meta.image_height == 0
+        || meta.display_width <= 0.0
+        || meta.display_height <= 0.0
+    {
+        return (
+            (x - meta.display_origin_x).round(),
+            (y - meta.display_origin_y).round(),
+            w.round(),
+            h.round(),
+        );
+    }
+    let sx = f64::from(meta.image_width) / meta.display_width;
+    let sy = f64::from(meta.image_height) / meta.display_height;
+    let ix = ((x - meta.display_origin_x) * sx).round();
+    let iy = ((y - meta.display_origin_y) * sy).round();
+    let iw = (w * sx).round();
+    let ih = (h * sy).round();
+    (ix, iy, iw, ih)
+}
+
+pub fn parse_element_revision(element_id: &str) -> Option<u64> {
+    let rest = element_id.strip_prefix('r')?;
+    let (rev_str, elem_str) = rest.split_once("-e")?;
+    if elem_str.is_empty() || !elem_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    rev_str.parse::<u64>().ok()
+}
+
+pub fn resolve_ax_element<'a>(
+    element_id: &str,
+    expected_rev: u64,
+    elements: &'a [AxElement],
+) -> Result<&'a AxElement, String> {
+    let trimmed = element_id.trim();
+    if trimmed.is_empty() {
+        return Err("element_not_found".to_owned());
+    }
+    if let Some(el_rev) = parse_element_revision(trimmed) {
+        if el_rev != expected_rev {
+            return Err("stale_revision".to_owned());
+        }
+    }
+    elements
+        .iter()
+        .find(|el| el.id == trimmed)
+        .ok_or_else(|| "element_not_found".to_owned())
 }
 
 pub fn resolve_action_target(
@@ -152,11 +240,31 @@ impl AppExclusionPolicy {
         }
         Ok(())
     }
+
+    pub fn check_open_app_allowed(&self, app_name: &str) -> Result<(), String> {
+        let trimmed = app_name.trim();
+        if trimmed.is_empty() {
+            return Err("missing_app_name".to_owned());
+        }
+        if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+            return Err("invalid_app_name".to_owned());
+        }
+        self.check_allowed(trimmed, trimmed, "")?;
+        let lower = trimmed.to_lowercase();
+        if OPEN_APP_BLOCKED_PATTERNS
+            .iter()
+            .any(|pat| !pat.is_empty() && lower.contains(pat))
+        {
+            return Err("excluded_app".to_owned());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct GuardState {
     revision: u64,
+    cancel_gen: u64,
     killed: bool,
     mode: ScreenShareMode,
 }
@@ -176,6 +284,7 @@ impl RevisionGuard {
         Self {
             state: Mutex::new(GuardState {
                 revision: 1,
+                cancel_gen: 0,
                 killed: false,
                 mode: ScreenShareMode::Off,
             }),
@@ -185,6 +294,13 @@ impl RevisionGuard {
     pub fn snapshot(&self) -> (ScreenShareMode, u64, bool) {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (st.mode, st.revision, st.killed)
+    }
+
+    pub fn cancel_gen(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel_gen
     }
 
     pub fn current_revision(&self) -> u64 {
@@ -215,16 +331,25 @@ impl RevisionGuard {
                 || next == ScreenShareMode::Off)
         {
             st.revision = st.revision.saturating_add(1);
+            st.cancel_gen = st.cancel_gen.saturating_add(1);
         }
         st.revision
     }
 
-    pub fn cancel(&self, min_rev: Option<u64>) -> u64 {
+    pub fn cancel(&self, server_rev: Option<u64>) -> u64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.revision = match min_rev {
-            Some(min) => st.revision.max(min).saturating_add(1),
+        st.cancel_gen = st.cancel_gen.saturating_add(1);
+        st.revision = match server_rev {
+            Some(rev) => st.revision.max(rev),
             None => st.revision.saturating_add(1),
         };
+        st.revision
+    }
+
+    pub fn bump_revision(&self) -> u64 {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.revision = st.revision.saturating_add(1);
+        st.cancel_gen = st.cancel_gen.saturating_add(1);
         st.revision
     }
 
@@ -233,6 +358,7 @@ impl RevisionGuard {
         st.killed = true;
         st.mode = ScreenShareMode::Off;
         st.revision = st.revision.saturating_add(1);
+        st.cancel_gen = st.cancel_gen.saturating_add(1);
         st.revision
     }
 
@@ -253,9 +379,12 @@ impl RevisionGuard {
         Ok(st.revision)
     }
 
-    pub fn is_still_valid(&self, expected_revision: u64) -> bool {
+    pub fn is_action_still_valid(&self, expected_revision: u64, expected_cancel_gen: u64) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        !st.killed && st.mode == ScreenShareMode::Do && st.revision == expected_revision
+        !st.killed
+            && st.mode == ScreenShareMode::Do
+            && st.revision == expected_revision
+            && st.cancel_gen == expected_cancel_gen
     }
 }
 
@@ -521,15 +650,27 @@ mod tests {
     }
 
     #[test]
-    fn exclusion_policy_blocks_sensitive_apps_case_insensitively() {
+    fn exclusion_policy_blocks_sensitive_apps_and_avoids_overbroad_auth_false_positives() {
         let policy = AppExclusionPolicy::default();
         assert!(policy.is_excluded("com.agilebits.onepassword7", "1Password", "Vault"));
-        assert!(policy.is_excluded("com.apple.keychainaccess", "Keychain Access", "login"));
-        assert!(policy.is_excluded("com.apple.Passwords", "Passwords", "All Passwords"));
+        assert!(policy.is_excluded("com.apple.keychainaccess", "Связка ключей", "login"));
+        assert!(policy.is_excluded("com.apple.Passwords", "Пароли", "Все пароли"));
         assert!(policy.is_excluded("com.bitwarden.desktop", "Bitwarden", ""));
         assert!(policy.is_excluded("org.keepassxc.keepassxc", "KeePassXC", "db.kdbx"));
-        assert!(policy.is_excluded("com.google.Chrome", "Chrome", "Two-Factor Auth Login"));
+        assert!(policy.is_excluded("com.apple.SecurityAgent", "SecurityAgent", ""));
+        assert!(policy.is_excluded("com.apple.CoreAuthUI", "CoreAuthUI", ""));
+        assert!(policy.is_excluded("com.authy.desktop", "Authy", ""));
+        assert!(policy.is_excluded("com.google.Chrome", "Chrome", "Google Authenticator"));
         assert!(policy.is_excluded("com.apple.Safari", "Safari", "Online Banking — Balance"));
+
+        assert!(
+            !policy.is_excluded("com.apple.dt.Xcode", "Xcode", "AuthController.java"),
+            "targeted patterns must not block unrelated code/docs containing 'auth'"
+        );
+        assert!(
+            !policy.is_excluded("com.apple.Safari", "Safari", "Authoring Guide"),
+            "targeted patterns must not block 'Authoring'"
+        );
 
         assert_eq!(
             policy.check_allowed("com.agilebits.onepassword7", "1Password", ""),
@@ -538,6 +679,47 @@ mod tests {
         assert!(policy
             .check_allowed("com.apple.dt.Xcode", "Xcode", "main.rs")
             .is_ok());
+    }
+
+    #[test]
+    fn open_app_policy_blocks_terminals_settings_self_and_paths() {
+        let policy = AppExclusionPolicy::default();
+        for blocked in [
+            "Terminal",
+            "com.apple.Terminal",
+            "iTerm2",
+            "com.googlecode.iterm2",
+            "Warp",
+            "dev.warp.Warp-Stable",
+            "Ghostty",
+            "com.mitchellh.ghostty",
+            "System Settings",
+            "com.apple.systempreferences",
+            "TMGR",
+            "dev.tmgr.desktop",
+            "1Password",
+            "Терминал",
+        ] {
+            assert_eq!(
+                policy.check_open_app_allowed(blocked),
+                Err("excluded_app".to_owned()),
+                "expected {blocked} to be blocked"
+            );
+        }
+        for invalid in [
+            "/Applications/Evil.app",
+            "../Terminal",
+            "foo/bar",
+            "foo\\bar",
+        ] {
+            assert_eq!(
+                policy.check_open_app_allowed(invalid),
+                Err("invalid_app_name".to_owned()),
+                "expected {invalid} to be rejected as invalid_app_name"
+            );
+        }
+        assert!(policy.check_open_app_allowed("Safari").is_ok());
+        assert!(policy.check_open_app_allowed("Slack").is_ok());
     }
 
     #[test]
@@ -575,19 +757,34 @@ mod tests {
             Err("stale_revision".to_owned())
         );
         assert_eq!(guard.validate_action(Some(r2)), Ok(r2));
-        assert!(guard.is_still_valid(r2));
+        let gen_before_sync = guard.cancel_gen();
+        assert!(guard.is_action_still_valid(r2, gen_before_sync));
 
-        let r3 = guard.cancel(Some(r2));
-        assert!(r3 > r2);
+        let r_sync_same = guard.cancel(Some(r2));
+        assert_eq!(
+            r_sync_same, r2,
+            "server-sync cancel at current rev must not jump ahead"
+        );
+        assert!(
+            !guard.is_action_still_valid(r2, gen_before_sync),
+            "same-revision server-sync cancel must still abort in-flight actions"
+        );
+        let r_sync_ahead = guard.cancel(Some(r2 + 3));
+        assert_eq!(
+            r_sync_ahead,
+            r2 + 3,
+            "server-sync cancel must sync to server_rev without +1"
+        );
         assert_eq!(
             guard.validate_action(Some(r2)),
             Err("stale_revision".to_owned())
         );
-        assert_eq!(
-            guard.validate_action(Some(r3 + 5)),
-            Err("stale_revision".to_owned())
-        );
-        assert!(!guard.is_still_valid(r2));
+        assert_eq!(guard.validate_action(Some(r_sync_ahead)), Ok(r_sync_ahead));
+
+        let gen_before_local_cancel = guard.cancel_gen();
+        let r3 = guard.cancel(None);
+        assert_eq!(r3, r_sync_ahead + 1, "local cancel must bump revision by 1");
+        assert!(!guard.is_action_still_valid(r_sync_ahead, gen_before_local_cancel));
         assert_eq!(guard.validate_action(Some(r3)), Ok(r3));
 
         let r4 = guard.kill();
@@ -595,7 +792,7 @@ mod tests {
         assert!(guard.is_killed());
         assert_eq!(guard.mode(), ScreenShareMode::Off);
         assert_eq!(guard.validate_action(Some(r4)), Err("killed".to_owned()));
-        assert!(!guard.is_still_valid(r4));
+        assert!(!guard.is_action_still_valid(r4, guard.cancel_gen()));
 
         let r5 = guard.set_mode(ScreenShareMode::Do);
         assert!(!guard.is_killed());
@@ -603,23 +800,60 @@ mod tests {
     }
 
     #[test]
-    fn scale_image_point_maps_resized_coords_into_logical_display_bounds() {
+    fn scale_image_point_and_display_rect_roundtrip_on_negative_origin_retina_display() {
         let meta = CaptureMetadata {
             revision: 2,
             target_pid: 42,
+            display_origin_x: -1920.0,
+            display_origin_y: -120.0,
             display_width: 1920.0,
             display_height: 1080.0,
             image_width: 1280,
             image_height: 720,
         };
+        let (ix, iy, iw, ih) = scale_display_rect_to_image(-960.0, 420.0, 120.0, 48.0, &meta);
+        assert_eq!((ix, iy, iw, ih), (640.0, 360.0, 80.0, 32.0));
+
+        let cx = ix + iw / 2.0;
+        let cy = iy + ih / 2.0;
         assert_eq!(
-            scale_image_point_to_display(640.0, 360.0, &meta),
-            (960.0, 540.0)
+            scale_image_point_to_display(cx, cy, &meta),
+            (-900.0, 444.0)
         );
-        assert_eq!(scale_image_point_to_display(-10.0, -5.0, &meta), (0.0, 0.0));
+        assert_eq!(
+            scale_image_point_to_display(-10.0, -5.0, &meta),
+            (-1920.0, -120.0)
+        );
         assert_eq!(
             scale_image_point_to_display(5000.0, 5000.0, &meta),
-            (1919.0, 1079.0)
+            (-1.0, 959.0)
+        );
+    }
+
+    #[test]
+    fn revision_bound_element_ids_reject_stale_captures() {
+        assert_eq!(parse_element_revision("r3-e1"), Some(3));
+        assert_eq!(parse_element_revision("r42-e12"), Some(42));
+        assert_eq!(parse_element_revision("e1"), None);
+        assert_eq!(parse_element_revision("r3-e"), None);
+
+        let els = vec![AxElement {
+            id: "r3-e1".into(),
+            role: "AXButton".into(),
+            label: "Save".into(),
+            x: 100.0,
+            y: 200.0,
+            w: 80.0,
+            h: 32.0,
+        }];
+        assert_eq!(resolve_ax_element("r3-e1", 3, &els).unwrap().id, "r3-e1");
+        assert_eq!(
+            resolve_ax_element("r2-e1", 3, &els),
+            Err("stale_revision".to_owned())
+        );
+        assert_eq!(
+            resolve_ax_element("r3-e99", 3, &els),
+            Err("element_not_found".to_owned())
         );
     }
 
@@ -720,6 +954,8 @@ mod tests {
         let meta = CaptureMetadata {
             revision: 3,
             target_pid: 4242,
+            display_origin_x: 0.0,
+            display_origin_y: 0.0,
             display_width: 1440.0,
             display_height: 900.0,
             image_width: 1280,

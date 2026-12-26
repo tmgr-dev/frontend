@@ -79,6 +79,9 @@ interface StatefulScreenAssistHarness {
 	setExcludedApp: (excluded: boolean) => void;
 	clearLastCapture: () => void;
 	setNextActionError: (error: string | null, bumpRev?: boolean) => void;
+	setNextLocalCommand: (
+		outcome: ((currentRev: number) => LocalFastCommandOutcome) | null,
+	) => void;
 	pauseNextCapture: () => () => void;
 }
 
@@ -89,6 +92,8 @@ function createStatefulScreenAssist(): StatefulScreenAssistHarness {
 	let lastCaptureRev: number | null = null;
 	let excludedApp = false;
 	let nextActionError: { error: string; bumpRev: boolean } | null = null;
+	let nextLocalCommand:
+		((currentRev: number) => LocalFastCommandOutcome) | null = null;
 	let pendingCaptureRelease: (() => void) | null = null;
 	let pendingCaptureGate: Promise<void> | null = null;
 	let killedCb: ((payload: { revision: number }) => void) | null = null;
@@ -207,7 +212,8 @@ function createStatefulScreenAssist(): StatefulScreenAssistHarness {
 			return { ok: true, screen_changed: true, revision };
 		},
 		async cancel(rev?: number): Promise<ScreenAssistStatus> {
-			revision = Math.max(revision, rev ?? 0) + 1;
+			revision =
+				typeof rev === 'number' ? Math.max(revision, rev) : revision + 1;
 			return { mode, revision, killed };
 		},
 		async kill(): Promise<ScreenAssistStatus> {
@@ -217,6 +223,15 @@ function createStatefulScreenAssist(): StatefulScreenAssistHarness {
 			return { mode, revision, killed };
 		},
 		async tryLocalCommand(): Promise<LocalFastCommandOutcome> {
+			if (nextLocalCommand) {
+				const fn = nextLocalCommand;
+				nextLocalCommand = null;
+				const outcome = fn(revision);
+				if (outcome.matched && outcome.result?.ok) {
+					revision = outcome.result.revision;
+				}
+				return outcome;
+			}
 			return { matched: false };
 		},
 		async onKilled(cb) {
@@ -246,6 +261,9 @@ function createStatefulScreenAssist(): StatefulScreenAssistHarness {
 		},
 		setNextActionError: (error: string | null, bumpRev = false) => {
 			nextActionError = error ? { error, bumpRev } : null;
+		},
+		setNextLocalCommand: (fn) => {
+			nextLocalCommand = fn;
 		},
 		pauseNextCapture: () => {
 			pendingCaptureGate = new Promise<void>((resolve) => {
@@ -560,10 +578,67 @@ describe('Voice Call Screen Assist — stale revision & mode switch recovery', (
 			),
 		).toMatchObject({ ok: true });
 
-		// Monotonic revision: advancing revision via screen.cancel is not rolled back
+		// Server-sync cancel adopts exact server revision without jumping +1 ahead,
+		// and older server revisions cannot roll it backward.
 		transport.emit({ type: 'screen.cancel', revision: 10, reason: 'barge_in' });
 		await flush();
-		expect(ctrl.state.screenRevision).toBe(11);
+		expect(ctrl.state.screenRevision).toBe(10);
+
+		transport.emit({ type: 'screen.cancel', revision: 5, reason: 'stale' });
+		await flush();
+		expect(ctrl.state.screenRevision).toBe(10);
+
+		await ctrl.dispose();
+	});
+
+	test('local fast-path command bumps revision, sends barge_in + LOCAL ACTION EXECUTED context note, and recaptures', async () => {
+		const sa = createStatefulScreenAssist();
+		const { transport, ctrl } = await startConnectedCall(sa);
+
+		await ctrl.setScreenShareMode('do');
+		await flush();
+		const revBefore = ctrl.state.screenRevision;
+		const capturesBefore = sa.captureCalls.length;
+
+		sa.setNextLocalCommand((curRev) => ({
+			matched: true,
+			action: {
+				kind: 'click',
+				element_id: `r${curRev}-e1`,
+				label: 'Save',
+				x: 140,
+				y: 216,
+			},
+			result: {
+				ok: true,
+				screen_changed: true,
+				revision: curRev + 1,
+			},
+		}));
+
+		transport.emit({
+			type: 'transcript.delta',
+			item_id: 'u1',
+			role: 'user',
+			text: 'Click Save',
+			final: true,
+		});
+		await flush();
+		await flush();
+
+		expect(ctrl.state.screenRevision).toBe(revBefore + 1);
+		expect(transport.sent.some((m) => m.type === 'barge_in')).toBe(true);
+		const ctxNote = transport.sent.find(
+			(m) =>
+				m.type === 'context.update' &&
+				m.messages.some((msg) =>
+					msg.text.includes('[LOCAL ACTION EXECUTED] click "Save"'),
+				),
+		);
+		expect(ctxNote).toBeDefined();
+		expect(sa.captureCalls.slice(capturesBefore)).toEqual([
+			{ trigger: 'post_action', revision: revBefore + 1 },
+		]);
 
 		await ctrl.dispose();
 	});

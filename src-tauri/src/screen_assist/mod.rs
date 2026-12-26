@@ -23,8 +23,8 @@ use tauri::{
 };
 
 use policy::{
-    scale_image_point_to_display, try_local_fast_path, AppExclusionPolicy, AxElement,
-    CaptureMetadata, LocalFastAction, RevisionGuard, ScreenShareMode,
+    resolve_ax_element, scale_image_point_to_display, try_local_fast_path, AppExclusionPolicy,
+    AxElement, CaptureMetadata, LocalFastAction, RevisionGuard, ScreenShareMode,
 };
 
 pub const OVERLAY_LABEL: &str = "screen-assist-overlay";
@@ -227,6 +227,47 @@ fn ensure_overlay_window<R: Runtime>(
     Ok(window)
 }
 
+fn ensure_manager_window<R: Runtime>(window: &tauri::Webview<R>) -> Result<(), String> {
+    if !crate::manager::is_manager_label(window.label()) {
+        return Err("not allowed from this window".to_owned());
+    }
+    Ok(())
+}
+
+fn compute_overlay_geometry(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
+    let box_w = w.max(24.0);
+    let box_h = h.max(24.0);
+    let win_x = x - OVERLAY_PAD;
+    let win_y = y - OVERLAY_PAD - OVERLAY_LABEL_SPACE;
+    let win_w = box_w + OVERLAY_PAD * 2.0;
+    let win_h = box_h + OVERLAY_PAD * 2.0 + OVERLAY_LABEL_SPACE;
+    let rel_x = OVERLAY_PAD;
+    let rel_y = OVERLAY_PAD + OVERLAY_LABEL_SPACE;
+    (win_x, win_y, win_w, win_h, rel_x, rel_y)
+}
+
+fn resolve_highlight_rect(
+    rect: (f64, f64, f64, f64),
+    element_id: Option<&str>,
+    current_rev: u64,
+    elements: &[AxElement],
+    last_capture: Option<CaptureMetadata>,
+) -> Result<(f64, f64, f64, f64), String> {
+    let (ix, iy, iw, ih) = if let Some(id) = element_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let el = resolve_ax_element(id, current_rev, elements)?;
+        (el.x, el.y, el.w, el.h)
+    } else {
+        rect
+    };
+    if let Some(meta) = last_capture {
+        let (sx, sy) = scale_image_point_to_display(ix, iy, &meta);
+        let (ex, ey) = scale_image_point_to_display(ix + iw, iy + ih, &meta);
+        Ok((sx, sy, (ex - sx).max(24.0), (ey - sy).max(24.0)))
+    } else {
+        Ok((ix, iy, iw.max(24.0), ih.max(24.0)))
+    }
+}
+
 fn show_highlight_overlay<R: Runtime>(
     app: &AppHandle<R>,
     x: f64,
@@ -241,12 +282,7 @@ fn show_highlight_overlay<R: Runtime>(
 
     let box_w = w.max(24.0);
     let box_h = h.max(24.0);
-    let win_x = (x - OVERLAY_PAD).max(0.0);
-    let win_y = (y - OVERLAY_PAD - OVERLAY_LABEL_SPACE).max(0.0);
-    let win_w = box_w + OVERLAY_PAD * 2.0;
-    let win_h = box_h + OVERLAY_PAD * 2.0 + OVERLAY_LABEL_SPACE;
-    let rel_x = (x - win_x).max(0.0);
-    let rel_y = (y - win_y).max(0.0);
+    let (win_x, win_y, win_w, win_h, rel_x, rel_y) = compute_overlay_geometry(x, y, box_w, box_h);
 
     let _ = win.set_position(LogicalPosition::new(win_x, win_y));
     let _ = win.set_size(LogicalSize::new(win_w, win_h));
@@ -289,9 +325,11 @@ fn show_highlight_overlay<R: Runtime>(
 
 #[tauri::command]
 pub fn screen_assist_set_mode<R: Runtime>(
+    window: tauri::Webview<R>,
     app: AppHandle<R>,
     mode: ScreenShareMode,
 ) -> Result<ScreenAssistStatus, String> {
+    ensure_manager_window(&window)?;
     let state = state_of(&app)?;
     let status = state.set_mode_and_reset(mode);
     if mode == ScreenShareMode::Off {
@@ -304,9 +342,11 @@ pub fn screen_assist_set_mode<R: Runtime>(
 
 #[tauri::command]
 pub async fn screen_assist_capture_frame<R: Runtime>(
+    window: tauri::Webview<R>,
     app: AppHandle<R>,
     trigger: String,
 ) -> Result<CapturedFrame, String> {
+    ensure_manager_window(&window)?;
     let (guard, mode, capture_rev, policy, last_elements, last_luma, last_capture) = {
         let state = state_of(&app)?;
         let (mode, capture_rev, _) = state.guard.snapshot();
@@ -328,10 +368,11 @@ pub async fn screen_assist_capture_frame<R: Runtime>(
         return Err("screen_share_off".to_owned());
     }
     log::debug!("[screen_assist] capture trigger={trigger}");
-    let (frame, mut meta) =
-        tauri::async_runtime::spawn_blocking(move || platform::capture_frontmost_frame(&policy))
-            .await
-            .map_err(|e| format!("capture_join_error:{e}"))??;
+    let (frame, mut meta) = tauri::async_runtime::spawn_blocking(move || {
+        platform::capture_frontmost_frame(&policy, capture_rev)
+    })
+    .await
+    .map_err(|e| format!("capture_join_error:{e}"))??;
 
     if guard.current_revision() == capture_rev && guard.mode() != ScreenShareMode::Off {
         meta.revision = capture_rev;
@@ -343,7 +384,9 @@ pub async fn screen_assist_capture_frame<R: Runtime>(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn screen_assist_highlight<R: Runtime>(
+    window: tauri::Webview<R>,
     app: AppHandle<R>,
     x: f64,
     y: f64,
@@ -352,30 +395,25 @@ pub fn screen_assist_highlight<R: Runtime>(
     label: String,
     element_id: Option<String>,
 ) -> Result<HighlightResult, String> {
+    ensure_manager_window(&window)?;
     let state = state_of(&app)?;
-    if state.guard.mode() == ScreenShareMode::Off {
+    let (mode, current_rev, _) = state.guard.snapshot();
+    if mode == ScreenShareMode::Off {
         return Err("screen_share_off".to_owned());
     }
-    let (rx, ry, rw, rh) = element_id
-        .as_deref()
-        .and_then(|id| {
-            state
-                .last_elements
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .find(|el| el.id == id)
-                .map(|el| (el.x, el.y, el.w, el.h))
-        })
-        .unwrap_or_else(|| {
-            if let Some(meta) = *state.last_capture.read().unwrap_or_else(|e| e.into_inner()) {
-                let (sx, sy) = scale_image_point_to_display(x, y, &meta);
-                let (ex, ey) = scale_image_point_to_display(x + w, y + h, &meta);
-                (sx, sy, (ex - sx).max(24.0), (ey - sy).max(24.0))
-            } else {
-                (x, y, w, h)
-            }
-        });
+    let elements = state
+        .last_elements
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let last_capture = *state.last_capture.read().unwrap_or_else(|e| e.into_inner());
+    let (rx, ry, rw, rh) = resolve_highlight_rect(
+        (x, y, w, h),
+        element_id.as_deref(),
+        current_rev,
+        &elements,
+        last_capture,
+    )?;
 
     show_highlight_overlay(&app, rx, ry, rw, rh, &label)?;
     Ok(HighlightResult {
@@ -389,9 +427,11 @@ pub fn screen_assist_highlight<R: Runtime>(
 
 #[tauri::command]
 pub async fn screen_assist_execute_action<R: Runtime>(
+    window: tauri::Webview<R>,
     app: AppHandle<R>,
     req: ScreenActionRequest,
 ) -> Result<ActionResult, String> {
+    ensure_manager_window(&window)?;
     let (guard, policy, elements, prev_luma, last_capture, action_lock) = {
         let state = state_of(&app)?;
         (
@@ -425,6 +465,7 @@ pub async fn screen_assist_execute_action<R: Runtime>(
             &prev_luma,
             last_capture,
             &action_lock,
+            false,
         )
     })
     .await
@@ -434,9 +475,11 @@ pub async fn screen_assist_execute_action<R: Runtime>(
 
 #[tauri::command]
 pub fn screen_assist_cancel<R: Runtime>(
+    window: tauri::Webview<R>,
     app: AppHandle<R>,
     revision: Option<u64>,
 ) -> Result<ScreenAssistStatus, String> {
+    ensure_manager_window(&window)?;
     let state = state_of(&app)?;
     state.guard.cancel(revision);
     hide_overlay(&app);
@@ -444,7 +487,11 @@ pub fn screen_assist_cancel<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn screen_assist_kill<R: Runtime>(app: AppHandle<R>) -> Result<ScreenAssistStatus, String> {
+pub fn screen_assist_kill<R: Runtime>(
+    window: tauri::Webview<R>,
+    app: AppHandle<R>,
+) -> Result<ScreenAssistStatus, String> {
+    ensure_manager_window(&window)?;
     let state = state_of(&app)?;
     let revision = state.guard.kill();
     hide_overlay(&app);
@@ -454,9 +501,11 @@ pub fn screen_assist_kill<R: Runtime>(app: AppHandle<R>) -> Result<ScreenAssistS
 
 #[tauri::command]
 pub async fn screen_assist_try_local_command<R: Runtime>(
+    window: tauri::Webview<R>,
     app: AppHandle<R>,
     transcript: String,
 ) -> Result<LocalCommandOutcome, String> {
+    ensure_manager_window(&window)?;
     let (guard, policy, elements, prev_luma, last_capture, action_lock) = {
         let state = state_of(&app)?;
         if state.guard.mode() != ScreenShareMode::Do || state.guard.is_killed() {
@@ -550,6 +599,7 @@ pub async fn screen_assist_try_local_command<R: Runtime>(
             &prev_luma,
             last_capture,
             &action_lock,
+            true,
         )
     })
     .await
@@ -591,6 +641,8 @@ mod tests {
         *st.last_capture.write().unwrap() = Some(CaptureMetadata {
             revision: s1.revision,
             target_pid: 123,
+            display_origin_x: 0.0,
+            display_origin_y: 0.0,
             display_width: 1440.0,
             display_height: 900.0,
             image_width: 1280,
@@ -601,6 +653,54 @@ mod tests {
         assert!(s2.revision > s1.revision);
         assert!(st.last_elements.read().unwrap().is_empty());
         assert!(st.last_capture.read().unwrap().is_none());
+    }
+
+    #[test]
+    fn overlay_geometry_preserves_negative_coordinates_on_secondary_monitors() {
+        let (win_x, win_y, win_w, win_h, rel_x, rel_y) =
+            compute_overlay_geometry(-960.0, -100.0, 120.0, 48.0);
+        assert_eq!(win_x, -960.0 - OVERLAY_PAD);
+        assert_eq!(win_y, -100.0 - OVERLAY_PAD - OVERLAY_LABEL_SPACE);
+        assert_eq!(win_w, 120.0 + OVERLAY_PAD * 2.0);
+        assert_eq!(win_h, 48.0 + OVERLAY_PAD * 2.0 + OVERLAY_LABEL_SPACE);
+        assert_eq!(rel_x, OVERLAY_PAD);
+        assert_eq!(rel_y, OVERLAY_PAD + OVERLAY_LABEL_SPACE);
+    }
+
+    #[test]
+    fn highlight_rejects_unresolved_or_stale_element_id_and_scales_retina_coords() {
+        let meta = CaptureMetadata {
+            revision: 3,
+            target_pid: 42,
+            display_origin_x: -1920.0,
+            display_origin_y: 0.0,
+            display_width: 1920.0,
+            display_height: 1080.0,
+            image_width: 1280,
+            image_height: 720,
+        };
+        let els = vec![AxElement {
+            id: "r3-e1".into(),
+            role: "AXButton".into(),
+            label: "Save".into(),
+            x: 640.0,
+            y: 360.0,
+            w: 80.0,
+            h: 32.0,
+        }];
+
+        assert_eq!(
+            resolve_highlight_rect((0.0, 0.0, 0.0, 0.0), Some("r2-e1"), 3, &els, Some(meta)),
+            Err("stale_revision".to_owned())
+        );
+        assert_eq!(
+            resolve_highlight_rect((0.0, 0.0, 0.0, 0.0), Some("r3-e99"), 3, &els, Some(meta)),
+            Err("element_not_found".to_owned())
+        );
+        assert_eq!(
+            resolve_highlight_rect((0.0, 0.0, 0.0, 0.0), Some("r3-e1"), 3, &els, Some(meta)),
+            Ok((-960.0, 540.0, 120.0, 48.0))
+        );
     }
 
     #[test]
@@ -621,7 +721,7 @@ mod tests {
     fn non_macos_stub_rejects_capture_and_enforces_guard() {
         let policy = AppExclusionPolicy::default();
         assert_eq!(
-            platform::capture_frontmost_frame(&policy).unwrap_err(),
+            platform::capture_frontmost_frame(&policy, 1).unwrap_err(),
             "screen_assist_unsupported_platform"
         );
 
@@ -640,14 +740,16 @@ mod tests {
             app_name: None,
             revision: Some(1),
         };
-        let denied = platform::execute_action(&req, &guard, &policy, &[], &[], None, &lock);
+        let denied =
+            platform::execute_action(&req, &guard, &policy, &[], &[], None, &lock, false);
         assert!(!denied.ok);
         assert_eq!(denied.error.as_deref(), Some("mode_not_do"));
 
         let rev = guard.set_mode(ScreenShareMode::Do);
         let mut req2 = req;
         req2.revision = Some(rev);
-        let unsupported = platform::execute_action(&req2, &guard, &policy, &[], &[], None, &lock);
+        let unsupported =
+            platform::execute_action(&req2, &guard, &policy, &[], &[], None, &lock, false);
         assert!(!unsupported.ok);
         assert_eq!(
             unsupported.error.as_deref(),
