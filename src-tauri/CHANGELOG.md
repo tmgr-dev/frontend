@@ -1,3 +1,9 @@
+## 0.9.371 — 2026-12-26
+
+- Voice Call Auth & Direct WebRTC CSP Fix: allow `https://api.tmgr.dev` and `https://api.openai.com` in `manager.html` & `tauri.conf.json` CSP `connect-src` and add cross-window token refresh bridge so Manager Chat Voice Calls connect directly over WebRTC without HTTP 401 errors (#1423).
+- Voice Call WebRTC, Audio Lifecycle & Voice Briefing Hardening: eliminate dual concurrent mic streams in WebRTC mode, fix mid-call mic/speaker device switching, reset mute cleanly across calls & reconnects, send `output_audio_buffer.clear` on WebRTC barge-in, queue confirmations FIFO with 45s timeout and revision-agnostic approval keys, and fix Voice Briefing routines fetch & opening spoken turn (#1425).
+- Screen Assist (`Show me` / `Do`) Reliability & Security Hardening: fix `Show me -> Do` stale-revision / missing-capture loops (#1424), replace variadic `CGEventCreateScrollWheelEvent` with non-variadic `CGEventCreateScrollWheelEvent2` + target scroll focus, focus target fields before `type`/`key` with safe UTF-16 chunking & cleared HID modifiers, enforce `is_manager_label` on all `screen_assist_*` commands, resolve bundle IDs for localized macOS exclusions (Passwords/Keychain), block terminals/settings/self in `open_app`, bind AX element IDs to capture revision (`r{rev}-e{n}`), prevent double local+LLM command execution, and align multi-display & Retina coordinates (#1426).
+
 ## 0.9.370 — 2026-12-25
 
 - Meetings macOS System Audio Sample-Rate Fix: read actual aggregate input stream format & nominal sample rate in `tap.rs` and automatically rebuild audio capture on mid-call Bluetooth A2DP↔HFP rate switches (`48 kHz ↔ 24/16 kHz`), eliminating sped-up/chipmunk `system.wav` recordings (#1420).
