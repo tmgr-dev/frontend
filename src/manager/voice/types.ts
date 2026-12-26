@@ -6,7 +6,8 @@ export type VoiceAgentState =
 
 export type ScreenShareMode = 'off' | 'show_me' | 'do';
 
-export type ScreenFrameTrigger = 'speech_start' | 'post_action' | 'manual';
+export type ScreenFrameTrigger =
+	'speech_start' | 'post_action' | 'manual' | 'mode_change' | 'stale_recovery';
 
 export interface AxElement {
 	id: string;

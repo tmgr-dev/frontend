@@ -70,6 +70,31 @@ pub fn scale_image_point_to_display(x: f64, y: f64, meta: &CaptureMetadata) -> (
     (sx, sy)
 }
 
+pub fn resolve_action_target(
+    action: &str,
+    has_element_id: bool,
+    has_explicit_coords: bool,
+    expected_rev: u64,
+    last_capture: Option<CaptureMetadata>,
+) -> Result<Option<i32>, String> {
+    if action == "open_app" {
+        return Ok(None);
+    }
+    let meta = last_capture.ok_or_else(|| "no_capture".to_owned())?;
+    if meta.revision != expected_rev {
+        return Err("stale_revision".to_owned());
+    }
+    let is_explicit_coord_click =
+        matches!(action, "click" | "double_click") && !has_element_id && has_explicit_coords;
+    if is_explicit_coord_click {
+        return Ok(None);
+    }
+    if meta.target_pid <= 0 {
+        return Err("no_capture".to_owned());
+    }
+    Ok(Some(meta.target_pid))
+}
+
 #[derive(Debug, Clone)]
 pub struct AppExclusionPolicy {
     patterns: Vec<String>,
@@ -688,5 +713,67 @@ mod tests {
         let thumb = downsample_rgba_to_luma(&rgba, 64, 36);
         assert_eq!(thumb.len(), LUMA_THUMB_LEN);
         assert!(thumb.iter().all(|&y| (198..=201).contains(&y)));
+    }
+
+    #[test]
+    fn resolve_action_target_distinguishes_missing_stale_and_explicit_coord_clicks() {
+        let meta = CaptureMetadata {
+            revision: 3,
+            target_pid: 4242,
+            display_width: 1440.0,
+            display_height: 900.0,
+            image_width: 1280,
+            image_height: 800,
+        };
+
+        assert_eq!(
+            resolve_action_target("open_app", false, false, 3, None),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_action_target("click", false, true, 3, None),
+            Err("no_capture".to_owned())
+        );
+        assert_eq!(
+            resolve_action_target("click", false, true, 4, Some(meta)),
+            Err("stale_revision".to_owned())
+        );
+        assert_eq!(
+            resolve_action_target("click", false, true, 3, Some(meta)),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_action_target("double_click", false, true, 3, Some(meta)),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_action_target("click", true, true, 3, Some(meta)),
+            Ok(Some(4242))
+        );
+        assert_eq!(
+            resolve_action_target("type", false, false, 3, Some(meta)),
+            Ok(Some(4242))
+        );
+        assert_eq!(
+            resolve_action_target("key", false, false, 3, Some(meta)),
+            Ok(Some(4242))
+        );
+        assert_eq!(
+            resolve_action_target("scroll", false, false, 3, Some(meta)),
+            Ok(Some(4242))
+        );
+
+        let zero_pid = CaptureMetadata {
+            target_pid: 0,
+            ..meta
+        };
+        assert_eq!(
+            resolve_action_target("type", false, false, 3, Some(zero_pid)),
+            Err("no_capture".to_owned())
+        );
+        assert_eq!(
+            resolve_action_target("click", false, true, 3, Some(zero_pid)),
+            Ok(None)
+        );
     }
 }

@@ -113,6 +113,9 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	let unlistenScreenKilled: (() => void) | null = null;
 	let inFlightScreenCapture: Promise<boolean> | null = null;
 	let queuedScreenTrigger: ScreenFrameTrigger | null = null;
+	let lastKilledRevision = 0;
+	let screenActionQueue: Promise<unknown> = Promise.resolve();
+	const MAX_CAPTURE_ITERATIONS = 4;
 
 	let durationTimer: ReturnType<typeof setInterval> | null = null;
 	let startedAtMs = 0;
@@ -381,28 +384,38 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		const activeGen = callGen;
 		let run: Promise<boolean> | null = null;
 		run = (async () => {
-			let capturedAny = false;
+			let lastCaptureOk = false;
 			let nextTrigger: ScreenFrameTrigger | null = trigger;
+			let iterations = 0;
 			try {
 				while (
 					nextTrigger &&
+					iterations < MAX_CAPTURE_ITERATIONS &&
 					activeGen === callGen &&
 					state.phase === 'connected' &&
 					state.screenShareMode !== 'off'
 				) {
+					iterations += 1;
 					const curTrigger: ScreenFrameTrigger = nextTrigger;
 					nextTrigger = null;
 					const captureRev = state.screenRevision;
+					lastCaptureOk = false;
 					try {
 						const frame = await screenAssist.captureFrame(curTrigger);
 						const currentMode = state.screenShareMode as ScreenShareMode;
 						if (
 							activeGen !== callGen ||
 							state.phase !== 'connected' ||
-							currentMode === 'off' ||
-							state.screenRevision !== captureRev
+							currentMode === 'off'
 						) {
 							break;
+						}
+						if (state.screenRevision !== captureRev) {
+							if (queuedScreenTrigger) {
+								nextTrigger = queuedScreenTrigger;
+								queuedScreenTrigger = null;
+							}
+							continue;
 						}
 						state.screenError = '';
 						activeClient.sendScreenFrame({
@@ -417,7 +430,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 							window_title: frame.window_title,
 							ax_elements: frame.ax_elements,
 						});
-						capturedAny = true;
+						lastCaptureOk = true;
 					} catch (err) {
 						const msg = err instanceof Error ? err.message : String(err);
 						if (msg.includes('excluded_app')) {
@@ -431,7 +444,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 						queuedScreenTrigger = null;
 					}
 				}
-				return capturedAny;
+				return lastCaptureOk;
 			} finally {
 				queuedScreenTrigger = null;
 				if (inFlightScreenCapture === run) {
@@ -452,7 +465,9 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			if (state.phase === 'connected') {
 				activeClient.sendScreenMode(status.mode, status.revision);
 				if (status.mode !== 'off') {
-					void captureAndSendScreenFrame('manual');
+					const trigger: ScreenFrameTrigger =
+						status.mode === 'do' ? 'mode_change' : 'manual';
+					void captureAndSendScreenFrame(trigger);
 				}
 			}
 		} catch (err) {
@@ -470,8 +485,11 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		captureAndSendScreenFrame('manual');
 
 	const handleScreenAssistKilled = (revision: number) => {
+		lastKilledRevision = Math.max(lastKilledRevision, revision);
 		state.screenShareMode = 'off';
-		state.screenRevision = revision;
+		if (revision > state.screenRevision) {
+			state.screenRevision = revision;
+		}
 		state.screenError = 'killed';
 		if (state.phase === 'connected') {
 			activeClient.sendScreenKilled(revision, 'escape_kill_switch');
@@ -673,23 +691,104 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 								}
 							})();
 						} else if (msg.name === 'screen_action') {
-							pending = (async (): Promise<ToolExecutionResult> => {
+							const runAction = async (): Promise<ToolExecutionResult> => {
+								if (activeGen !== callGen) {
+									return { ok: false, error: 'Call ended' };
+								}
 								if (state.screenShareMode !== 'do') {
 									return {
 										ok: false,
-										error: 'Screen control requires Do mode',
+										error:
+											state.screenError === 'killed'
+												? 'killed'
+												: 'Screen control requires Do mode',
+									};
+								}
+								if (
+									typeof msg.args.revision === 'number' &&
+									Number.isFinite(msg.args.revision) &&
+									msg.args.revision <= lastKilledRevision
+								) {
+									return {
+										ok: false,
+										error: 'killed',
 									};
 								}
 								try {
+									if (inFlightScreenCapture) {
+										await inFlightScreenCapture.catch(() => false);
+									}
+									if (
+										activeGen !== callGen ||
+										(state.screenShareMode as ScreenShareMode) !== 'do'
+									) {
+										return {
+											ok: false,
+											error:
+												state.screenError === 'killed'
+													? 'killed'
+													: 'Screen control requires Do mode',
+										};
+									}
 									const rev =
-										typeof msg.args.revision === 'number'
+										typeof msg.args.revision === 'number' &&
+										Number.isFinite(msg.args.revision) &&
+										msg.args.revision >= state.screenRevision
 											? msg.args.revision
 											: state.screenRevision;
-									const res = await screenAssist.executeAction({
+									let res = await screenAssist.executeAction({
 										...msg.args,
 										revision: rev,
 									});
-									state.screenRevision = res.revision;
+									if (
+										activeGen === callGen &&
+										res.revision > state.screenRevision
+									) {
+										state.screenRevision = res.revision;
+									}
+									if (
+										!res.ok &&
+										activeGen === callGen &&
+										(state.screenShareMode as ScreenShareMode) === 'do' &&
+										(res.error === 'no_capture' ||
+											res.error === 'stale_revision' ||
+											res.error === 'target_changed')
+									) {
+										const prevError = res.error;
+										const captured =
+											await captureAndSendScreenFrame('stale_recovery');
+										if (
+											!captured &&
+											(state.screenError === 'excluded_app' ||
+												state.screenError === 'killed')
+										) {
+											return {
+												ok: false,
+												data: {
+													screen_changed: false,
+													revision: state.screenRevision,
+												},
+												error: state.screenError,
+											};
+										}
+										if (
+											captured &&
+											prevError === 'no_capture' &&
+											activeGen === callGen &&
+											(state.screenShareMode as ScreenShareMode) === 'do'
+										) {
+											res = await screenAssist.executeAction({
+												...msg.args,
+												revision: state.screenRevision,
+											});
+											if (
+												activeGen === callGen &&
+												res.revision > state.screenRevision
+											) {
+												state.screenRevision = res.revision;
+											}
+										}
+									}
 									if (res.ok && activeGen === callGen) {
 										void captureAndSendScreenFrame('post_action');
 									}
@@ -707,7 +806,13 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 										error: err instanceof Error ? err.message : String(err),
 									};
 								}
-							})();
+							};
+							const queued = screenActionQueue.then(runAction, runAction);
+							screenActionQueue = queued.then(
+								() => undefined,
+								() => undefined,
+							);
+							pending = queued;
 						} else {
 							pending = executeVoiceTool(msg.name, msg.args, effectiveDeps);
 						}
@@ -892,6 +997,8 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		state.agentState = 'listening';
 		state.screenShareMode = 'off';
 		state.screenError = '';
+		lastKilledRevision = 0;
+		screenActionQueue = Promise.resolve();
 		summaryHandled = false;
 		unlistenScreenKilled?.();
 		unlistenScreenKilled = null;
