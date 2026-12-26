@@ -145,7 +145,7 @@ describe('VoiceAudioEngine', () => {
 				noiseSuppression: true,
 				autoGainControl: true,
 				channelCount: 1,
-				deviceId: { exact: 'mic-1' },
+				deviceId: { ideal: 'mic-1' },
 			}),
 		});
 		expect(env.ctx.setSinkId).toHaveBeenCalledWith('spk-1');
@@ -224,16 +224,58 @@ describe('VoiceAudioEngine', () => {
 		engine.processInputFrame(loud);
 		expect(onBargeIn).not.toHaveBeenCalled();
 
-		// Unmuted while speaking -> triggers after 2 loud frames & clears playback
+		// Unmuted while speaking -> 2 loud frames (40ms) do NOT trigger barge-in; 8 consecutive loud frames (160ms) do
 		engine.setMuted(false);
-		engine.processInputFrame(loud);
+		for (let i = 0; i < 7; i++) {
+			now += 20;
+			engine.processInputFrame(loud);
+		}
 		expect(onBargeIn).not.toHaveBeenCalled();
-		now += 50;
+		now += 20;
 		engine.processInputFrame(loud);
 		expect(onBargeIn).toHaveBeenCalledTimes(1);
 		expect(env.scheduledSources[0].stop).toHaveBeenCalledTimes(1);
 
 		await engine.stop();
+	});
+
+	it('resets muted state on stop() and falls back to default mic on OverconstrainedError', async () => {
+		const env = createFakeAudioEnv(24_000);
+		const overconstrained = Object.assign(new Error('Device unplugged'), {
+			name: 'OverconstrainedError',
+		});
+		const stream = {
+			getAudioTracks: () => env.tracks,
+			getTracks: () => env.tracks,
+		} as unknown as MediaStream;
+		const getUserMedia = jest
+			.fn()
+			.mockRejectedValueOnce(overconstrained)
+			.mockResolvedValueOnce(stream);
+
+		const engine = new VoiceAudioEngine(
+			{ onAudioChunk: jest.fn(), onBargeIn: jest.fn() },
+			{
+				getUserMedia,
+				createAudioContext: () => env.ctx as unknown as AudioContext,
+			},
+		);
+
+		await engine.start({ inputDeviceId: 'unplugged-airpods' });
+		expect(getUserMedia).toHaveBeenCalledTimes(2);
+		expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+			audio: expect.objectContaining({
+				deviceId: { ideal: 'unplugged-airpods' },
+			}),
+		});
+		expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+			audio: expect.not.objectContaining({ deviceId: expect.anything() }),
+		});
+
+		engine.setMuted(true);
+		expect(engine.isMuted()).toBe(true);
+		await engine.stop();
+		expect(engine.isMuted()).toBe(false);
 	});
 
 	it('enumerates input and output devices', async () => {

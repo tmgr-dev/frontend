@@ -26,6 +26,9 @@ export interface VoiceCallTransport {
 	connect(handlers: VoiceTransportHandlers): Promise<void>;
 	send(raw: string): Promise<void>;
 	close(): Promise<void>;
+	setInputDevice?(deviceId: string): Promise<void>;
+	setOutputDevice?(deviceId: string): Promise<void>;
+	isWebRtcActive?(): boolean;
 }
 
 const TOKEN_EXPIRY_SKEW_MS = 60_000;
@@ -278,10 +281,15 @@ export function createTauriVoiceTransport(options?: {
 					forceRefresh: boolean,
 				): Promise<string | null> => {
 					if (refreshed) return null;
-					refreshed = true;
-					return options?.refreshToken
-						? options.refreshToken(staleToken)
-						: refreshStoredVoiceToken(apiBase, staleToken, { forceRefresh });
+					const next = options?.refreshToken
+						? await options.refreshToken(staleToken)
+						: await refreshStoredVoiceToken(apiBase, staleToken, {
+								forceRefresh,
+							});
+					if (next) {
+						refreshed = true;
+					}
+					return next;
 				};
 
 				if (!token || isTokenNearExpiry(token)) {
@@ -390,6 +398,11 @@ export interface VoiceCallClientOptions {
 
 const DEFAULT_RECONNECT_DELAYS = [500, 1500, 3000];
 const DEFAULT_HANGUP_TIMEOUT_MS = 1500;
+const TERMINAL_STARTUP_ERROR_CODES = new Set([
+	'provider_unavailable',
+	'call_id_in_use',
+	'provider_open_failed',
+]);
 
 export function generateCallId(): string {
 	const rand = Math.random().toString(36).slice(2, 10);
@@ -441,6 +454,22 @@ export class VoiceCallClient {
 
 	getCallId(): string {
 		return this.callId;
+	}
+
+	isWebRtcActive(): boolean {
+		return Boolean(this.transport?.isWebRtcActive?.());
+	}
+
+	async setInputDevice(deviceId: string): Promise<void> {
+		if (this.transport?.setInputDevice) {
+			await this.transport.setInputDevice(deviceId);
+		}
+	}
+
+	async setOutputDevice(deviceId: string): Promise<void> {
+		if (this.transport?.setOutputDevice) {
+			await this.transport.setOutputDevice(deviceId);
+		}
 	}
 
 	async start(params: VoiceCallStartParams): Promise<string> {
@@ -721,6 +750,9 @@ export class VoiceCallClient {
 
 		const p = this.startParams;
 		if (!p) return;
+		if (isReconnect) {
+			this.callId = generateCallId();
+		}
 
 		await transport.send(
 			JSON.stringify({
@@ -769,7 +801,22 @@ export class VoiceCallClient {
 			}
 			return;
 		} else if (parsed.type === 'error') {
-			this.callbacks.onError(parsed.message || parsed.code);
+			const errMsg = parsed.message || parsed.code;
+			if (
+				TERMINAL_STARTUP_ERROR_CODES.has(parsed.code) &&
+				(this.phase === 'connecting' || this.phase === 'reconnecting')
+			) {
+				this.clearReconnectTimer();
+				this.intentionalClose = true;
+				this.pendingReliable = [];
+				this.connGen += 1;
+				this.callbacks.onServerMessage(parsed);
+				this.callbacks.onError(errMsg);
+				void this.closeTransport();
+				this.setPhase('error');
+				return;
+			}
+			this.callbacks.onError(errMsg);
 		}
 
 		this.callbacks.onServerMessage(parsed);

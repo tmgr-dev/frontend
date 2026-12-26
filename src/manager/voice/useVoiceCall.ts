@@ -130,6 +130,8 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	const pendingServerActionRefs = new Map<string, number>();
 	const toolResultCache = new Map<string, Promise<ToolExecutionResult>>();
 	const approvedConfirmations = new Map<string, number>();
+	const pendingConfirmQueue: VoiceConfirmRequest[] = [];
+	const delegatedSessionIds = new Set<string>();
 	const postedSummaryCallIds = new Set<string>();
 	let summaryHandled = false;
 	let callGen = 0;
@@ -171,15 +173,53 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		}
 
 		const localTurns = state.transcript
-			.map((t) => ({ role: t.role, text: t.text.trim() }))
+			.map((t) => ({
+				item_id: t.item_id,
+				role: t.role,
+				text: t.text.trim(),
+			}))
 			.filter((t) => t.text.length > 0);
 
 		let finalSummary: VoiceCallSummary | null = null;
 		if (serverSummary) {
 			const serverTurns = (serverSummary.transcript ?? [])
-				.map((t) => ({ role: t.role, text: (t.text ?? '').trim() }))
+				.map((t) => ({
+					...(t.item_id ? { item_id: t.item_id } : {}),
+					role: t.role,
+					text: (t.text ?? '').trim(),
+				}))
 				.filter((t) => t.text.length > 0);
-			const mergedTurns = serverTurns.length > 0 ? serverTurns : localTurns;
+
+			const mergedTurns: Array<{
+				role: string;
+				text: string;
+				item_id?: string;
+			}> = localTurns.map((t) => ({
+				role: t.role,
+				text: t.text,
+				item_id: t.item_id,
+			}));
+			const indexByItemId = new Map<string, number>();
+			mergedTurns.forEach((t, idx) => {
+				if (t.item_id) indexByItemId.set(t.item_id, idx);
+			});
+			for (const st of serverTurns) {
+				if (st.item_id && indexByItemId.has(st.item_id)) {
+					const idx = indexByItemId.get(st.item_id)!;
+					if (st.text.length >= mergedTurns[idx].text.length) {
+						mergedTurns[idx] = { ...mergedTurns[idx], text: st.text };
+					}
+					continue;
+				}
+				const alreadyPresent = mergedTurns.some(
+					(mt) => mt.role === st.role && mt.text === st.text,
+				);
+				if (!alreadyPresent) {
+					if (st.item_id) indexByItemId.set(st.item_id, mergedTurns.length);
+					mergedTurns.push(st);
+				}
+			}
+
 			const mergedActions =
 				serverSummary.actions && serverSummary.actions.length > 0
 					? serverSummary.actions
@@ -190,14 +230,17 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				return;
 			}
 
-			const usedLocalFallbackTurns =
-				serverTurns.length === 0 && localTurns.length > 0;
+			const enrichedFromLocal = mergedTurns.length > serverTurns.length;
 			finalSummary = {
 				...serverSummary,
 				call_id: effectiveCallId || 'call',
+				duration_sec: Math.max(
+					serverSummary.duration_sec ?? 0,
+					state.durationSec,
+				),
 				transcript: mergedTurns,
 				actions: mergedActions,
-				summary_md: usedLocalFallbackTurns ? '' : serverSummary.summary_md,
+				summary_md: enrichedFromLocal ? '' : serverSummary.summary_md,
 			};
 		} else {
 			finalSummary = buildFallbackCallSummary({
@@ -314,6 +357,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	): string => {
 		const sorted: Record<string, unknown> = {};
 		for (const k of Object.keys(args).sort()) {
+			if (k === 'revision') continue;
 			sorted[k] = args[k];
 		}
 		return `${tool}:${JSON.stringify(sorted)}`;
@@ -359,8 +403,10 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 
 	const startDurationTimer = () => {
 		stopDurationTimer();
-		startedAtMs = Date.now();
-		state.durationSec = 0;
+		if (startedAtMs === 0) {
+			startedAtMs = Date.now();
+			state.durationSec = 0;
+		}
 		durationTimer = setInterval(() => {
 			state.durationSec = Math.max(
 				0,
@@ -559,6 +605,13 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				state.provider = msg.provider;
 				state.error = '';
 				startDurationTimer();
+				if (state.muted) {
+					msgClient.sendMute(true);
+				}
+				if (state.screenShareMode !== 'off') {
+					msgClient.sendScreenMode(state.screenShareMode, state.screenRevision);
+				}
+				void refreshDevices();
 				flushOriginRoomReplies();
 				break;
 
@@ -820,6 +873,21 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					toolResultCache.set(msg.tool_call_id, pending);
 					void pending.then((res) => {
 						if (activeGen === callGen && res.ok) {
+							if (msg.name === 'send_to_session') {
+								const rec = (
+									res.data && typeof res.data === 'object' ? res.data : {}
+								) as Record<string, unknown>;
+								const sid =
+									typeof rec.session_id === 'string' && rec.session_id.trim()
+										? rec.session_id.trim()
+										: typeof msg.args.session_id === 'string' &&
+											  msg.args.session_id.trim()
+											? msg.args.session_id.trim()
+											: '';
+								if (sid) {
+									delegatedSessionIds.add(sid);
+								}
+							}
 							postClientToolLiveAction(
 								msg.tool_call_id,
 								msg.name,
@@ -841,14 +909,19 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				break;
 			}
 
-			case 'confirm.request':
-				state.pendingConfirm = {
+			case 'confirm.request': {
+				const req: VoiceConfirmRequest = {
 					confirm_id: msg.confirm_id,
 					tool: msg.tool,
 					summary: msg.summary,
 					args: msg.args,
 				};
+				if (!pendingConfirmQueue.some((c) => c.confirm_id === req.confirm_id)) {
+					pendingConfirmQueue.push(req);
+				}
+				state.pendingConfirm = pendingConfirmQueue[0] ?? null;
 				break;
+			}
 
 			case 'action.card': {
 				const idx = state.actions.findIndex(
@@ -866,6 +939,15 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					state.actions.splice(idx, 1, card);
 				} else {
 					state.actions.push(card);
+				}
+				if (card.status === 'denied') {
+					const qIdx = pendingConfirmQueue.findIndex(
+						(c) => c.confirm_id === card.action_id,
+					);
+					if (qIdx >= 0) {
+						pendingConfirmQueue.splice(qIdx, 1);
+						state.pendingConfirm = pendingConfirmQueue[0] ?? null;
+					}
 				}
 				if (card.status === 'done' && LIVE_ACTION_TOOLS.has(card.tool)) {
 					const cardKey = `card:${card.action_id}`;
@@ -905,16 +987,58 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		}
 	};
 
-	const rawCreateTransport =
-		options.createTransport ??
-		(() =>
-			createWebRtcVoiceTransport({
-				apiBase: options.apiBase,
-				getInputDeviceId: () => state.selectedInputId || undefined,
-				getOutputDeviceId: () => state.selectedOutputId || undefined,
-			}));
+	const ensureWsAudioStarted = async (gen: number): Promise<void> => {
+		if (gen !== callGen) return;
+		if (audio.isRunning?.()) return;
+		if (inFlightAudioStart) {
+			await inFlightAudioStart.catch(() => undefined);
+			if (gen !== callGen || audio.isRunning?.()) return;
+		}
+		let audioStartRun: Promise<void> | null = null;
+		audioStartRun = (async () => {
+			try {
+				await audio.start({
+					inputDeviceId: state.selectedInputId || undefined,
+					outputDeviceId: state.selectedOutputId || undefined,
+				});
+				if (gen !== callGen) {
+					await audio.stop().catch(() => undefined);
+					return;
+				}
+				audio.setMuted(state.muted);
+				await refreshDevices();
+				if (gen !== callGen) {
+					await audio.stop().catch(() => undefined);
+				}
+			} finally {
+				if (inFlightAudioStart === audioStartRun) {
+					inFlightAudioStart = null;
+				}
+			}
+		})();
+		inFlightAudioStart = audioStartRun;
+		await audioStartRun;
+	};
+
+	const usesDefaultWebRtcTransport = !options.createTransport;
 
 	const createClientForGen = (gen: number): VoiceCallClient => {
+		const rawCreateTransport =
+			options.createTransport ??
+			(() =>
+				createWebRtcVoiceTransport({
+					apiBase: options.apiBase,
+					getInputDeviceId: () => state.selectedInputId || undefined,
+					getOutputDeviceId: () => state.selectedOutputId || undefined,
+					getMuted: () => state.muted,
+					onInputLevel: (level) => {
+						if (gen === callGen) {
+							state.inputLevel = Math.min(1, level * 6);
+						}
+					},
+					onFallbackActivated: () => ensureWsAudioStarted(gen),
+				}));
+
 		const createGenerationBoundTransport = (): VoiceCallTransport => {
 			const inner = rawCreateTransport();
 			return {
@@ -940,6 +1064,15 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				async close() {
 					await inner.close();
 				},
+				...(inner.setInputDevice
+					? { setInputDevice: (id: string) => inner.setInputDevice!(id) }
+					: {}),
+				...(inner.setOutputDevice
+					? { setOutputDevice: (id: string) => inner.setOutputDevice!(id) }
+					: {}),
+				...(inner.isWebRtcActive
+					? { isWebRtcActive: () => inner.isWebRtcActive!() }
+					: {}),
 			};
 		};
 
@@ -950,13 +1083,19 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				if (phase === 'connected') {
 					flushOriginRoomReplies();
 				}
+				if (phase === 'reconnecting') {
+					pendingConfirmQueue.length = 0;
+					state.pendingConfirm = null;
+				}
 				if (phase === 'idle' || phase === 'error') {
 					if (endingCallGen === 0) {
 						emitCallSummaryOnce(null, gen, originRoomRef.value);
 					}
 					stopDurationTimer();
+					startedAtMs = 0;
 					audio.setAssistantSpeaking(false);
 					state.inputLevel = 0;
+					pendingConfirmQueue.length = 0;
 					state.pendingConfirm = null;
 					teardownScreenAssist();
 					void audio.stop();
@@ -992,8 +1131,12 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		state.error = '';
 		state.transcript = [];
 		state.actions = [];
+		pendingConfirmQueue.length = 0;
 		state.pendingConfirm = null;
 		state.muted = false;
+		audio.setMuted(false);
+		startedAtMs = 0;
+		state.durationSec = 0;
 		state.agentState = 'listening';
 		state.screenShareMode = 'off';
 		state.screenError = '';
@@ -1029,6 +1172,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		pendingServerActionRefs.clear();
 		toolResultCache.clear();
 		approvedConfirmations.clear();
+		delegatedSessionIds.clear();
 		const initialRooms = currentRooms();
 		lastSessionSnapshot = snapshotSessions(initialRooms);
 		if (originRoomRef.value) {
@@ -1068,34 +1212,10 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		}
 
 		try {
-			if (inFlightAudioStart) {
-				await inFlightAudioStart.catch(() => undefined);
+			if (!usesDefaultWebRtcTransport) {
+				await ensureWsAudioStarted(gen);
 				if (gen !== callGen) return;
 			}
-			let audioStartRun: Promise<void> | null = null;
-			audioStartRun = (async () => {
-				try {
-					await audio.start({
-						inputDeviceId: state.selectedInputId || undefined,
-						outputDeviceId: state.selectedOutputId || undefined,
-					});
-					if (gen !== callGen) {
-						await audio.stop().catch(() => undefined);
-						return;
-					}
-					await refreshDevices();
-					if (gen !== callGen) {
-						await audio.stop().catch(() => undefined);
-					}
-				} finally {
-					if (inFlightAudioStart === audioStartRun) {
-						inFlightAudioStart = null;
-					}
-				}
-			})();
-			inFlightAudioStart = audioStartRun;
-			await audioStartRun;
-			if (gen !== callGen) return;
 			const { originRoom: _ignored, ...wireParams } = params;
 			const nextClient = createClientForGen(gen);
 			activeClient = nextClient;
@@ -1120,10 +1240,16 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		const prevGen = callGen;
 		const capturedRoom = originRoomRef.value;
 		const clientToEnd = activeClient;
-		const wasConnected = state.phase === 'connected';
-		endingCallGen = wasConnected ? prevGen : 0;
+		const hadActiveCall =
+			state.phase === 'connected' ||
+			state.phase === 'reconnecting' ||
+			state.transcript.length > 0 ||
+			state.actions.length > 0;
+		endingCallGen = hadActiveCall ? prevGen : 0;
 		callGen += 1;
 		stopDurationTimer();
+		startedAtMs = 0;
+		pendingConfirmQueue.length = 0;
 		state.pendingConfirm = null;
 		teardownScreenAssist();
 
@@ -1157,9 +1283,9 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	};
 
 	const respondConfirm = (approved: boolean) => {
-		const req = state.pendingConfirm;
+		const req = pendingConfirmQueue.shift() ?? null;
+		state.pendingConfirm = pendingConfirmQueue[0] ?? null;
 		if (!req) return;
-		state.pendingConfirm = null;
 		if (approved) {
 			const key = stableArgsKey(req.tool, req.args);
 			approvedConfirmations.set(key, (approvedConfirmations.get(key) ?? 0) + 1);
@@ -1169,12 +1295,20 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 
 	const setInputDevice = async (deviceId: string) => {
 		state.selectedInputId = deviceId;
-		await audio.setInputDevice(deviceId);
+		if (activeClient.isWebRtcActive()) {
+			await activeClient.setInputDevice(deviceId);
+		} else {
+			await audio.setInputDevice(deviceId);
+		}
 	};
 
 	const setOutputDevice = async (deviceId: string) => {
 		state.selectedOutputId = deviceId;
-		await audio.setOutputDevice(deviceId);
+		if (activeClient.isWebRtcActive()) {
+			await activeClient.setOutputDevice(deviceId);
+		} else {
+			await audio.setOutputDevice(deviceId);
+		}
 	};
 
 	const relayActiveRoomMessages = (room: RoomRef, messages: ChatMessage[]) => {
@@ -1227,11 +1361,10 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			);
 			if (!formatted) continue;
 			const fingerprint = `${formatted.role}|${formatted.text}`;
-			const isStatefulCard = Boolean(m.decision || m.poll);
 			if (m.id) {
 				const prev = seenContextFingerprints.get(m.id);
-				if (prev !== undefined) {
-					if (!isStatefulCard || prev === fingerprint) continue;
+				if (prev !== undefined && prev === fingerprint) {
+					continue;
 				}
 				seenContextFingerprints.set(m.id, fingerprint);
 			} else {
@@ -1305,7 +1438,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					return list
 						? list.map(
 								(m) =>
-									`${m.id}:${m.decision?.closed ?? ''}:${m.poll?.closed ?? ''}:${m.poll?.picked ?? ''}`,
+									`${m.id}:${m.body_md ?? ''}:${m.decision?.closed ?? ''}:${m.poll?.closed ?? ''}:${m.poll?.picked ?? ''}`,
 							)
 						: undefined;
 				},
@@ -1327,6 +1460,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				lastSessionSnapshot,
 				nextSnap,
 				emittedEvents,
+				delegatedSessionIds,
 			);
 			for (const ev of events) {
 				activeClient.sendSessionEvent(
@@ -1361,6 +1495,9 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		endingCallGen = 0;
 		callGen += 1;
 		stopDurationTimer();
+		startedAtMs = 0;
+		pendingConfirmQueue.length = 0;
+		state.pendingConfirm = null;
 		teardownScreenAssist();
 		await audio.stop().catch(() => undefined);
 		await activeClient.destroy().catch(() => undefined);

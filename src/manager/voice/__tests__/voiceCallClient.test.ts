@@ -178,12 +178,14 @@ describe('VoiceCallClient', () => {
 
 		await jest.advanceTimersByTimeAsync(100);
 		expect(transports).toHaveLength(2);
-		expect(JSON.parse(transports[1].sent[0]).call_id).toBe('vc_retry');
+		const reconnectCallId = JSON.parse(transports[1].sent[0]).call_id as string;
+		expect(reconnectCallId).not.toBe('vc_retry');
+		expect(reconnectCallId.startsWith('vc_')).toBe(true);
 
 		// Reconnect succeeds -> resets backoff
 		transports[1].emitServer({
 			type: 'call.ready',
-			call_id: 'vc_retry',
+			call_id: reconnectCallId,
 			provider: 'openai',
 			sample_rate: 24000,
 			server_time_ms: 2,
@@ -337,4 +339,38 @@ describe('VoiceCallClient', () => {
 		await client.destroy();
 		jest.useRealTimers();
 	});
+
+	it.each(['provider_unavailable', 'call_id_in_use', 'provider_open_failed'])(
+		'treats terminal WS startup error %s as fatal without reconnecting',
+		async (code) => {
+			const transports: FakeTransport[] = [];
+			const errors: string[] = [];
+			const client = new VoiceCallClient(
+				() => {
+					const t = new FakeTransport();
+					transports.push(t);
+					return t;
+				},
+				{
+					onPhaseChange: jest.fn(),
+					onServerMessage: jest.fn(),
+					onError: (e) => errors.push(e),
+				},
+				{ reconnectDelaysMs: [50, 100] },
+			);
+
+			await client.start({ callId: 'vc_fatal' });
+			transports[0].emitServer({
+				type: 'error',
+				code,
+				message: `Fatal: ${code}`,
+			});
+			await Promise.resolve();
+
+			expect(client.getPhase()).toBe('error');
+			expect(transports[0].closed).toBe(true);
+			expect(errors).toContain(`Fatal: ${code}`);
+			expect(transports).toHaveLength(1);
+		},
+	);
 });

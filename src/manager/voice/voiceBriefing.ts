@@ -1,3 +1,4 @@
+import { parseStoredToken, TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
 import { decisionsList } from '../../decisions/api';
 import type { CardPriority, CardView } from '../../decisions/types';
 import type { RoutineEntry } from '../../types/dailyRoutine';
@@ -5,7 +6,13 @@ import { managerRooms } from '../api';
 import { isOwnerMessage } from '../components/viewHelpers';
 import { readStoredToken, type RoutinesAuth } from '../routinesClient';
 import { roomKey, type ChatMessage, type RoomInfo } from '../types';
-import type { VoiceCallContext, VoiceCallContextSession } from './types';
+import { VOICE_CONTEXT_MESSAGE_MAX_CHARS } from './toolBridge';
+import type {
+	VoiceCallContext,
+	VoiceCallContextMessage,
+	VoiceCallContextSession,
+} from './types';
+import { isTokenNearExpiry, refreshStoredVoiceToken } from './voiceCallClient';
 
 export const VOICE_BRIEFING_SPEAKER_ID = 'voice-briefing';
 export const VOICE_BRIEFING_MAX_ITEMS = 5;
@@ -151,10 +158,31 @@ export const sanitizeForSpeech = (
 	return truncateClean(text, maxChars);
 };
 
+const DEFAULT_ROUTINES_API_BASE = 'https://api.tmgr.dev/api/';
+
+const readEnvApiBaseUrl = (): string => {
+	if (typeof process !== 'undefined' && process.env?.VITE_API_BASE_URL) {
+		return process.env.VITE_API_BASE_URL;
+	}
+	return DEFAULT_ROUTINES_API_BASE;
+};
+
+const readBriefingStoredToken = (): string => {
+	if (typeof window === 'undefined') return '';
+	try {
+		const parsed = parseStoredToken(
+			window.localStorage.getItem(TOKEN_STORAGE_KEY),
+		);
+		if (parsed?.token) return parsed.token;
+	} catch {
+		// Fall through to legacy plain-string token reader.
+	}
+	return readStoredToken(window.localStorage);
+};
+
 const defaultRoutinesAuth = (): RoutinesAuth => ({
-	baseUrl: '',
-	token:
-		typeof window !== 'undefined' ? readStoredToken(window.localStorage) : '',
+	baseUrl: readEnvApiBaseUrl(),
+	token: readBriefingStoredToken(),
 });
 
 export const fetchTodayRoutines = async (
@@ -162,21 +190,48 @@ export const fetchTodayRoutines = async (
 	auth: RoutinesAuth = defaultRoutinesAuth(),
 	fetchImpl: typeof fetch = fetch,
 	signal?: AbortSignal,
+	refreshTokenFn?: (
+		apiBase: string,
+		staleToken: string | null,
+		opts?: { forceRefresh?: boolean },
+	) => Promise<string | null>,
 ): Promise<RoutineEntry[]> => {
-	if (!auth.baseUrl || !auth.token) return [];
-	const base = auth.baseUrl.endsWith('/') ? auth.baseUrl : `${auth.baseUrl}/`;
+	const baseUrl = auth.baseUrl?.trim() || readEnvApiBaseUrl();
+	let token = auth.token?.trim() || readBriefingStoredToken();
+	const doRefresh = refreshTokenFn ?? refreshStoredVoiceToken;
+	let didRefresh = false;
+
+	if (!token || isTokenNearExpiry(token)) {
+		const fresh = await doRefresh(baseUrl, token || null, {
+			forceRefresh: false,
+		});
+		if (fresh) {
+			token = fresh;
+			didRefresh = true;
+		}
+	}
+	if (!baseUrl || !token) return [];
+
+	const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 	const params = new URLSearchParams({ from: dateStr, to: dateStr });
-	const response = await fetchImpl(
-		`${base}daily-routines/expand?${params.toString()}`,
-		{
+	const url = `${base}daily-routines/expand?${params.toString()}`;
+	const request = (bearer: string) =>
+		fetchImpl(url, {
 			method: 'GET',
 			headers: {
 				Accept: 'application/json',
-				Authorization: `Bearer ${auth.token}`,
+				Authorization: `Bearer ${bearer}`,
 			},
 			...(signal ? { signal } : {}),
-		},
-	);
+		});
+
+	let response = await request(token);
+	if (response.status === 401 && !didRefresh && !signal?.aborted) {
+		const fresh = await doRefresh(baseUrl, token, { forceRefresh: true });
+		if (fresh && fresh !== token) {
+			response = await request(fresh);
+		}
+	}
 	if (!response.ok) {
 		throw new Error(`Routines request failed (${response.status})`);
 	}
@@ -557,21 +612,16 @@ const buildCallContext = (params: {
 		rooms,
 	} = params;
 
-	const lines: string[] = [];
-	if (locale === 'ru') {
-		lines.push(
-			`[VOICE BRIEFING · ${timeOfDay}] Сразу зачитай короткий 60-секундный дайджест на русском без технических ID и разметки, затем предложи владельцу действовать голосом (например: «Одобри #1, отложи #2, скажи агенту запустить тесты»).`,
-		);
-	} else {
-		lines.push(
-			`[VOICE BRIEFING · ${timeOfDay}] Immediately deliver a crisp 60-second spoken briefing without raw IDs or Markdown, then invite the owner to act hands-free by voice (e.g. "Approve #1, defer #2, tell the backend agent to run tests").`,
-		);
-	}
+	const introLine =
+		locale === 'ru'
+			? `[VOICE BRIEFING · ${timeOfDay}] Сразу зачитай короткий 60-секундный дайджест на русском без технических ID и разметки, затем предложи владельцу действовать голосом.`
+			: `[VOICE BRIEFING · ${timeOfDay}] Immediately deliver a crisp 60-second spoken briefing without raw IDs or Markdown, then invite the owner to act hands-free by voice.`;
 
-	lines.push('');
-	lines.push(`Decisions (${decisions.length}/${totalDecisions}):`);
+	const decisionLines: string[] = [
+		`Decisions (${decisions.length}/${totalDecisions}):`,
+	];
 	if (decisions.length === 0) {
-		lines.push('- None');
+		decisionLines.push('- None');
 	} else {
 		decisions.forEach((d, idx) => {
 			const cleanTitle = sanitizeForSpeech(d.title, 120) || d.title;
@@ -581,28 +631,30 @@ const buildCallContext = (params: {
 			const rec = d.recommendedOption
 				? ` | recommended: ${sanitizeForSpeech(d.recommendedOption, 60)}`
 				: '';
-			lines.push(`#${idx + 1} [${flags}] ${cleanTitle}${rec}`);
+			decisionLines.push(`#${idx + 1} [${flags}] ${cleanTitle}${rec}`);
 		});
 	}
 
-	lines.push('');
-	lines.push(`Today's Routines (${routines.length}/${totalRoutines}):`);
+	const routineLines: string[] = [
+		`Today's Routines (${routines.length}/${totalRoutines}):`,
+	];
 	if (routines.length === 0) {
-		lines.push('- None');
+		routineLines.push('- None');
 	} else {
 		routines.forEach((r, idx) => {
 			const cleanTitle = sanitizeForSpeech(r.title, 120) || r.title;
 			const timePart = r.time
 				? ` (${r.time}${r.overdue ? ', overdue' : ''})`
 				: '';
-			lines.push(`#${idx + 1} ${cleanTitle}${timePart}`);
+			routineLines.push(`#${idx + 1} ${cleanTitle}${timePart}`);
 		});
 	}
 
-	lines.push('');
-	lines.push(`Agent Replies (${agentReplies.length}/${totalAgentReplies}):`);
+	const replyLines: string[] = [
+		`Agent Replies (${agentReplies.length}/${totalAgentReplies}):`,
+	];
 	if (agentReplies.length === 0) {
-		lines.push('- None');
+		replyLines.push('- None');
 	} else {
 		agentReplies.forEach((a, idx) => {
 			const cleanTitle = sanitizeForSpeech(a.title, 60) || a.title;
@@ -612,10 +664,52 @@ const buildCallContext = (params: {
 				: a.unreadCount > 0
 					? `${a.unreadCount} unread`
 					: 'recent';
-			lines.push(
+			replyLines.push(
 				`#${idx + 1} ${cleanTitle} (${status})${cleanPreview ? `: ${cleanPreview}` : ''}`,
 			);
 		});
+	}
+
+	const chunkSectionLines = (
+		sectionLines: string[],
+		maxLen: number,
+	): string[] => {
+		const chunks: string[] = [];
+		let cur = '';
+		for (const rawLine of sectionLines) {
+			const line =
+				rawLine.length > maxLen ? `${rawLine.slice(0, maxLen - 1)}…` : rawLine;
+			if (!cur) {
+				cur = line;
+			} else if (cur.length + 1 + line.length <= maxLen) {
+				cur = `${cur}\n${line}`;
+			} else {
+				chunks.push(cur);
+				cur = line;
+			}
+		}
+		if (cur) chunks.push(cur);
+		return chunks;
+	};
+
+	const maxEntryLen = VOICE_CONTEXT_MESSAGE_MAX_CHARS;
+	const recentMessages: VoiceCallContextMessage[] = [];
+	const pushSection = (sectionLines: string[]) => {
+		for (const chunk of chunkSectionLines(sectionLines, maxEntryLen)) {
+			recentMessages.push({ role: 'assistant', text: chunk });
+		}
+	};
+
+	pushSection([introLine, '', ...decisionLines]);
+	pushSection(routineLines);
+	pushSection(replyLines);
+
+	let totalChars = 0;
+	const boundedMessages: VoiceCallContextMessage[] = [];
+	for (const m of recentMessages) {
+		if (totalChars + m.text.length > MAX_CALL_CONTEXT_CHARS) break;
+		boundedMessages.push(m);
+		totalChars += m.text.length;
 	}
 
 	const replySessionIds = new Set(
@@ -647,12 +741,10 @@ const buildCallContext = (params: {
 			status: r.state ?? 'unknown',
 		}));
 
-	const contextText = lines.join('\n').slice(0, MAX_CALL_CONTEXT_CHARS);
-
 	return {
 		room_name: locale === 'ru' ? 'Голосовой дайджест' : 'Voice Briefing',
 		room_kind: 'briefing',
-		recent_messages: [{ role: 'assistant', text: contextText }],
+		recent_messages: boundedMessages,
 		...(sessions.length > 0 ? { sessions } : {}),
 	};
 };

@@ -103,7 +103,7 @@ export interface VoiceTranscriptItem {
 export interface VoiceCallSummary {
 	call_id: string;
 	duration_sec: number;
-	transcript: Array<{ role: string; text: string }>;
+	transcript: Array<{ role: string; text: string; item_id?: string }>;
 	actions: VoiceActionCard[];
 	summary_md: string;
 	headline?: string;

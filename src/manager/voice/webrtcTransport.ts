@@ -28,6 +28,7 @@ export interface WebRtcTransportEnv {
 	getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
 	createPeerConnection?: () => RTCPeerConnection;
 	createAudioElement?: () => HTMLAudioElement;
+	createAudioContext?: (opts?: AudioContextOptions) => AudioContext;
 	now?: () => number;
 }
 
@@ -37,23 +38,30 @@ export interface WebRtcVoiceTransportOptions {
 	refreshToken?: (staleToken: string | null) => Promise<string | null>;
 	getInputDeviceId?: () => string | undefined;
 	getOutputDeviceId?: () => string | undefined;
+	getMuted?: () => boolean;
+	onInputLevel?: (level: number) => void;
+	onFallbackActivated?: () => Promise<void> | void;
 	createFallbackTransport?: () => VoiceCallTransport;
 	env?: WebRtcTransportEnv;
 	dataChannelTimeoutMs?: number;
 	disconnectGraceMs?: number;
+	confirmTimeoutMs?: number;
 }
 
 const DEFAULT_API_BASE = 'https://api.tmgr.dev';
 const DEFAULT_DC_TIMEOUT_MS = 10_000;
 const DEFAULT_SDP_TIMEOUT_MS = 15_000;
 const DEFAULT_DISCONNECT_GRACE_MS = 5_000;
+const DEFAULT_CONFIRM_TIMEOUT_MS = 45_000;
 const SERVER_TOOLS = new Set(['create_task', 'create_promise']);
-const MUTATING_CLIENT_TOOLS = new Set(['spawn_session', 'send_to_session']);
+const MUTATING_CLIENT_TOOLS = new Set(['spawn_session']);
+const ENTER_KEYS = new Set(['enter', 'return', 'kp_enter', '\n', '\r']);
 
 interface PendingConfirmEntry {
 	callId: string;
 	name: string;
 	args: Record<string, unknown>;
+	timer: ReturnType<typeof setTimeout>;
 }
 
 function buildBackendUrl(apiBase: string, path: string): string {
@@ -64,7 +72,16 @@ function buildBackendUrl(apiBase: string, path: string): string {
 	return `${trimmed}${path}`;
 }
 
-function isSafeWebRtcUrl(rawUrl: string): boolean {
+function escapeXml(raw: string): string {
+	return raw
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&apos;');
+}
+
+function isSafeWebRtcUrl(rawUrl: string, apiBase: string): boolean {
 	try {
 		const parsed = new URL(rawUrl);
 		const isLocal =
@@ -75,13 +92,34 @@ function isSafeWebRtcUrl(rawUrl: string): boolean {
 		) {
 			return false;
 		}
-		return (
-			parsed.pathname === '/v1/realtime/calls' ||
-			parsed.pathname === '/v1/realtime'
-		);
+		if (
+			parsed.pathname !== '/v1/realtime/calls' &&
+			parsed.pathname !== '/v1/realtime'
+		) {
+			return false;
+		}
+		if (parsed.origin === 'https://api.openai.com' || isLocal) {
+			return true;
+		}
+		try {
+			const backendOrigin = new URL(apiBase).origin;
+			if (parsed.origin === backendOrigin) {
+				return true;
+			}
+		} catch {
+			// Ignore invalid apiBase URL.
+		}
+		return false;
 	} catch {
 		return false;
 	}
+}
+
+function isDestructiveFlag(args: Record<string, unknown>): boolean {
+	const d = args.destructive;
+	return (
+		d === true || (typeof d === 'string' && d.trim().toLowerCase() === 'true')
+	);
 }
 
 function requiresConfirmation(
@@ -89,10 +127,24 @@ function requiresConfirmation(
 	args: Record<string, unknown>,
 ): boolean {
 	if (MUTATING_CLIENT_TOOLS.has(toolName)) return true;
-	const d = args.destructive;
-	return (
-		d === true || (typeof d === 'string' && d.trim().toLowerCase() === 'true')
-	);
+	if (isDestructiveFlag(args)) return true;
+	if (toolName === 'screen_action') {
+		const action =
+			typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+		if (action === 'open_app' || action === 'type') return true;
+		if (action === 'key') {
+			const key =
+				typeof args.key === 'string' ? args.key.trim().toLowerCase() : '';
+			const hasModifiers =
+				(Array.isArray(args.modifiers) && args.modifiers.length > 0) ||
+				(typeof args.modifiers === 'string' &&
+					args.modifiers.trim().length > 0);
+			if (ENTER_KEYS.has(key) || key.includes('+') || hasModifiers) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 function buildConfirmSummary(
@@ -119,7 +171,40 @@ function buildConfirmSummary(
 			(msg ? `: ${msg}` : '')
 		);
 	}
+	if (tool === 'screen_action') {
+		const action = str(args.action) || 'action';
+		const detail =
+			str(args.app_name) || str(args.text) || str(args.key) || str(args.label);
+		return detail
+			? `Confirm screen ${action}: ${detail.slice(0, 120)}`
+			: `Confirm screen ${action}`;
+	}
 	return `Confirm ${tool}`;
+}
+
+function buildClientToolTitle(
+	tool: string,
+	args: Record<string, unknown>,
+): string {
+	const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+	if (tool === 'spawn_session') {
+		const label = str(args.name) || str(args.workspace) || 'session';
+		return `Spawn ${label}`;
+	}
+	if (tool === 'send_to_session') {
+		const target = str(args.name) || str(args.session_id) || 'session';
+		return `Send to ${target}`;
+	}
+	if (tool === 'screen_action') {
+		const action = str(args.action) || 'action';
+		return `Screen ${action}`;
+	}
+	if (tool === 'screen_highlight') {
+		return str(args.label)
+			? `Highlight ${str(args.label)}`
+			: 'Highlight screen';
+	}
+	return tool.replace(/_/g, ' ');
 }
 
 function formatScreenContext(msg: {
@@ -133,15 +218,15 @@ function formatScreenContext(msg: {
 }): string {
 	const lines: string[] = [
 		'<screen_context>',
-		`mode=${msg.mode} revision=${msg.revision} size=${msg.width}x${msg.height}`,
+		`mode=${escapeXml(msg.mode)} revision=${msg.revision} size=${msg.width}x${msg.height}`,
 	];
-	if (msg.app_name) lines.push(`app=${msg.app_name}`);
-	if (msg.window_title) lines.push(`window=${msg.window_title}`);
+	if (msg.app_name) lines.push(`app=${escapeXml(msg.app_name)}`);
+	if (msg.window_title) lines.push(`window=${escapeXml(msg.window_title)}`);
 	if (msg.ax_elements?.length) {
 		lines.push('elements:');
 		for (const el of msg.ax_elements.slice(0, 40)) {
 			lines.push(
-				`- element_id=${el.id} role=${el.role} label=${JSON.stringify(el.label)} rect=${el.x},${el.y},${el.w},${el.h}`,
+				`- element_id=${escapeXml(el.id)} role=${escapeXml(el.role)} label=${JSON.stringify(escapeXml(el.label))} rect=${el.x},${el.y},${el.w},${el.h}`,
 			);
 		}
 	}
@@ -171,6 +256,8 @@ export function createWebRtcVoiceTransport(
 	const dcTimeoutMs = options.dataChannelTimeoutMs ?? DEFAULT_DC_TIMEOUT_MS;
 	const disconnectGraceMs =
 		options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+	const confirmTimeoutMs =
+		options.confirmTimeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS;
 
 	let handlers: VoiceTransportHandlers | null = null;
 	let fallback: VoiceCallTransport | null = null;
@@ -183,19 +270,131 @@ export function createWebRtcVoiceTransport(
 	let localStream: MediaStream | null = null;
 	let audioEl: HTMLAudioElement | null = null;
 	let activeAbort: AbortController | null = null;
+	let levelCtx: AudioContext | null = null;
+	let levelSource: MediaStreamAudioSourceNode | null = null;
+	let levelAnalyser: AnalyserNode | null = null;
+	let levelTimer: ReturnType<typeof setInterval> | null = null;
 
 	let callId = '';
 	let workspaceId: number | undefined;
+	let isBriefing = false;
+	let openingTurnSent = false;
 	let startedAtMs = 0;
 	let readyEmitted = false;
 	let muted = false;
 	let latestToken: string | null = null;
-	const transcript: Array<{ role: string; text: string }> = [];
+	const transcript: Array<{ role: string; text: string; item_id?: string }> =
+		[];
 	const actions: VoiceActionCard[] = [];
 	const pendingConfirms = new Map<string, PendingConfirmEntry>();
+	const activeClientTools = new Map<
+		string,
+		{ name: string; args: Record<string, unknown> }
+	>();
 	let dcOpenTimer: ReturnType<typeof setTimeout> | null = null;
 	let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let settleDcOpen: ((err?: Error) => void) | null = null;
+
+	const upsertActionCard = (card: VoiceActionCard, gen?: number): void => {
+		const idx = actions.findIndex((a) => a.action_id === card.action_id);
+		if (idx >= 0) {
+			actions.splice(idx, 1, card);
+		} else {
+			actions.push(card);
+		}
+		emitToClient({ type: 'action.card', ...card }, gen);
+	};
+
+	const stopLevelMonitor = (): void => {
+		if (levelTimer) {
+			clearInterval(levelTimer);
+			levelTimer = null;
+		}
+		if (levelSource) {
+			try {
+				levelSource.disconnect();
+			} catch {
+				// Ignore teardown errors.
+			}
+			levelSource = null;
+		}
+		if (levelAnalyser) {
+			try {
+				levelAnalyser.disconnect();
+			} catch {
+				// Ignore teardown errors.
+			}
+			levelAnalyser = null;
+		}
+		if (levelCtx) {
+			const ctx = levelCtx;
+			levelCtx = null;
+			try {
+				if (ctx.state !== 'closed') {
+					void ctx.close().catch(() => undefined);
+				}
+			} catch {
+				// Ignore close errors.
+			}
+		}
+		options.onInputLevel?.(0);
+	};
+
+	const startLevelMonitor = (stream: MediaStream, gen: number): void => {
+		stopLevelMonitor();
+		if (!options.onInputLevel) return;
+		const createCtx =
+			env.createAudioContext ??
+			(typeof window !== 'undefined'
+				? (opts?: AudioContextOptions) => {
+						const Ctor =
+							window.AudioContext ||
+							(
+								window as unknown as {
+									webkitAudioContext?: typeof AudioContext;
+								}
+							).webkitAudioContext;
+						return Ctor ? new Ctor(opts) : null;
+					}
+				: null);
+		if (!createCtx) return;
+		try {
+			const ctx = createCtx();
+			if (
+				!ctx ||
+				typeof ctx.createMediaStreamSource !== 'function' ||
+				typeof ctx.createAnalyser !== 'function'
+			) {
+				return;
+			}
+			const source = ctx.createMediaStreamSource(stream);
+			const analyser = ctx.createAnalyser();
+			analyser.fftSize = 256;
+			source.connect(analyser);
+			levelCtx = ctx;
+			levelSource = source;
+			levelAnalyser = analyser;
+			const buf = new Float32Array(analyser.fftSize);
+			levelTimer = setInterval(() => {
+				if (!isGenActive(gen) || !levelAnalyser) return;
+				const curMuted = options.getMuted ? options.getMuted() : muted;
+				if (curMuted) {
+					options.onInputLevel?.(0);
+					return;
+				}
+				if (typeof levelAnalyser.getFloatTimeDomainData === 'function') {
+					levelAnalyser.getFloatTimeDomainData(buf);
+					let sum = 0;
+					for (let i = 0; i < buf.length; i++) {
+						sum += buf[i] * buf[i];
+					}
+					options.onInputLevel?.(Math.sqrt(sum / buf.length));
+				}
+			}, 60);
+		} catch {
+			stopLevelMonitor();
+		}
+	};
 
 	const isGenActive = (gen: number): boolean =>
 		!closed && !usingFallback && gen === sessionGen;
@@ -323,7 +522,12 @@ export function createWebRtcVoiceTransport(
 			}
 			activeAbort = null;
 		}
+		for (const entry of pendingConfirms.values()) {
+			clearTimeout(entry.timer);
+		}
 		pendingConfirms.clear();
+		activeClientTools.clear();
+		stopLevelMonitor();
 
 		if (dc) {
 			try {
@@ -407,6 +611,7 @@ export function createWebRtcVoiceTransport(
 		}
 		fallback = fb;
 		usingFallback = true;
+		await options.onFallbackActivated?.();
 		await fb.send(callStartRaw);
 	};
 
@@ -484,6 +689,10 @@ export function createWebRtcVoiceTransport(
 						},
 						gen,
 					);
+					if (isBriefing && !openingTurnSent) {
+						openingTurnSent = true;
+						sendOaiEvent({ type: 'response.create' });
+					}
 				}
 				break;
 
@@ -502,7 +711,7 @@ export function createWebRtcVoiceTransport(
 				const itemId =
 					typeof event.item_id === 'string' ? event.item_id : `u_${nowFn()}`;
 				if (text) {
-					transcript.push({ role: 'user', text });
+					transcript.push({ role: 'user', text, item_id: itemId });
 					emitToClient(
 						{
 							type: 'transcript.delta',
@@ -550,7 +759,7 @@ export function createWebRtcVoiceTransport(
 				const itemId =
 					typeof event.item_id === 'string' ? event.item_id : `a_${nowFn()}`;
 				if (text) {
-					transcript.push({ role: 'assistant', text });
+					transcript.push({ role: 'assistant', text, item_id: itemId });
 					emitToClient(
 						{
 							type: 'transcript.delta',
@@ -584,18 +793,64 @@ export function createWebRtcVoiceTransport(
 					);
 				} else if (requiresConfirmation(name, args)) {
 					const confirmId = `cfm_${Math.random().toString(36).slice(2, 10)}`;
-					pendingConfirms.set(confirmId, { callId: fnCallId, name, args });
+					const summary = buildConfirmSummary(name, args);
+					const timer = setTimeout(() => {
+						const cur = pendingConfirms.get(confirmId);
+						if (!cur) return;
+						pendingConfirms.delete(confirmId);
+						if (!isGenActive(gen)) return;
+						upsertActionCard(
+							{
+								action_id: confirmId,
+								tool: name,
+								status: 'denied',
+								title: buildClientToolTitle(name, args),
+								detail: 'Confirmation timed out',
+							},
+							gen,
+						);
+						sendToolOutputToOpenAi(fnCallId, {
+							ok: false,
+							error: 'confirmation_timeout',
+						});
+					}, confirmTimeoutMs);
+					pendingConfirms.set(confirmId, {
+						callId: fnCallId,
+						name,
+						args,
+						timer,
+					});
+					upsertActionCard(
+						{
+							action_id: `act_${fnCallId}`,
+							tool: name,
+							status: 'pending_confirm',
+							title: buildClientToolTitle(name, args),
+							detail: summary,
+						},
+						gen,
+					);
 					emitToClient(
 						{
 							type: 'confirm.request',
 							confirm_id: confirmId,
 							tool: name,
-							summary: buildConfirmSummary(name, args),
+							summary,
 							args,
 						},
 						gen,
 					);
 				} else {
+					activeClientTools.set(fnCallId, { name, args });
+					upsertActionCard(
+						{
+							action_id: `act_${fnCallId}`,
+							tool: name,
+							status: 'running',
+							title: buildClientToolTitle(name, args),
+						},
+						gen,
+					);
 					emitToClient(
 						{
 							type: 'tool.request',
@@ -639,6 +894,8 @@ export function createWebRtcVoiceTransport(
 		cleanupWebRtc();
 		callId = msg.call_id;
 		workspaceId = msg.workspace_id;
+		isBriefing = msg.context?.room_kind === 'briefing';
+		openingTurnSent = false;
 		readyEmitted = false;
 		startedAtMs = 0;
 		transcript.length = 0;
@@ -678,39 +935,41 @@ export function createWebRtcVoiceTransport(
 				abort.signal,
 			);
 			if (!isGenActive(gen)) return;
-			if (!res.ok) {
-				await activateFallback(rawStart, gen);
-				return;
+			if (res.ok) {
+				const json = (await res.json()) as {
+					data?: Partial<EphemeralWebRtcSession>;
+				};
+				if (!isGenActive(gen)) return;
+				const data = json?.data;
+				if (
+					data &&
+					typeof data.client_secret === 'string' &&
+					data.client_secret.trim() &&
+					typeof data.webrtc_url === 'string' &&
+					isSafeWebRtcUrl(data.webrtc_url.trim(), apiBase)
+				) {
+					session = {
+						client_secret: data.client_secret.trim(),
+						expires_at:
+							typeof data.expires_at === 'number' ? data.expires_at : 0,
+						model: typeof data.model === 'string' ? data.model : '',
+						webrtc_url: data.webrtc_url.trim(),
+						provider:
+							typeof data.provider === 'string' ? data.provider : 'openai',
+						voice: typeof data.voice === 'string' ? data.voice : undefined,
+					};
+				}
 			}
-			const json = (await res.json()) as {
-				data?: Partial<EphemeralWebRtcSession>;
-			};
-			if (!isGenActive(gen)) return;
-			const data = json?.data;
-			if (
-				!data ||
-				typeof data.client_secret !== 'string' ||
-				!data.client_secret.trim() ||
-				typeof data.webrtc_url !== 'string' ||
-				!isSafeWebRtcUrl(data.webrtc_url.trim())
-			) {
-				await activateFallback(rawStart, gen);
-				return;
-			}
-			session = {
-				client_secret: data.client_secret.trim(),
-				expires_at: typeof data.expires_at === 'number' ? data.expires_at : 0,
-				model: typeof data.model === 'string' ? data.model : '',
-				webrtc_url: data.webrtc_url.trim(),
-				provider: typeof data.provider === 'string' ? data.provider : 'openai',
-				voice: typeof data.voice === 'string' ? data.voice : undefined,
-			};
 		} catch {
-			if (!isGenActive(gen)) return;
+			session = null;
+		}
+		if (!isGenActive(gen)) return;
+		if (!session) {
 			await activateFallback(rawStart, gen);
 			return;
 		}
 
+		let webrtcSetupFailed = false;
 		try {
 			const inputDeviceId = options.getInputDeviceId?.();
 			const audioConstraints: MediaTrackConstraints = {
@@ -733,9 +992,12 @@ export function createWebRtcVoiceTransport(
 				return;
 			}
 			localStream = acquiredStream;
+			const isMuted = options.getMuted ? options.getMuted() : muted;
+			muted = isMuted;
 			for (const track of localStream.getAudioTracks()) {
-				track.enabled = !muted;
+				track.enabled = !isMuted;
 			}
+			startLevelMonitor(localStream, gen);
 
 			pc = env.createPeerConnection
 				? env.createPeerConnection()
@@ -764,6 +1026,7 @@ export function createWebRtcVoiceTransport(
 				} else if (e.track && typeof MediaStream !== 'undefined') {
 					audioEl.srcObject = new MediaStream([e.track]);
 				}
+				void audioEl.play?.()?.catch(() => undefined);
 			};
 
 			let dcOpenedFlag = false;
@@ -804,11 +1067,15 @@ export function createWebRtcVoiceTransport(
 							},
 							gen,
 						);
+						if (isBriefing && !openingTurnSent) {
+							openingTurnSent = true;
+							sendOaiEvent({ type: 'response.create' });
+						}
 					}
 					finish();
 				};
 				dc.onerror = () => {
-					if (!dcOpenedFlag) {
+					if (!readyEmitted) {
 						finish(new Error('WebRTC data channel error'));
 					} else if (isGenActive(gen)) {
 						cleanupWebRtc();
@@ -826,10 +1093,13 @@ export function createWebRtcVoiceTransport(
 			};
 
 			dc.onclose = () => {
-				if (isGenActive(gen)) {
-					cleanupWebRtc();
-					handlers?.onClose({ reason: 'WebRTC data channel closed' });
+				if (!isGenActive(gen)) return;
+				if (!readyEmitted) {
+					settleDcOpen?.(new Error('WebRTC data channel closed before open'));
+					return;
 				}
+				cleanupWebRtc();
+				handlers?.onClose({ reason: 'WebRTC data channel closed' });
 			};
 
 			pc.onconnectionstatechange = () => {
@@ -838,6 +1108,10 @@ export function createWebRtcVoiceTransport(
 				if (st === 'connected') {
 					clearDisconnectTimer();
 				} else if (st === 'failed' || st === 'closed') {
+					if (!readyEmitted) {
+						settleDcOpen?.(new Error(`WebRTC connection ${st} before ready`));
+						return;
+					}
 					cleanupWebRtc();
 					handlers?.onClose({ error: `WebRTC connection ${st}` });
 				} else if (st === 'disconnected' && !disconnectTimer) {
@@ -848,6 +1122,12 @@ export function createWebRtcVoiceTransport(
 							isGenActive(gen) &&
 							pc.connectionState === 'disconnected'
 						) {
+							if (!readyEmitted) {
+								settleDcOpen?.(
+									new Error('WebRTC connection disconnected before ready'),
+								);
+								return;
+							}
 							cleanupWebRtc();
 							handlers?.onClose({ error: 'WebRTC connection disconnected' });
 						}
@@ -867,12 +1147,16 @@ export function createWebRtcVoiceTransport(
 				() => sdpAbort.abort(),
 				DEFAULT_SDP_TIMEOUT_MS,
 			);
+			const sdpUrl = session.webrtc_url;
+			const sdpSecret = session.client_secret;
+			session.client_secret = '';
+			session = null;
 			let sdpRes: Response;
 			try {
-				sdpRes = await fetchFn(session.webrtc_url, {
+				sdpRes = await fetchFn(sdpUrl, {
 					method: 'POST',
 					headers: {
-						Authorization: `Bearer ${session.client_secret}`,
+						Authorization: `Bearer ${sdpSecret}`,
 						'Content-Type': 'application/sdp',
 					},
 					body: offer.sdp ?? '',
@@ -900,6 +1184,9 @@ export function createWebRtcVoiceTransport(
 			}
 			await dcOpened;
 		} catch {
+			webrtcSetupFailed = true;
+		}
+		if (webrtcSetupFailed) {
 			if (!isGenActive(gen)) return;
 			await activateFallback(rawStart, gen);
 		}
@@ -947,9 +1234,32 @@ export function createWebRtcVoiceTransport(
 
 				case 'barge_in':
 					sendOaiEvent({ type: 'response.cancel' });
+					sendOaiEvent({ type: 'output_audio_buffer.clear' });
 					break;
 
 				case 'tool.result': {
+					const toolMeta = activeClientTools.get(msg.tool_call_id);
+					if (toolMeta) {
+						activeClientTools.delete(msg.tool_call_id);
+						const rec = (
+							msg.data && typeof msg.data === 'object' ? msg.data : {}
+						) as Record<string, unknown>;
+						const sessionId =
+							typeof rec.session_id === 'string' && rec.session_id.trim()
+								? rec.session_id.trim()
+								: typeof toolMeta.args.session_id === 'string' &&
+									  toolMeta.args.session_id.trim()
+									? toolMeta.args.session_id.trim()
+									: '';
+						upsertActionCard({
+							action_id: `act_${msg.tool_call_id}`,
+							tool: toolMeta.name,
+							status: msg.ok ? 'done' : 'error',
+							title: buildClientToolTitle(toolMeta.name, toolMeta.args),
+							...(msg.error ? { detail: msg.error } : {}),
+							...(sessionId ? { ref: { kind: 'session', id: sessionId } } : {}),
+						});
+					}
 					const payload: Record<string, unknown> = { ok: msg.ok };
 					if (msg.data !== undefined) payload.data = msg.data;
 					if (msg.error) payload.error = msg.error;
@@ -960,8 +1270,19 @@ export function createWebRtcVoiceTransport(
 				case 'confirm.response': {
 					const entry = pendingConfirms.get(msg.confirm_id);
 					if (!entry) break;
+					clearTimeout(entry.timer);
 					pendingConfirms.delete(msg.confirm_id);
 					if (msg.approved) {
+						activeClientTools.set(entry.callId, {
+							name: entry.name,
+							args: entry.args,
+						});
+						upsertActionCard({
+							action_id: `act_${entry.callId}`,
+							tool: entry.name,
+							status: 'running',
+							title: buildClientToolTitle(entry.name, entry.args),
+						});
 						emitToClient({
 							type: 'tool.request',
 							tool_call_id: entry.callId,
@@ -969,6 +1290,13 @@ export function createWebRtcVoiceTransport(
 							args: entry.args,
 						});
 					} else {
+						upsertActionCard({
+							action_id: `act_${entry.callId}`,
+							tool: entry.name,
+							status: 'denied',
+							title: buildClientToolTitle(entry.name, entry.args),
+							detail: 'User denied action',
+						});
 						sendToolOutputToOpenAi(entry.callId, {
 							ok: false,
 							denied: true,
@@ -979,7 +1307,14 @@ export function createWebRtcVoiceTransport(
 				}
 
 				case 'session.event': {
-					const text = `[SYSTEM EVENT] Session "${msg.name}" (${msg.session_id}) ${msg.event}: ${msg.summary}`;
+					const text = [
+						'<session_event_data>',
+						`session_name=${escapeXml(msg.name)}`,
+						`session_id=${escapeXml(msg.session_id)}`,
+						`event=${escapeXml(msg.event)}`,
+						`summary=${escapeXml(msg.summary)}`,
+						'</session_event_data>',
+					].join('\n');
 					sendOaiEvent({
 						type: 'conversation.item.create',
 						item: {
@@ -996,11 +1331,13 @@ export function createWebRtcVoiceTransport(
 					if (!Array.isArray(msg.messages) || msg.messages.length === 0) break;
 					const lines = msg.messages
 						.filter((m) => m && typeof m.text === 'string' && m.text.trim())
-						.map((m) => `- [${m.role}]: ${m.text.trim()}`);
+						.map(
+							(m) => `- [${escapeXml(m.role)}]: ${escapeXml(m.text.trim())}`,
+						);
 					if (lines.length === 0) break;
-					const header = msg.room_id
-						? `[LIVE CHAT CONTEXT UPDATE room=${msg.room_id}]`
-						: '[LIVE CHAT CONTEXT UPDATE]';
+					const openTag = msg.room_id
+						? `<chat_context_update room_id="${escapeXml(msg.room_id)}">`
+						: '<chat_context_update>';
 					sendOaiEvent({
 						type: 'conversation.item.create',
 						item: {
@@ -1009,7 +1346,43 @@ export function createWebRtcVoiceTransport(
 							content: [
 								{
 									type: 'input_text',
-									text: `${header}\n${lines.join('\n')}`,
+									text: `${openTag}\n${lines.join('\n')}\n</chat_context_update>`,
+								},
+							],
+						},
+					});
+					break;
+				}
+
+				case 'screen.mode': {
+					sendOaiEvent({
+						type: 'conversation.item.create',
+						item: {
+							type: 'message',
+							role: 'user',
+							content: [
+								{
+									type: 'input_text',
+									text: `<screen_context>\nmode=${escapeXml(msg.mode)} revision=${msg.revision}\n</screen_context>`,
+								},
+							],
+						},
+					});
+					break;
+				}
+
+				case 'screen.cancel': {
+					sendOaiEvent({ type: 'response.cancel' });
+					sendOaiEvent({ type: 'output_audio_buffer.clear' });
+					sendOaiEvent({
+						type: 'conversation.item.create',
+						item: {
+							type: 'message',
+							role: 'user',
+							content: [
+								{
+									type: 'input_text',
+									text: `<screen_context>\ncancelled=true revision=${msg.revision} reason=${escapeXml(msg.reason)}\n</screen_context>`,
 								},
 							],
 						},
@@ -1049,6 +1422,98 @@ export function createWebRtcVoiceTransport(
 					cleanupWebRtc();
 					break;
 				}
+			}
+		},
+
+		isWebRtcActive() {
+			return !closed && !usingFallback && pc !== null;
+		},
+
+		async setInputDevice(deviceId: string) {
+			if (usingFallback && fallback?.setInputDevice) {
+				await fallback.setInputDevice(deviceId);
+				return;
+			}
+			if (closed || !pc) return;
+			const gen = sessionGen;
+			const getUserMedia =
+				env.getUserMedia ?? ((c) => navigator.mediaDevices.getUserMedia(c));
+			const constraints: MediaTrackConstraints = {
+				echoCancellation: true,
+				noiseSuppression: true,
+				autoGainControl: true,
+				...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+			};
+			const newStream = await getUserMedia({ audio: constraints });
+			if (!isGenActive(gen) || !pc) {
+				for (const t of newStream.getTracks()) {
+					try {
+						t.stop();
+					} catch {
+						// Ignore stop errors.
+					}
+				}
+				return;
+			}
+			const isMuted = options.getMuted ? options.getMuted() : muted;
+			muted = isMuted;
+			const newTracks = newStream.getAudioTracks();
+			for (const t of newTracks) {
+				t.enabled = !isMuted;
+			}
+			const newTrack = newTracks[0] ?? null;
+			const sender = pc
+				.getSenders?.()
+				.find((s) => s.track?.kind === 'audio' || (!s.track && newTrack));
+			if (sender && typeof sender.replaceTrack === 'function') {
+				try {
+					await sender.replaceTrack(newTrack);
+				} catch (err) {
+					for (const t of newStream.getTracks()) {
+						try {
+							t.stop();
+						} catch {
+							// Ignore stop errors.
+						}
+					}
+					throw err;
+				}
+			}
+			if (!isGenActive(gen) || !pc) {
+				for (const t of newStream.getTracks()) {
+					try {
+						t.stop();
+					} catch {
+						// Ignore stop errors.
+					}
+				}
+				return;
+			}
+			const oldStream = localStream;
+			localStream = newStream;
+			if (oldStream) {
+				for (const t of oldStream.getTracks()) {
+					try {
+						t.stop();
+					} catch {
+						// Ignore stop errors.
+					}
+				}
+			}
+			startLevelMonitor(newStream, gen);
+		},
+
+		async setOutputDevice(deviceId: string) {
+			if (usingFallback && fallback?.setOutputDevice) {
+				await fallback.setOutputDevice(deviceId);
+				return;
+			}
+			if (!audioEl) return;
+			const sinkAudio = audioEl as HTMLAudioElement & {
+				setSinkId?: (id: string) => Promise<void>;
+			};
+			if (typeof sinkAudio.setSinkId === 'function') {
+				await sinkAudio.setSinkId(deviceId).catch(() => undefined);
 			}
 		},
 

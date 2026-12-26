@@ -332,6 +332,8 @@ export interface SessionSnapshot {
 	dialogId: string;
 	stuck: string;
 	lastPreview: string;
+	lastMessageId: string;
+	lastFromOwner: boolean;
 }
 
 export interface DetectedSessionEvent {
@@ -356,6 +358,8 @@ export function snapshotSessions(
 			dialogId: r.active_dialog?.dialog_id ?? '',
 			stuck: r.stuck ?? '',
 			lastPreview: r.last?.body_md?.slice(0, 140) ?? '',
+			lastMessageId: r.last?.id ?? '',
+			lastFromOwner: r.last ? isOwnerMessage(r.last) : false,
 		});
 	}
 	return map;
@@ -365,6 +369,7 @@ export function detectSessionTransitions(
 	prev: Map<string, SessionSnapshot>,
 	next: Map<string, SessionSnapshot>,
 	emittedKeys: Set<string>,
+	delegatedSessionIds?: Set<string>,
 ): DetectedSessionEvent[] {
 	const events: DetectedSessionEvent[] = [];
 
@@ -373,12 +378,21 @@ export function detectSessionTransitions(
 		if (!before) continue;
 
 		if (
+			(cur.state === 'working' || cur.state === 'running') &&
+			before.state !== cur.state
+		) {
+			emittedKeys.delete(`${sessionId}:completed`);
+		}
+
+		let emittedCompletedForSession = false;
+		if (
 			(cur.state === 'exited' || cur.state === 'completed') &&
 			before.state !== cur.state
 		) {
 			const key = `${sessionId}:completed`;
 			if (!emittedKeys.has(key)) {
 				emittedKeys.add(key);
+				emittedCompletedForSession = true;
 				events.push({
 					key,
 					session_id: sessionId,
@@ -386,6 +400,28 @@ export function detectSessionTransitions(
 					event: 'completed',
 					summary:
 						cur.lastPreview || `Session "${cur.name}" finished (${cur.state}).`,
+				});
+			}
+		}
+
+		if (
+			!emittedCompletedForSession &&
+			delegatedSessionIds?.has(sessionId) &&
+			cur.lastPreview &&
+			!cur.lastFromOwner &&
+			(cur.lastMessageId !== before.lastMessageId ||
+				cur.lastPreview !== before.lastPreview)
+		) {
+			const sig = cur.lastMessageId || cur.lastPreview;
+			const key = `${sessionId}:reply:${sig}`;
+			if (!emittedKeys.has(key)) {
+				emittedKeys.add(key);
+				events.push({
+					key,
+					session_id: sessionId,
+					name: cur.name,
+					event: 'completed',
+					summary: cur.lastPreview,
 				});
 			}
 		}

@@ -311,4 +311,38 @@ describe('createTauriVoiceTransport token refresh on HTTP 401', () => {
 			}
 		}
 	});
+
+	it('still retries reactive 401 refresh when proactive refresh returned null', async () => {
+		const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 30);
+		const freshJwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
+		const refreshToken = jest
+			.fn()
+			.mockResolvedValueOnce(null)
+			.mockResolvedValueOnce(freshJwt);
+
+		mockInvoke
+			.mockRejectedValueOnce('voice call handshake rejected (HTTP 401)')
+			.mockResolvedValueOnce('vc_conn_retry_ok');
+
+		const transport = createTauriVoiceTransport({
+			apiBase: 'https://api.tmgr.dev',
+			getToken: () => expiredJwt,
+			refreshToken,
+		});
+
+		await transport.connect({
+			onMessage: jest.fn(),
+			onClose: jest.fn(),
+		});
+
+		expect(refreshToken).toHaveBeenCalledTimes(2);
+		expect(mockInvoke).toHaveBeenNthCalledWith(
+			2,
+			'manager_voice_call_connect',
+			{
+				apiBase: 'https://api.tmgr.dev',
+				token: freshJwt,
+			},
+		);
+	});
 });

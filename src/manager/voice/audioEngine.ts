@@ -3,7 +3,7 @@ import type { AudioDeviceOption } from './types';
 export const TARGET_SAMPLE_RATE = 24_000;
 export const CHUNK_SAMPLES_20MS = 480;
 const BARGE_IN_RMS_THRESHOLD = 0.045;
-const BARGE_IN_CONSECUTIVE_CHUNKS = 2;
+const BARGE_IN_CONSECUTIVE_CHUNKS = 8;
 const BARGE_IN_COOLDOWN_MS = 600;
 const SPEECH_START_RMS_THRESHOLD = 0.03;
 const SPEECH_START_CONSECUTIVE_CHUNKS = 2;
@@ -248,15 +248,15 @@ export class VoiceAudioEngine {
 				return new Ctor(opts);
 			});
 
-		const audioConstraints: MediaTrackConstraints = {
+		const baseAudioConstraints: MediaTrackConstraints = {
 			echoCancellation: true,
 			noiseSuppression: true,
 			autoGainControl: true,
 			channelCount: 1,
-			...(this.inputDeviceId
-				? { deviceId: { exact: this.inputDeviceId } }
-				: {}),
 		};
+		const audioConstraints: MediaTrackConstraints = this.inputDeviceId
+			? { ...baseAudioConstraints, deviceId: { ideal: this.inputDeviceId } }
+			: baseAudioConstraints;
 
 		let acquiredStream: MediaStream | null = null;
 		let acquiredCtx: SinkCapableContext | null = null;
@@ -327,7 +327,19 @@ export class VoiceAudioEngine {
 		};
 
 		try {
-			acquiredStream = await getUserMedia({ audio: audioConstraints });
+			try {
+				acquiredStream = await getUserMedia({ audio: audioConstraints });
+			} catch (gumErr) {
+				const errName =
+					gumErr && typeof gumErr === 'object' && 'name' in gumErr
+						? String((gumErr as { name?: unknown }).name)
+						: '';
+				if (this.inputDeviceId && errName === 'OverconstrainedError') {
+					acquiredStream = await getUserMedia({ audio: baseAudioConstraints });
+				} else {
+					throw gumErr;
+				}
+			}
 			if (isCancelled()) {
 				await cleanupLocal();
 				return;
@@ -462,6 +474,7 @@ export class VoiceAudioEngine {
 	async stop(): Promise<void> {
 		this.startSeq += 1;
 		this.running = false;
+		this.muted = false;
 		this.assistantSpeaking = false;
 		this.bargeInHits = 0;
 		this.speechHits = 0;

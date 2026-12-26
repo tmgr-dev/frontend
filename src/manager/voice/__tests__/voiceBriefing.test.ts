@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -13,6 +14,7 @@ import type { RoutineEntry } from '../../../types/dailyRoutine';
 import type { RoomInfo } from '../../types';
 import {
 	buildVoiceBriefing,
+	fetchTodayRoutines,
 	sanitizeForSpeech,
 	VOICE_BRIEFING_MAX_ITEMS,
 	type VoiceBriefingResult,
@@ -411,6 +413,104 @@ describe('buildVoiceBriefing', () => {
 
 		expect(result.callContext.sessions).toHaveLength(12);
 		expect(result.callContext.sessions?.[0].id).toBe('sess_14');
+	});
+
+	it('splits briefing sections into <=600-char recent_messages entries preserving all sections', async () => {
+		const decisions = Array.from({ length: 5 }, (_, i) =>
+			makeDecision({
+				id: `card_${i}`,
+				title: `Approve deployment step ${i + 1} with detailed rollout verification`,
+				priority: 'high',
+				blocking: true,
+				options: [{ id: 'ok', label: 'Ship now', recommended: true }],
+			}),
+		);
+		const routines = Array.from({ length: 5 }, (_, i) =>
+			makeRoutine({
+				task_id: i + 1,
+				title: `Daily routine item ${i + 1} with schedule notes`,
+				time: `0${i + 8}:00`,
+			}),
+		);
+		const rooms = Array.from({ length: 5 }, (_, i) =>
+			makeRoom({
+				room: { kind: 'session', machine: 'mac-1', session: `sess_${i}` },
+				title: `Worker ${i + 1}`,
+				state: 'needs_answer',
+				questions: [
+					{
+						id: `q_${i}`,
+						text: `Question ${i + 1}: should we proceed with staging rollout?`,
+						asked_s: 20,
+					},
+				],
+			}),
+		);
+
+		const result = await buildVoiceBriefing({
+			locale: 'en',
+			now: new Date(2026, 3, 20, 9, 0),
+			listDecisions: async () => decisions,
+			listTodayRoutines: async () => routines,
+			listRooms: async () => rooms,
+		});
+
+		const msgs = result.callContext.recent_messages ?? [];
+		expect(msgs.length).toBeGreaterThanOrEqual(3);
+		for (const m of msgs) {
+			expect(m.text.length).toBeLessThanOrEqual(600);
+		}
+		const combined = msgs.map((m) => m.text).join('\n');
+		expect(combined).toContain('Decisions (5/5):');
+		expect(combined).toContain("Today's Routines (5/5):");
+		expect(combined).toContain('Agent Replies (5/5):');
+	});
+});
+
+describe('fetchTodayRoutines', () => {
+	afterEach(() => {
+		window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+	});
+
+	it('uses default API base when baseUrl is empty and refreshes token once on HTTP 401', async () => {
+		window.localStorage.setItem(
+			TOKEN_STORAGE_KEY,
+			JSON.stringify({ token: 'stale-tok', refresh_token: 'ref-1' }),
+		);
+		const fetchImpl = jest
+			.fn()
+			.mockResolvedValueOnce({ ok: false, status: 401 })
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({
+					data: [makeRoutine({ task_id: 77, title: 'Standup' })],
+				}),
+			}) as unknown as typeof fetch;
+		const refreshToken = jest.fn().mockResolvedValue('fresh-tok');
+
+		const rows = await fetchTodayRoutines(
+			'2026-04-20',
+			{ baseUrl: '', token: '' },
+			fetchImpl,
+			undefined,
+			refreshToken,
+		);
+
+		expect(rows).toHaveLength(1);
+		expect(rows[0].title).toBe('Standup');
+		expect(refreshToken).toHaveBeenCalledWith(
+			'https://api.tmgr.dev/api/',
+			'stale-tok',
+			{ forceRefresh: true },
+		);
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		expect(String((fetchImpl as jest.Mock).mock.calls[0][0])).toContain(
+			'https://api.tmgr.dev/api/daily-routines/expand?from=2026-04-20&to=2026-04-20',
+		);
+		expect(
+			(fetchImpl as jest.Mock).mock.calls[1][1].headers.Authorization,
+		).toBe('Bearer fresh-tok');
 	});
 });
 

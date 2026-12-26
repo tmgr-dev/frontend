@@ -9,7 +9,7 @@ import {
 	snapshotSessions,
 	type VoiceToolBridgeDeps,
 } from '../toolBridge';
-import type { ServerWireMessage } from '../types';
+import type { ServerWireMessage, VoiceCallSummary } from '../types';
 import { createVoiceCallController } from '../useVoiceCall';
 import type {
 	VoiceCallTransport,
@@ -618,7 +618,14 @@ describe('createVoiceCallController', () => {
 			setOutputDevice: jest.fn().mockResolvedValue(undefined),
 		} as unknown as VoiceAudioEngine;
 
+		const wsTransport: VoiceCallTransport = {
+			connect: jest.fn().mockResolvedValue(undefined),
+			send: jest.fn().mockResolvedValue(undefined),
+			close: jest.fn().mockResolvedValue(undefined),
+		};
+
 		const ctrl = createVoiceCallController({
+			createTransport: () => wsTransport,
 			audioEngine: fakeAudio,
 		});
 		const startPromise = ctrl.startCall({ callId: 'vc_cancel_early' });
@@ -1458,6 +1465,360 @@ describe('createVoiceCallController', () => {
 			room: callRoom.room,
 			body_md: 'Check status',
 		});
+		await ctrl.dispose();
+	});
+
+	it('queues pendingConfirms FIFO and excludes revision from stableArgsKey approval matching', async () => {
+		let handlers: VoiceTransportHandlers | null = null;
+		const sent: Array<Record<string, unknown>> = [];
+		const transport: VoiceCallTransport = {
+			connect: async (h) => {
+				handlers = h;
+			},
+			send: async (raw) => {
+				sent.push(JSON.parse(raw));
+			},
+			close: async () => undefined,
+		};
+		const executeAction = jest
+			.fn()
+			.mockResolvedValue({ ok: true, screen_changed: true, revision: 5 });
+		const screenAssist = {
+			setMode: jest
+				.fn()
+				.mockResolvedValue({ mode: 'do', revision: 4, killed: false }),
+			captureFrame: jest.fn().mockRejectedValue(new Error('screen_share_off')),
+			highlight: jest.fn(),
+			executeAction,
+			cancel: jest
+				.fn()
+				.mockResolvedValue({ mode: 'do', revision: 5, killed: false }),
+			kill: jest
+				.fn()
+				.mockResolvedValue({ mode: 'off', revision: 6, killed: true }),
+			tryLocalCommand: jest.fn().mockResolvedValue({ matched: false }),
+			onKilled: jest.fn().mockResolvedValue(() => undefined),
+		};
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		const ctrl = createVoiceCallController({
+			createTransport: () => transport,
+			audioEngine: fakeAudio,
+			screenAssist,
+		});
+		await ctrl.startCall({ callId: 'vc_fifo' });
+		expect(fakeAudio.setMuted).toHaveBeenCalledWith(false);
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'call.ready',
+				call_id: 'vc_fifo',
+				provider: 'openai',
+				sample_rate: 24000,
+				server_time_ms: 1,
+			} satisfies ServerWireMessage),
+		);
+		await ctrl.setScreenShareMode('do');
+
+		// Two confirmations arrive back-to-back -> FIFO queue, never overwrite
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'confirm.request',
+				confirm_id: 'cf_a',
+				tool: 'screen_action',
+				summary: 'Type hello',
+				args: { action: 'type', text: 'hello', destructive: true },
+			} satisfies ServerWireMessage),
+		);
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'confirm.request',
+				confirm_id: 'cf_b',
+				tool: 'spawn_session',
+				summary: 'Spawn second',
+				args: { workspace: '/tmp/b', bypass: true },
+			} satisfies ServerWireMessage),
+		);
+		expect(ctrl.state.pendingConfirm?.confirm_id).toBe('cf_a');
+		ctrl.respondConfirm(true);
+		expect(ctrl.state.pendingConfirm?.confirm_id).toBe('cf_b');
+		ctrl.respondConfirm(false);
+		expect(ctrl.state.pendingConfirm).toBeNull();
+
+		// Tool request arrives with revision attached -> still matches approved key!
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'tool.request',
+				tool_call_id: 'tc_sa_rev',
+				name: 'screen_action',
+				args: { action: 'type', text: 'hello', destructive: true, revision: 4 },
+			} satisfies ServerWireMessage),
+		);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(executeAction).toHaveBeenCalledTimes(1);
+		expect(sent).toContainEqual(
+			expect.objectContaining({
+				type: 'tool.result',
+				tool_call_id: 'tc_sa_rev',
+				ok: true,
+			}),
+		);
+		await ctrl.dispose();
+	});
+
+	it('preserves duration, resyncs mute + screen.mode across reconnect, merges transcripts by item_id, and emits recap on hangup during reconnecting', async () => {
+		jest.useFakeTimers();
+		try {
+			const transports: Array<{
+				handlers: VoiceTransportHandlers | null;
+				sent: Array<Record<string, unknown>>;
+			}> = [];
+			const fakeAudio = {
+				start: jest.fn().mockResolvedValue(undefined),
+				stop: jest.fn().mockResolvedValue(undefined),
+				setMuted: jest.fn(),
+				setAssistantSpeaking: jest.fn(),
+				enqueuePlayback: jest.fn(),
+				clearPlayback: jest.fn(),
+				listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+				setInputDevice: jest.fn().mockResolvedValue(undefined),
+				setOutputDevice: jest.fn().mockResolvedValue(undefined),
+			} as unknown as VoiceAudioEngine;
+			const screenAssist = {
+				setMode: jest
+					.fn()
+					.mockResolvedValue({ mode: 'show_me', revision: 2, killed: false }),
+				captureFrame: jest
+					.fn()
+					.mockRejectedValue(new Error('screen_share_off')),
+				highlight: jest.fn(),
+				executeAction: jest.fn(),
+				cancel: jest.fn(),
+				kill: jest.fn(),
+				tryLocalCommand: jest.fn(),
+				onKilled: jest.fn().mockResolvedValue(() => undefined),
+			};
+			const summaries: VoiceCallSummary[] = [];
+
+			const ctrl = createVoiceCallController({
+				createTransport: () => {
+					const rec: {
+						handlers: VoiceTransportHandlers | null;
+						sent: Array<Record<string, unknown>>;
+					} = { handlers: null, sent: [] };
+					transports.push(rec);
+					return {
+						connect: async (h) => {
+							rec.handlers = h;
+						},
+						send: async (raw) => {
+							rec.sent.push(JSON.parse(raw));
+						},
+						close: async () => undefined,
+					};
+				},
+				audioEngine: fakeAudio,
+				screenAssist,
+				onSummary: (s) => summaries.push(s),
+			});
+
+			await ctrl.startCall({ callId: 'vc_rec' });
+			transports[0].handlers!.onMessage(
+				JSON.stringify({
+					type: 'call.ready',
+					call_id: 'vc_rec',
+					provider: 'openai',
+					sample_rate: 24000,
+					server_time_ms: 1,
+				} satisfies ServerWireMessage),
+			);
+			await ctrl.setScreenShareMode('show_me');
+			ctrl.toggleMute();
+			transports[0].handlers!.onMessage(
+				JSON.stringify({
+					type: 'transcript.delta',
+					role: 'user',
+					item_id: 'u_before',
+					text: 'Before drop',
+					final: true,
+				} satisfies ServerWireMessage),
+			);
+
+			jest.advanceTimersByTime(5000);
+			expect(ctrl.state.durationSec).toBeGreaterThanOrEqual(5);
+
+			// Drop -> reconnect
+			transports[0].handlers!.onClose({ error: 'blip' });
+			expect(ctrl.state.phase).toBe('reconnecting');
+			await jest.advanceTimersByTimeAsync(500);
+			expect(transports).toHaveLength(2);
+
+			transports[1].handlers!.onMessage(
+				JSON.stringify({
+					type: 'call.ready',
+					call_id: 'vc_rec_2',
+					provider: 'openai',
+					sample_rate: 24000,
+					server_time_ms: 2,
+				} satisfies ServerWireMessage),
+			);
+			expect(ctrl.state.durationSec).toBeGreaterThanOrEqual(5);
+			expect(transports[1].sent).toContainEqual({ type: 'mute', muted: true });
+			expect(transports[1].sent).toContainEqual({
+				type: 'screen.mode',
+				mode: 'show_me',
+				revision: 2,
+			});
+
+			// Drop again -> hang up during reconnecting -> recap must still be emitted!
+			transports[1].handlers!.onClose({ error: 'blip2' });
+			expect(ctrl.state.phase).toBe('reconnecting');
+			await ctrl.endCall();
+			expect(summaries).toHaveLength(1);
+			expect(summaries[0].transcript).toContainEqual({
+				role: 'user',
+				text: 'Before drop',
+			});
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	it('updates relayed room messages when same message ID completes and triggers session.event on delegated send_to_session reply', async () => {
+		let handlers: VoiceTransportHandlers | null = null;
+		const sent: Array<Record<string, unknown>> = [];
+		const transport: VoiceCallTransport = {
+			connect: async (h) => {
+				handlers = h;
+			},
+			send: async (raw) => {
+				sent.push(JSON.parse(raw));
+			},
+			close: async () => undefined,
+		};
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		const room1 = makeRoom({ state: 'working' });
+		const room2 = makeRoom({
+			room: { kind: 'session', machine: 'mac-1', session: 'sess-2' },
+			title: 'Backend',
+			state: 'working',
+		});
+
+		const ctrl = createVoiceCallController({
+			createTransport: () => transport,
+			audioEngine: fakeAudio,
+			getRooms: () => [room1, room2],
+			toolDeps: {
+				listRooms: jest.fn().mockResolvedValue([room1, room2]),
+				readHistory: jest.fn().mockResolvedValue([]),
+				spawnSession: jest.fn(),
+				sendMessage: jest.fn().mockResolvedValue({
+					v: 1,
+					id: 'm_sent',
+					room: room2.room,
+					author: { kind: 'owner', id: 'owner' },
+					ts_ms: 10,
+					kind: 'text',
+					body_md: 'Run tests',
+				}),
+			},
+		});
+
+		await ctrl.startCall({ callId: 'vc_relay_upd', originRoom: room1.room });
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'call.ready',
+				call_id: 'vc_relay_upd',
+				provider: 'openai',
+				sample_rate: 24000,
+				server_time_ms: 1,
+			} satisfies ServerWireMessage),
+		);
+
+		// Same message ID updates from streaming partial -> final complete text
+		ctrl.syncRoomMessages(room1.room, [
+			{
+				v: 1,
+				id: 'msg_stream_1',
+				room: room1.room,
+				author: { kind: 'session', id: 'claude' },
+				ts_ms: 100,
+				kind: 'text',
+				body_md: 'Working...',
+			},
+		]);
+		ctrl.syncRoomMessages(room1.room, [
+			{
+				v: 1,
+				id: 'msg_stream_1',
+				room: room1.room,
+				author: { kind: 'session', id: 'claude' },
+				ts_ms: 101,
+				kind: 'text',
+				body_md: 'All 42 tests passed!',
+			},
+		]);
+		await new Promise((r) => setTimeout(r, 0));
+		const ctxUpdates = sent.filter((m) => m.type === 'context.update');
+		expect(ctxUpdates).toHaveLength(2);
+		expect(JSON.stringify(ctxUpdates[1])).toContain('All 42 tests passed!');
+
+		// Delegated send_to_session -> reply in room2 triggers session.event read-back
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'tool.request',
+				tool_call_id: 'tc_del_1',
+				name: 'send_to_session',
+				args: { session_id: 'sess-2', message: 'Run tests' },
+			} satisfies ServerWireMessage),
+		);
+		await new Promise((r) => setTimeout(r, 0));
+
+		ctrl.syncRooms([
+			room1,
+			{
+				...room2,
+				state: 'idle',
+				last: {
+					v: 1,
+					id: 'm_reply_2',
+					room: room2.room,
+					author: { kind: 'session', id: 'codex' },
+					ts_ms: 200,
+					kind: 'text',
+					body_md: 'Backend tests are green',
+				},
+			},
+		]);
+		expect(sent).toContainEqual(
+			expect.objectContaining({
+				type: 'session.event',
+				session_id: 'sess-2',
+				event: 'completed',
+				summary: 'Backend tests are green',
+			}),
+		);
+
 		await ctrl.dispose();
 	});
 });
