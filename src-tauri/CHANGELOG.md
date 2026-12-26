@@ -1,4 +1,4 @@
-## 0.9.371 — 2026-12-26
+## 0.9.372 — 2026-12-26
 
 - Voice Call Auth & Direct WebRTC CSP Fix: allow `https://api.tmgr.dev` and `https://api.openai.com` in `manager.html` & `tauri.conf.json` CSP `connect-src` and add cross-window token refresh bridge so Manager Chat Voice Calls connect directly over WebRTC without HTTP 401 errors (#1423).
 - Voice Call WebRTC, Audio Lifecycle & Voice Briefing Hardening: eliminate dual concurrent mic streams in WebRTC mode, fix mid-call mic/speaker device switching, reset mute cleanly across calls & reconnects, send `output_audio_buffer.clear` on WebRTC barge-in, queue confirmations FIFO with 45s timeout and revision-agnostic approval keys, and fix Voice Briefing routines fetch & opening spoken turn (#1425).
