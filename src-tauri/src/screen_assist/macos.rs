@@ -20,8 +20,9 @@ use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use objc2_app_kit::NSWorkspace;
 
 use super::policy::{
-    compute_frame_diff, downsample_rgba_to_luma, scale_image_point_to_display, AppExclusionPolicy,
-    AxElement, CaptureMetadata, RevisionGuard, ScreenShareMode,
+    compute_frame_diff, downsample_rgba_to_luma, resolve_action_target,
+    scale_image_point_to_display, AppExclusionPolicy, AxElement, CaptureMetadata, RevisionGuard,
+    ScreenShareMode,
 };
 use super::{ActionResult, CapturedFrame, ScreenActionRequest};
 
@@ -635,6 +636,8 @@ fn verify_ready_to_post(
         if target_pid > 0 && front.pid != target_pid {
             return Err("target_changed".to_owned());
         }
+    } else {
+        check_visible_windows_allowed(policy)?;
     }
     Ok(())
 }
@@ -770,21 +773,31 @@ pub fn execute_action(
         }
     };
 
-    let required_target_pid = if req.action == "open_app" {
-        None
-    } else {
-        match last_capture {
-            Some(meta) if meta.target_pid > 0 && meta.revision == expected_rev => {
-                Some(meta.target_pid)
-            }
-            _ => {
-                return ActionResult {
-                    ok: false,
-                    screen_changed: false,
-                    error: Some("target_changed".to_owned()),
-                    revision: expected_rev,
-                };
-            }
+    let front = frontmost_app_info();
+    if let Err(err) = policy.check_allowed(&front.bundle_id, &front.app_name, &front.window_title) {
+        return ActionResult {
+            ok: false,
+            screen_changed: false,
+            error: Some(err),
+            revision: guard.current_revision(),
+        };
+    }
+
+    let required_target_pid = match resolve_action_target(
+        &req.action,
+        req.element_id.is_some(),
+        req.x.is_some() && req.y.is_some(),
+        expected_rev,
+        last_capture,
+    ) {
+        Ok(pid) => pid,
+        Err(err) => {
+            return ActionResult {
+                ok: false,
+                screen_changed: false,
+                error: Some(err),
+                revision: expected_rev,
+            };
         }
     };
 
@@ -976,4 +989,114 @@ pub fn configure_overlay_window<R: tauri::Runtime>(window: &tauri::WebviewWindow
     let _ = window.set_content_protected(true);
     let _ = window.set_ignore_cursor_events(true);
     let _ = window.set_focusable(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click_req(revision: Option<u64>) -> ScreenActionRequest {
+        ScreenActionRequest {
+            action: "click".to_owned(),
+            element_id: None,
+            x: Some(120.0),
+            y: Some(240.0),
+            text: None,
+            key: None,
+            modifiers: None,
+            dx: None,
+            dy: None,
+            app_name: None,
+            revision,
+        }
+    }
+
+    #[test]
+    fn execute_action_returns_no_capture_instead_of_target_changed_when_capture_missing() {
+        let guard = RevisionGuard::new();
+        let rev = guard.set_mode(ScreenShareMode::Do);
+        let policy = AppExclusionPolicy::with_custom(["__never_matches_test__".to_owned()]);
+        let lock = Mutex::new(());
+
+        let res = execute_action(
+            &click_req(Some(rev)),
+            &guard,
+            &policy,
+            &[],
+            &[],
+            None,
+            &lock,
+        );
+        assert!(!res.ok);
+        if res.error.as_deref() != Some("excluded_app") {
+            assert_eq!(res.error.as_deref(), Some("no_capture"));
+            assert_eq!(res.revision, rev);
+        }
+    }
+
+    #[test]
+    fn execute_action_strictly_blocks_after_esc_kill_and_in_non_do_mode() {
+        let guard = RevisionGuard::new();
+        let policy = AppExclusionPolicy::default();
+        let lock = Mutex::new(());
+
+        let show_rev = guard.set_mode(ScreenShareMode::ShowMe);
+        let denied_mode = execute_action(
+            &click_req(Some(show_rev)),
+            &guard,
+            &policy,
+            &[],
+            &[],
+            None,
+            &lock,
+        );
+        assert!(!denied_mode.ok);
+        assert_eq!(denied_mode.error.as_deref(), Some("mode_not_do"));
+
+        let do_rev = guard.set_mode(ScreenShareMode::Do);
+        let kill_rev = guard.kill();
+        assert!(kill_rev > do_rev);
+
+        let denied_kill = execute_action(
+            &click_req(Some(kill_rev)),
+            &guard,
+            &policy,
+            &[],
+            &[],
+            None,
+            &lock,
+        );
+        assert!(!denied_kill.ok);
+        assert_eq!(denied_kill.error.as_deref(), Some("killed"));
+    }
+
+    #[test]
+    fn execute_action_rejects_stale_capture_revision() {
+        let guard = RevisionGuard::new();
+        let rev = guard.set_mode(ScreenShareMode::Do);
+        let policy = AppExclusionPolicy::default();
+        let lock = Mutex::new(());
+        let stale_meta = CaptureMetadata {
+            revision: rev.saturating_sub(1),
+            target_pid: 1234,
+            display_width: 1440.0,
+            display_height: 900.0,
+            image_width: 1280,
+            image_height: 800,
+        };
+
+        let res = execute_action(
+            &click_req(Some(rev)),
+            &guard,
+            &policy,
+            &[],
+            &[],
+            Some(stale_meta),
+            &lock,
+        );
+        assert!(!res.ok);
+        if res.error.as_deref() != Some("excluded_app") {
+            assert_eq!(res.error.as_deref(), Some("stale_revision"));
+        }
+    }
 }
