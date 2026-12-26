@@ -189,6 +189,7 @@ export function createWebRtcVoiceTransport(
 	let startedAtMs = 0;
 	let readyEmitted = false;
 	let muted = false;
+	let latestToken: string | null = null;
 	const transcript: Array<{ role: string; text: string }> = [];
 	const actions: VoiceActionCard[] = [];
 	const pendingConfirms = new Map<string, PendingConfirmEntry>();
@@ -216,17 +217,17 @@ export function createWebRtcVoiceTransport(
 		}
 	};
 
-	const getAuthToken = async (forceRefresh = false): Promise<string | null> => {
-		let token = readStoredToken();
-		if (forceRefresh || !token || isTokenNearExpiry(token, nowFn())) {
-			const fresh = options.refreshToken
-				? await options.refreshToken(token)
-				: await refreshStoredVoiceToken(apiBase, token);
-			if (fresh) {
-				token = fresh;
-			}
+	const refreshVoiceAuthToken = async (
+		staleToken: string | null,
+		forceRefresh: boolean,
+	): Promise<string | null> => {
+		const fresh = options.refreshToken
+			? await options.refreshToken(staleToken)
+			: await refreshStoredVoiceToken(apiBase, staleToken, { forceRefresh });
+		if (fresh) {
+			latestToken = fresh;
 		}
-		return token;
+		return fresh;
 	};
 
 	const authedPostJson = async (
@@ -235,7 +236,21 @@ export function createWebRtcVoiceTransport(
 		signal?: AbortSignal,
 	): Promise<Response> => {
 		const url = buildBackendUrl(apiBase, path);
-		let token = await getAuthToken(false);
+		let didRefresh = false;
+		let token =
+			latestToken && !isTokenNearExpiry(latestToken, nowFn())
+				? latestToken
+				: readStoredToken();
+		if (!token || isTokenNearExpiry(token, nowFn())) {
+			didRefresh = true;
+			const fresh = await refreshVoiceAuthToken(token, false);
+			if (fresh) {
+				token = fresh;
+			}
+		} else {
+			latestToken = token;
+		}
+
 		const doPost = (t: string | null) =>
 			fetchFn(url, {
 				method: 'POST',
@@ -249,8 +264,8 @@ export function createWebRtcVoiceTransport(
 			});
 
 		let res = await doPost(token);
-		if (res.status === 401 && !closed && !signal?.aborted) {
-			const fresh = await getAuthToken(true);
+		if (res.status === 401 && !didRefresh && !closed && !signal?.aborted) {
+			const fresh = await refreshVoiceAuthToken(token, true);
 			if (fresh && fresh !== token) {
 				res = await doPost(fresh);
 			}
@@ -371,8 +386,13 @@ export function createWebRtcVoiceTransport(
 			(() =>
 				createTauriVoiceTransport({
 					apiBase,
-					getToken: options.getToken,
-					refreshToken: options.refreshToken,
+					getToken: () => {
+						if (latestToken && !isTokenNearExpiry(latestToken, nowFn())) {
+							return latestToken;
+						}
+						return readStoredToken();
+					},
+					refreshToken: (stale) => refreshVoiceAuthToken(stale, true),
 				}));
 		const fb = createFb();
 		try {

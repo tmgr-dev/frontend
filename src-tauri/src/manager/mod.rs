@@ -177,6 +177,7 @@ pub struct ManagerState {
   presence: Option<Arc<presence::Presence>>,
   activity: Arc<ActivityCache>,
   voice_call: Arc<voice_call::VoiceCallManager>,
+  auth_notify: Arc<tokio::sync::Notify>,
 }
 
 pub(super) fn backend_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn ManagerBackend>, String> {
@@ -713,7 +714,8 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     );
   }
   let voice_call = Arc::new(voice_call::VoiceCallManager::new());
-  app.manage(ManagerState { backend, relay, switch, presence, activity, voice_call });
+  let auth_notify = Arc::new(tokio::sync::Notify::new());
+  app.manage(ManagerState { backend, relay, switch, presence, activity, voice_call, auth_notify });
 }
 
 #[cfg(target_os = "macos")]
@@ -778,19 +780,19 @@ fn manager_window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
   })
 }
 
-fn switch_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<relay::switch::SwitchRelay>, String> {
-  app.try_state::<ManagerState>().map(|m| m.switch.clone()).ok_or_else(|| "the manager chat is not running".to_owned())
-}
-
 #[tauri::command]
 pub async fn manager_set_relay_auth<R: Runtime>(app: AppHandle<R>, token: String, user_id: u64, api_base: String) -> Result<(), String> {
   let auth = relay::auth::RelayAuth::new(token, user_id, &api_base)?;
-  let switch = switch_of(&app)?;
+  let (switch, auth_notify) = {
+    let state = app.try_state::<ManagerState>().ok_or_else(|| "the manager chat is not running".to_owned())?;
+    (state.switch.clone(), state.auth_notify.clone())
+  };
   blocking(move || {
     switch.set_auth(auth);
     Ok(())
   })
   .await?;
+  auth_notify.notify_waiters();
   trust_changed(&app);
   emit_to_manager_windows(&app, "manager://resync", ());
   Ok(())
@@ -806,12 +808,16 @@ fn clear_remote_activity<R: Runtime>(app: &AppHandle<R>) {
 
 #[tauri::command]
 pub async fn manager_clear_relay_auth<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
-  let switch = switch_of(&app)?;
+  let (switch, auth_notify) = {
+    let state = app.try_state::<ManagerState>().ok_or_else(|| "the manager chat is not running".to_owned())?;
+    (state.switch.clone(), state.auth_notify.clone())
+  };
   blocking(move || {
     switch.clear();
     Ok(())
   })
   .await?;
+  auth_notify.notify_waiters();
   clear_remote_activity(&app);
   trust_changed(&app);
   emit_to_manager_windows(&app, "manager://resync", ());

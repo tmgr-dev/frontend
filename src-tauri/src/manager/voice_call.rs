@@ -20,9 +20,11 @@ use super::stt;
 use super::{emit_to_manager_windows, is_manager_label, ManagerState};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const AUTH_REFRESH_TIMEOUT: Duration = Duration::from_secs(4);
 const TOKEN_LIMIT: usize = 8 << 10;
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const VOICE_CALL_SAMPLE_RATE: u32 = 24_000;
+pub const VOICE_CALL_AUTH_REFRESH_EVENT: &str = "manager://voice-call-auth-refresh";
 
 pub(crate) fn denoise_audio_append_payload<F>(payload: &str, denoise_fn: F) -> Option<String>
 where
@@ -218,6 +220,38 @@ fn resolve_credentials<R: Runtime>(
     .try_state::<ManagerState>()
     .and_then(|state| state.switch.auth_credentials());
   pick_credentials(api_base, token, stored)
+}
+
+#[tauri::command]
+pub async fn manager_voice_call_auth_token<R: Runtime>(
+  window: tauri::Webview<R>,
+  app: AppHandle<R>,
+  force_refresh: Option<bool>,
+  sync_only: Option<bool>,
+) -> Result<Option<String>, String> {
+  if !is_manager_label(window.label()) {
+    return Err("not allowed from this window".to_owned());
+  }
+  let (switch, auth_notify) = app
+    .try_state::<ManagerState>()
+    .map(|m| (m.switch.clone(), m.auth_notify.clone()))
+    .ok_or_else(|| "the manager chat is not running".to_owned())?;
+
+  let is_sync_only = sync_only.unwrap_or(false);
+  if force_refresh.unwrap_or(false) || is_sync_only {
+    let notified = auth_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    let _ = tauri::Emitter::emit_to(
+      &app,
+      "main",
+      VOICE_CALL_AUTH_REFRESH_EVENT,
+      serde_json::json!({ "syncOnly": is_sync_only }),
+    );
+    let _ = tokio::time::timeout(AUTH_REFRESH_TIMEOUT, notified).await;
+  }
+
+  Ok(switch.auth_credentials().map(|(_, token)| token))
 }
 
 #[tauri::command]

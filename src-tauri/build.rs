@@ -382,6 +382,7 @@ const APP_COMMANDS: &[&str] = &[
   "terminal_llm_suggest",
   "terminal_ai_generate",
   "manager_stt_transcribe",
+  "manager_voice_call_auth_token",
   "manager_voice_call_connect",
   "manager_voice_call_send",
   "manager_voice_call_close",

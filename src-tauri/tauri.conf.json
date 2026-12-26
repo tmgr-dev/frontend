@@ -63,7 +63,8 @@
 					"https://ws.tmgr.dev",
 					"https://ntfy.tmgr.dev",
 					"wss://ntfy.tmgr.dev",
-					"https://s3.danubedata.ro"
+					"https://s3.danubedata.ro",
+					"https://api.openai.com"
 				],
 				"frame-src": [
 					"blob:",

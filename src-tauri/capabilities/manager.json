@@ -151,6 +151,7 @@
 		"allow-manager-pty-resize",
 		"allow-manager-pty-scroll",
 		"allow-manager-pty-detach",
+		"allow-manager-voice-call-auth-token",
 		"allow-manager-voice-call-connect",
 		"allow-manager-voice-call-send",
 		"allow-manager-voice-call-close",

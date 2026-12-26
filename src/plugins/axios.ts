@@ -206,5 +206,5 @@ $axios.interceptors.response.use(
 	},
 );
 
-export { hardLogout };
+export { hardLogout, refreshAuthToken };
 export default $axios;

@@ -208,4 +208,107 @@ describe('createTauriVoiceTransport token refresh on HTTP 401', () => {
 		expect(isTokenNearExpiry(makeJwt(nowSec + 300), now)).toBe(false);
 		expect(isTokenNearExpiry('not-a-jwt', now)).toBe(false);
 	});
+
+	it('falls back to desktop bridge token refresh when localStorage has no token or refresh_token', async () => {
+		const g = globalThis as unknown as { window?: unknown };
+		const originalWindow = g.window;
+		g.window = { __TAURI_INTERNALS__: {} };
+		try {
+			const freshJwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
+			mockInvoke.mockImplementation(
+				async (cmd: string, args?: Record<string, unknown>) => {
+					if (cmd === 'manager_voice_call_auth_token') {
+						return args?.forceRefresh ? freshJwt : null;
+					}
+					if (cmd === 'manager_voice_call_connect') {
+						return 'vc_conn_bridge';
+					}
+					return null;
+				},
+			);
+
+			const transport = createTauriVoiceTransport({
+				apiBase: 'https://api.tmgr.dev',
+			});
+
+			await transport.connect({
+				onMessage: jest.fn(),
+				onClose: jest.fn(),
+			});
+
+			expect(mockInvoke).toHaveBeenCalledWith('manager_voice_call_auth_token', {
+				forceRefresh: false,
+			});
+			expect(mockInvoke).toHaveBeenCalledWith('manager_voice_call_auth_token', {
+				forceRefresh: true,
+			});
+			expect(mockInvoke).toHaveBeenCalledWith('manager_voice_call_connect', {
+				apiBase: 'https://api.tmgr.dev',
+				token: freshJwt,
+			});
+		} finally {
+			if (originalWindow === undefined) {
+				delete g.window;
+			} else {
+				g.window = originalWindow;
+			}
+		}
+	});
+
+	it('syncs a locally refreshed token to desktop state.switch via main bridge', async () => {
+		const g = globalThis as unknown as { window?: unknown };
+		const originalWindow = g.window;
+		g.window = { __TAURI_INTERNALS__: {} };
+		try {
+			const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 60);
+			const refreshedJwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
+			localStorage.setItem(
+				TOKEN_STORAGE_KEY,
+				JSON.stringify({
+					token: expiredJwt,
+					refresh_token: 'refresh-old',
+				}),
+			);
+
+			global.fetch = jest.fn().mockResolvedValue({
+				ok: true,
+				json: async () => ({
+					data: {
+						token: refreshedJwt,
+						refresh_token: 'refresh-new',
+					},
+				}),
+			}) as unknown as typeof fetch;
+
+			mockInvoke.mockImplementation(async (cmd: string) => {
+				if (cmd === 'manager_voice_call_auth_token') return refreshedJwt;
+				if (cmd === 'manager_voice_call_connect') return 'vc_conn_synced';
+				return null;
+			});
+
+			const transport = createTauriVoiceTransport({
+				apiBase: 'https://api.tmgr.dev',
+			});
+
+			await transport.connect({
+				onMessage: jest.fn(),
+				onClose: jest.fn(),
+			});
+
+			expect(mockInvoke).toHaveBeenCalledWith('manager_voice_call_auth_token', {
+				forceRefresh: false,
+				syncOnly: true,
+			});
+			expect(mockInvoke).toHaveBeenCalledWith('manager_voice_call_connect', {
+				apiBase: 'https://api.tmgr.dev',
+				token: refreshedJwt,
+			});
+		} finally {
+			if (originalWindow === undefined) {
+				delete g.window;
+			} else {
+				g.window = originalWindow;
+			}
+		}
+	});
 });

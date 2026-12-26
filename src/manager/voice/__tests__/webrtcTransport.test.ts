@@ -1,9 +1,31 @@
+const mockInvoke = jest.fn();
+const mockListen = jest.fn();
+
+jest.mock('@tauri-apps/api/core', () => ({
+	invoke: (...args: unknown[]) => mockInvoke(...args),
+}));
+
+jest.mock('@tauri-apps/api/event', () => ({
+	listen: (...args: unknown[]) => mockListen(...args),
+}));
+
+import { TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
 import type { ServerWireMessage } from '../types';
 import type {
 	VoiceCallTransport,
 	VoiceTransportHandlers,
 } from '../voiceCallClient';
 import { createWebRtcVoiceTransport } from '../webrtcTransport';
+
+function makeJwt(expSeconds: number): string {
+	const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString(
+		'base64url',
+	);
+	const payload = Buffer.from(
+		JSON.stringify({ sub: 42, exp: expSeconds }),
+	).toString('base64url');
+	return `${header}.${payload}.sig`;
+}
 
 class MockDataChannel {
 	readyState: RTCDataChannelState = 'connecting';
@@ -501,5 +523,159 @@ describe('createWebRtcVoiceTransport', () => {
 			'https://api.tmgr.dev/api/voice-call/webrtc-session',
 		]);
 		expect(fallback.connected).toBe(true);
+	});
+
+	it('refreshes an expired token before WebRTC session request and shares the fresh token with WS fallback', async () => {
+		mockInvoke.mockReset();
+		mockListen.mockReset();
+		mockListen.mockResolvedValue(() => undefined);
+		mockInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'manager_voice_call_connect') return 'vc_conn_fb_1';
+			return null;
+		});
+
+		const nowMs = Date.now();
+		const expiredJwt = makeJwt(Math.floor(nowMs / 1000) - 30);
+		const freshJwt = makeJwt(Math.floor(nowMs / 1000) + 3600);
+		const refreshToken = jest.fn().mockResolvedValue(freshJwt);
+
+		const authHeaders: string[] = [];
+		const fetchFn = jest.fn(
+			async (_input: RequestInfo | URL, init?: RequestInit) => {
+				const hdrs = (init?.headers ?? {}) as Record<string, string>;
+				authHeaders.push(hdrs.Authorization ?? '');
+				return makeResponse(501, { message: 'Use WS fallback' });
+			},
+		) as unknown as typeof fetch;
+
+		const transport = createWebRtcVoiceTransport({
+			apiBase: 'https://api.tmgr.dev',
+			getToken: () => expiredJwt,
+			refreshToken,
+			env: {
+				fetchFn,
+				getUserMedia: jest.fn(),
+				createPeerConnection: jest.fn(),
+				now: () => nowMs,
+			},
+		});
+
+		await transport.connect({
+			onMessage: jest.fn(),
+			onClose: jest.fn(),
+		});
+		await transport.send(
+			JSON.stringify({ type: 'call.start', call_id: 'vc_refresh_share' }),
+		);
+
+		expect(refreshToken).toHaveBeenCalledTimes(1);
+		expect(authHeaders).toEqual([`Bearer ${freshJwt}`]);
+		expect(mockInvoke).toHaveBeenCalledWith('manager_voice_call_connect', {
+			apiBase: 'https://api.tmgr.dev',
+			token: freshJwt,
+		});
+	});
+
+	it('recovers from missing localStorage token via desktop bridge and connects WebRTC', async () => {
+		mockInvoke.mockReset();
+		const g = globalThis as unknown as { window?: unknown };
+		const originalWindow = g.window;
+		const originalLocalStorage = globalThis.localStorage;
+		const storage = new Map<string, string>();
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			value: {
+				getItem: (k: string) => storage.get(k) ?? null,
+				setItem: (k: string, v: string) => void storage.set(k, v),
+				removeItem: (k: string) => void storage.delete(k),
+				clear: () => storage.clear(),
+			},
+		});
+		g.window = { __TAURI_INTERNALS__: {} };
+
+		try {
+			const nowMs = Date.now();
+			const bridgeJwt = makeJwt(Math.floor(nowMs / 1000) + 3600);
+			mockInvoke.mockImplementation(
+				async (cmd: string, args?: Record<string, unknown>) => {
+					if (cmd === 'manager_voice_call_auth_token') {
+						return args?.forceRefresh ? bridgeJwt : null;
+					}
+					return null;
+				},
+			);
+
+			const pc = new MockPeerConnection();
+			const stream = new MockMediaStream();
+			const audioEl = {
+				autoplay: false,
+				srcObject: null as MediaStream | null,
+				pause: jest.fn(),
+				remove: jest.fn(),
+			} as unknown as HTMLAudioElement;
+			const fallback = new FakeFallbackTransport();
+
+			const seenAuth: string[] = [];
+			const fetchFn = jest.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = String(input);
+					if (url.endsWith('/api/voice-call/webrtc-session')) {
+						const hdrs = (init?.headers ?? {}) as Record<string, string>;
+						seenAuth.push(hdrs.Authorization ?? '');
+						return makeResponse(200, {
+							data: {
+								client_secret: 'ephemeral-secret',
+								expires_at: Math.floor(nowMs / 1000) + 60,
+								model: 'gpt-realtime-mini',
+								webrtc_url: 'https://api.openai.com/v1/realtime/calls',
+								provider: 'openai',
+							},
+						});
+					}
+					if (url === 'https://api.openai.com/v1/realtime/calls') {
+						return makeResponse(201, 'v=0\r\ns=answer\r\n', true);
+					}
+					return makeResponse(404, {});
+				},
+			) as unknown as typeof fetch;
+
+			const transport = createWebRtcVoiceTransport({
+				apiBase: 'https://api.tmgr.dev',
+				createFallbackTransport: () => fallback,
+				env: {
+					fetchFn,
+					getUserMedia: async () => stream as unknown as MediaStream,
+					createPeerConnection: () => pc as unknown as RTCPeerConnection,
+					createAudioElement: () => audioEl,
+					now: () => nowMs,
+				},
+			});
+
+			const received: ServerWireMessage[] = [];
+			await transport.connect({
+				onMessage: (raw) => received.push(JSON.parse(raw)),
+				onClose: jest.fn(),
+			});
+			await transport.send(
+				JSON.stringify({ type: 'call.start', call_id: 'vc_bridge_webrtc' }),
+			);
+
+			expect(seenAuth).toEqual([`Bearer ${bridgeJwt}`]);
+			expect(fallback.connected).toBe(false);
+			expect(received.some((m) => m.type === 'call.ready')).toBe(true);
+			expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
+
+			await transport.close();
+		} finally {
+			Object.defineProperty(globalThis, 'localStorage', {
+				configurable: true,
+				value: originalLocalStorage,
+			});
+			if (originalWindow === undefined) {
+				delete g.window;
+			} else {
+				g.window = originalWindow;
+			}
+		}
 	});
 });

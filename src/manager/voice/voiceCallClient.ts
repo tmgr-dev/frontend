@@ -1,4 +1,5 @@
 import { withCrossTabLockFallback } from '@/utils/authRetry';
+import { isDesktopApp } from '@/utils/desktop';
 import type { TokenEnvelope } from '@/utils/tokenRefresher';
 import { parseStoredToken, TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
 import { invoke } from '@tauri-apps/api/core';
@@ -68,80 +69,137 @@ function buildRefreshUrl(apiBase: string): string {
 		: `${trimmed}/api/auth/refresh`;
 }
 
+async function requestDesktopVoiceToken(
+	forceRefresh: boolean,
+	syncOnly = false,
+): Promise<string | null> {
+	if (!isDesktopApp()) return null;
+	try {
+		const tok = await invoke<string | null>('manager_voice_call_auth_token', {
+			forceRefresh,
+			...(syncOnly ? { syncOnly: true } : {}),
+		});
+		return typeof tok === 'string' && tok.trim() ? tok.trim() : null;
+	} catch {
+		return null;
+	}
+}
+
 export async function refreshStoredVoiceToken(
 	apiBase: string,
 	staleToken: string | null,
+	options?: { forceRefresh?: boolean },
 ): Promise<string | null> {
+	const forceRefresh = options?.forceRefresh ?? false;
 	const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-	return withCrossTabLockFallback(locks, 'tmgr-token-refresh', async () => {
-		let stored: TokenEnvelope | null = null;
-		try {
-			stored = parseStoredToken(localStorage.getItem(TOKEN_STORAGE_KEY));
-		} catch {
-			return null;
-		}
-		if (!stored) {
-			return null;
-		}
-		if (
-			stored.token &&
-			staleToken &&
-			stored.token !== staleToken &&
-			!isTokenNearExpiry(stored.token)
-		) {
-			return stored.token;
-		}
-		if (!stored.refresh_token) {
-			return null;
-		}
-		const usedRefreshToken = stored.refresh_token;
-		try {
-			const res = await fetch(buildRefreshUrl(apiBase), {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					'X-Tmgr-Client': 'desktop-app',
-				},
-				body: JSON.stringify({ refresh_token: usedRefreshToken }),
-			});
-			if (!res.ok) {
-				return null;
-			}
-			const json = (await res.json()) as {
-				data?: TokenEnvelope;
-			} & Partial<TokenEnvelope>;
-			const envelope = json?.data ?? json;
-			if (!envelope || typeof envelope.token !== 'string' || !envelope.token) {
-				return null;
-			}
-			const nextEnvelope: TokenEnvelope = {
-				...stored,
-				...envelope,
-				token: envelope.token,
-				refresh_token:
-					typeof envelope.refresh_token === 'string' && envelope.refresh_token
-						? envelope.refresh_token
-						: usedRefreshToken,
-			};
+	const localToken = await withCrossTabLockFallback(
+		locks,
+		'tmgr-token-refresh',
+		async () => {
+			let stored: TokenEnvelope | null = null;
 			try {
-				const latest = parseStoredToken(
-					localStorage.getItem(TOKEN_STORAGE_KEY),
-				);
-				if (!latest) {
+				stored = parseStoredToken(localStorage.getItem(TOKEN_STORAGE_KEY));
+			} catch {
+				return null;
+			}
+			if (!stored) {
+				return null;
+			}
+			if (
+				stored.token &&
+				staleToken &&
+				stored.token !== staleToken &&
+				!isTokenNearExpiry(stored.token)
+			) {
+				return stored.token;
+			}
+			if (!stored.refresh_token) {
+				return null;
+			}
+			const usedRefreshToken = stored.refresh_token;
+			try {
+				const res = await fetch(buildRefreshUrl(apiBase), {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'X-Tmgr-Client': 'desktop-app',
+					},
+					body: JSON.stringify({ refresh_token: usedRefreshToken }),
+				});
+				if (!res.ok) {
 					return null;
 				}
-				if (latest.refresh_token && latest.refresh_token !== usedRefreshToken) {
-					return latest.token;
+				const json = (await res.json()) as {
+					data?: TokenEnvelope;
+				} & Partial<TokenEnvelope>;
+				const envelope = json?.data ?? json;
+				if (
+					!envelope ||
+					typeof envelope.token !== 'string' ||
+					!envelope.token
+				) {
+					return null;
 				}
-				localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(nextEnvelope));
+				const nextEnvelope: TokenEnvelope = {
+					...stored,
+					...envelope,
+					token: envelope.token,
+					refresh_token:
+						typeof envelope.refresh_token === 'string' && envelope.refresh_token
+							? envelope.refresh_token
+							: usedRefreshToken,
+				};
+				try {
+					const latest = parseStoredToken(
+						localStorage.getItem(TOKEN_STORAGE_KEY),
+					);
+					if (!latest) {
+						return null;
+					}
+					if (
+						latest.refresh_token &&
+						latest.refresh_token !== usedRefreshToken
+					) {
+						return latest.token;
+					}
+					localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(nextEnvelope));
+				} catch {
+					// Still return the refreshed token even if storage write fails.
+				}
+				return nextEnvelope.token;
 			} catch {
-				// Still return the refreshed token even if storage write fails.
+				return null;
 			}
-			return nextEnvelope.token;
-		} catch {
-			return null;
+		},
+	);
+
+	if (localToken) {
+		if (isDesktopApp()) {
+			await requestDesktopVoiceToken(false, true);
 		}
-	});
+		return localToken;
+	}
+
+	if (!isDesktopApp()) {
+		return null;
+	}
+
+	if (!forceRefresh) {
+		const cached = await requestDesktopVoiceToken(false);
+		if (cached && cached !== staleToken && !isTokenNearExpiry(cached)) {
+			return cached;
+		}
+	}
+
+	const bridged = await requestDesktopVoiceToken(true);
+	if (
+		bridged &&
+		bridged !== staleToken &&
+		(forceRefresh || !isTokenNearExpiry(bridged))
+	) {
+		return bridged;
+	}
+	return null;
 }
 
 export function createTauriVoiceTransport(options?: {
@@ -217,16 +275,17 @@ export function createTauriVoiceTransport(options?: {
 
 				const tryRefresh = async (
 					staleToken: string | null,
+					forceRefresh: boolean,
 				): Promise<string | null> => {
 					if (refreshed) return null;
 					refreshed = true;
 					return options?.refreshToken
 						? options.refreshToken(staleToken)
-						: refreshStoredVoiceToken(apiBase, staleToken);
+						: refreshStoredVoiceToken(apiBase, staleToken, { forceRefresh });
 				};
 
 				if (!token || isTokenNearExpiry(token)) {
-					const fresh = await tryRefresh(token);
+					const fresh = await tryRefresh(token, false);
 					if (closed) {
 						cleanupListeners();
 						return;
@@ -246,7 +305,7 @@ export function createTauriVoiceTransport(options?: {
 					if (closed || refreshed || !isVoiceCallUnauthorizedError(err)) {
 						throw err;
 					}
-					const fresh = await tryRefresh(token);
+					const fresh = await tryRefresh(token, true);
 					if (closed) {
 						cleanupListeners();
 						return;

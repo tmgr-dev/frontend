@@ -8,7 +8,7 @@ import { activeLocalWorkspace } from '@/local/runtime';
 import { installRelayAuthSync } from '@/manager/relayAuth';
 import { installOnboardingFlow } from '@/onboarding/boot';
 import { mask, VueTheMask } from '@/plugins/VueTheMask';
-import $axios, { hardLogout } from '@/plugins/axios';
+import $axios, { hardLogout, refreshAuthToken } from '@/plugins/axios';
 import Selectable from '@/plugins/directives/selectable';
 import { startPrivacy } from '@/privacy/boot';
 import router from '@/router';
@@ -296,7 +296,11 @@ const start = async () => {
 		void startRunnerStore();
 		installNativeLocale();
 		installCloudIdentitySync(store);
-		installRelayAuthSync(store, import.meta.env.VITE_API_BASE_URL);
+		installRelayAuthSync(
+			store,
+			import.meta.env.VITE_API_BASE_URL,
+			refreshAuthToken,
+		);
 		if (store.state.localProfile)
 			installLocalUpgrade(
 				store,

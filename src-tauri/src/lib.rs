@@ -642,6 +642,7 @@ pub fn run() {
       manager::stt::manager_stt_settings_set,
       manager::stt::manager_stt_llm_chat,
       manager::stt::manager_stt_transcribe,
+      manager::voice_call::manager_voice_call_auth_token,
       manager::voice_call::manager_voice_call_connect,
       manager::voice_call::manager_voice_call_send,
       manager::voice_call::manager_voice_call_close,

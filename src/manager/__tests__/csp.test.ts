@@ -38,4 +38,29 @@ describe('manager window CSP', () => {
 		);
 		expect(conf.app.security.csp['img-src']).toContain('blob:');
 	});
+
+	it('allows TMGR API and OpenAI Realtime WebRTC endpoints in both manager.html and Tauri CSP without wildcards', () => {
+		const connect = directive(meta![1], 'connect-src');
+		expect(connect).toEqual(
+			expect.arrayContaining([
+				'ipc:',
+				'http://ipc.localhost',
+				'https://api.tmgr.dev',
+				'https://api.openai.com',
+			]),
+		);
+		expect(connect.some((s) => s === '*' || s === 'https:')).toBe(false);
+
+		const conf = JSON.parse(
+			readFileSync(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'),
+		);
+		const tauriConnect: string[] = conf.app.security.csp['connect-src'];
+		expect(tauriConnect).toEqual(
+			expect.arrayContaining([
+				'https://api.tmgr.dev',
+				'https://api.openai.com',
+			]),
+		);
+		expect(tauriConnect.some((s) => s === '*' || s === 'https:')).toBe(false);
+	});
 });

@@ -75,10 +75,14 @@ const userIdOf = (user: { id?: unknown } | null | undefined) => {
 	return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 };
 
+export const VOICE_CALL_AUTH_REFRESH_EVENT =
+	'manager://voice-call-auth-refresh';
+
 /** Main window only: mirrors login, token refresh, logout and account switch into Rust. */
 export const installRelayAuthSync = (
 	store: RelayStore,
 	apiBase: string | undefined,
+	refreshToken?: () => Promise<unknown>,
 ) => {
 	let last: string | null = null;
 	const push = () => {
@@ -98,4 +102,48 @@ export const installRelayAuthSync = (
 	store.subscribe((mutation) => {
 		if (mutation.type === 'setToken' || mutation.type === 'setUser') push();
 	});
+
+	if (refreshToken && isDesktopApp()) {
+		let refreshing: Promise<void> | null = null;
+		const handleRefreshRequest = (syncOnly: boolean) => {
+			if (syncOnly) {
+				return syncRelayAuth(apiBase, userIdOf(store.state.user)).then(() => {
+					const stored = readToken();
+					const userId =
+						userIdOf(store.state.user) ?? tokenSubject(stored) ?? undefined;
+					if (stored?.token && userId) {
+						last = `${userId}:${stored.token}`;
+					}
+				});
+			}
+			if (refreshing) return refreshing;
+			refreshing = (async () => {
+				try {
+					await refreshToken();
+				} catch {
+					// Still sync any valid token currently in store.
+				}
+				const token = store.state.token?.token;
+				const userId = userIdOf(store.state.user);
+				if (token && userId) {
+					last = `${userId}:${token}`;
+					await syncRelayAuth(apiBase, userId);
+				}
+			})().finally(() => {
+				refreshing = null;
+			});
+			return refreshing;
+		};
+
+		void import('@tauri-apps/api/event')
+			.then(({ listen }) =>
+				listen<{ syncOnly?: boolean } | null>(
+					VOICE_CALL_AUTH_REFRESH_EVENT,
+					(event) => {
+						void handleRefreshRequest(Boolean(event.payload?.syncOnly));
+					},
+				),
+			)
+			.catch(() => undefined);
+	}
 };
