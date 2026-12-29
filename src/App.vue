@@ -40,7 +40,10 @@
 						aria-live="polite"
 						class="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-ink-subtle"
 					>
-						<Loader2 class="h-6 w-6 animate-spin text-brand" aria-hidden="true" />
+						<Loader2
+							class="h-6 w-6 animate-spin text-brand"
+							aria-hidden="true"
+						/>
 						<p class="text-sm font-medium">
 							{{ $t('common.states.loadingAccount') }}
 						</p>

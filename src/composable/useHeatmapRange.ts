@@ -96,7 +96,8 @@ export function useHeatmapRange(options: {
 			},
 			{ signal },
 		);
-		if (result.cancelled || signal.aborted || !sequence.isCurrent(token)) return;
+		if (result.cancelled || signal.aborted || !sequence.isCurrent(token))
+			return;
 		loading.value = false;
 		const data = result.success ? result.data : null;
 		if (data?.from && data.to) {

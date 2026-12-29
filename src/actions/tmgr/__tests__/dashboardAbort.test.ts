@@ -6,13 +6,13 @@ jest.mock('@/plugins/axios', () => ({
 	},
 }));
 
-import $axios from '@/plugins/axios';
 import {
 	getActivityFeed,
 	getRecentTasks,
 	getUserHeatmap,
 	withRetry,
 } from '@/actions/tmgr/dashboard';
+import $axios from '@/plugins/axios';
 
 const axiosGet = $axios.get as jest.Mock;
 

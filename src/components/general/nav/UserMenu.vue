@@ -36,7 +36,9 @@
 							<Skeleton class="h-3.5 w-24" />
 							<Skeleton class="h-3 w-32" />
 						</div>
-						<span class="sr-only">{{ $t('common.states.loadingAccount') }}</span>
+						<span class="sr-only">{{
+							$t('common.states.loadingAccount')
+						}}</span>
 					</template>
 					<template v-else>
 						<UserAvatar
@@ -209,7 +211,8 @@
 			if (props.compact) useDockedSuspend('user-menu', open);
 			const router = useRouter();
 			const go = afterLeavingDocked((to: RouteLocationRaw) => router.push(to));
-			const { user, activeWorkspace, sidebarPending } = injectWorkspaceSwitcher();
+			const { user, activeWorkspace, sidebarPending } =
+				injectWorkspaceSwitcher();
 			const { onboarding } = useTours();
 			const hubHidden = computed(() => onboarding.value?.hub_hidden === true);
 			const isLocalOnly = computed(() => store.getters.isLocalOnly === true);

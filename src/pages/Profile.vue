@@ -10,7 +10,12 @@
 			class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-ink dark:border-destructive/40 dark:bg-destructive/10"
 		>
 			<span>{{ loadUserError }}</span>
-			<Button variant="outline" size="sm" :disabled="loadingUser" @click="loadUserProfile">
+			<Button
+				variant="outline"
+				size="sm"
+				:disabled="loadingUser"
+				@click="loadUserProfile"
+			>
 				{{ $t('common.actions.retry') }}
 			</Button>
 		</div>
@@ -29,7 +34,7 @@
 					</div>
 				</div>
 			</div>
-			<div class="rounded-lg border border-line bg-surface p-6 space-y-4">
+			<div class="space-y-4 rounded-lg border border-line bg-surface p-6">
 				<Skeleton class="h-4 w-24" />
 				<Skeleton class="h-9 w-full max-w-sm" />
 				<Skeleton class="h-4 w-24" />

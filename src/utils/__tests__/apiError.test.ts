@@ -1,4 +1,3 @@
-import axios from 'axios';
 import {
 	formatApiError,
 	isAbortError,
@@ -7,6 +6,7 @@ import {
 	reportApiError,
 } from '@/utils/apiError';
 import { createAbortableScope } from '@/utils/requestSequence';
+import axios from 'axios';
 
 describe('apiError helpers', () => {
 	it('detects abort and cancellation errors', () => {
@@ -48,9 +48,9 @@ describe('apiError helpers', () => {
 		expect(
 			formatApiError({ code: 'ECONNABORTED' }, 'Fallback', translate),
 		).toBe('t:common.errors.timeout');
-		expect(
-			formatApiError({ code: 'ERR_NETWORK' }, 'Fallback', translate),
-		).toBe('t:common.errors.network');
+		expect(formatApiError({ code: 'ERR_NETWORK' }, 'Fallback', translate)).toBe(
+			't:common.errors.network',
+		);
 		expect(
 			formatApiError(
 				{ response: { status: 500, data: { message: 'Server busy' } } },

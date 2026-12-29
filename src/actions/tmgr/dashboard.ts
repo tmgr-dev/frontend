@@ -246,7 +246,8 @@ export const getDashboardStatistics = async (
 			duration,
 		);
 	} catch (error) {
-		if (isAbortError(error)) return createCancelledResult<DashboardStatistics>();
+		if (isAbortError(error))
+			return createCancelledResult<DashboardStatistics>();
 		const actionError = handleApiError(error, 'getDashboardStatistics');
 		return createActionResult<DashboardStatistics>(undefined, actionError);
 	}

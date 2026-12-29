@@ -261,7 +261,8 @@ export function useActivityFeed(
 			const params = buildApiParams(currentPage.value);
 
 			const result = await withRetry(
-				() => getActivityFeed(wsId, params, { cache: params.page === 1, signal }),
+				() =>
+					getActivityFeed(wsId, params, { cache: params.page === 1, signal }),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,

@@ -141,13 +141,9 @@ export function useDashboard(
 		].map((key) => [key, createRequestSequence()]),
 	);
 	const abortScopes = Object.fromEntries(
-		[
-			'statistics',
-			'activities',
-			'heatmap',
-			'recentTasks',
-			'teamActivity',
-		].map((key) => [key, createAbortableScope()]),
+		['statistics', 'activities', 'heatmap', 'recentTasks', 'teamActivity'].map(
+			(key) => [key, createAbortableScope()],
+		),
 	);
 	const beginRequest = (section: string) => {
 		const sequence = requests[section];
