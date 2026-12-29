@@ -609,6 +609,7 @@ export interface ActionResult<T = any> {
 	data?: T;
 	error?: ActionError;
 	success: boolean;
+	cancelled?: boolean;
 	status_code?: number;
 	cached?: boolean;
 	duration?: number;

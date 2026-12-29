@@ -7,8 +7,10 @@ export type RoutineLabelRecord = RoutineLabel & { position?: number };
 
 const unwrap = <T>(body: any): T => (body?.data ?? body) as T;
 
-export const getRoutineLabels = async (): Promise<RoutineLabelRecord[]> => {
-	const { data } = await $axios.get('daily-routines/labels');
+export const getRoutineLabels = async (
+	signal?: AbortSignal,
+): Promise<RoutineLabelRecord[]> => {
+	const { data } = await $axios.get('daily-routines/labels', { signal });
 	return unwrap<RoutineLabelRecord[]>(data) ?? [];
 };
 

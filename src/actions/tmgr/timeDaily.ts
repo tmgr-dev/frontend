@@ -11,6 +11,7 @@ export const getWorkspaceTimeDaily = async (
 	from: string,
 	to: string,
 	useCache = true,
+	signal?: AbortSignal,
 ): Promise<TimeDailyDay[]> => {
 	const key = `workspace-${workspaceId}-time-daily-${from}-${to}`;
 	if (!useCache) requestCache.invalidate(key);
@@ -21,6 +22,7 @@ export const getWorkspaceTimeDaily = async (
 				`/workspaces/${workspaceId}/time/daily`,
 				{
 					params: { from, to, tz: 'UTC' },
+					signal,
 				},
 			);
 			const days = data?.data?.days;

@@ -12,10 +12,16 @@
 					class="mx-auto flex size-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden data-[state=open]:bg-sidebar-accent"
 				>
 					<UserAvatar
+						v-if="!isLoadingProfile"
 						:user-id="user?.id ?? 0"
 						:name="user?.name ?? ''"
 						:has-avatar="user?.has_avatar ?? false"
 						:size="32"
+					/>
+					<Skeleton
+						v-else
+						class="size-8 rounded-full"
+						:aria-label="$t('common.states.loadingAccount')"
 					/>
 				</button>
 				<SidebarMenuButton
@@ -24,27 +30,37 @@
 					data-tour="nav.user-menu"
 					class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
 				>
-					<UserAvatar
-						:user-id="user?.id ?? 0"
-						:name="user?.name ?? ''"
-						:has-avatar="user?.has_avatar ?? false"
-						:size="32"
-					/>
-					<div class="grid flex-1 text-left text-sm leading-tight">
-						<span class="flex items-center gap-1.5">
-							<span class="truncate font-semibold">{{ user.name }}</span>
-							<span
-								v-if="isLocalOnly"
-								data-testid="local-badge"
-								class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground"
-								>{{ $t('nav.sidebar.local') }}</span
-							>
-						</span>
-						<span v-if="!isLocalOnly" class="truncate text-xs">{{
-							user.email
-						}}</span>
-					</div>
-					<ChevronsUpDown class="ml-auto size-4" />
+					<template v-if="isLoadingProfile">
+						<Skeleton class="size-8 shrink-0 rounded-full" />
+						<div class="grid flex-1 gap-1.5 text-left">
+							<Skeleton class="h-3.5 w-24" />
+							<Skeleton class="h-3 w-32" />
+						</div>
+						<span class="sr-only">{{ $t('common.states.loadingAccount') }}</span>
+					</template>
+					<template v-else>
+						<UserAvatar
+							:user-id="user?.id ?? 0"
+							:name="user?.name ?? ''"
+							:has-avatar="user?.has_avatar ?? false"
+							:size="32"
+						/>
+						<div class="grid flex-1 text-left text-sm leading-tight">
+							<span class="flex items-center gap-1.5">
+								<span class="truncate font-semibold">{{ user.name }}</span>
+								<span
+									v-if="isLocalOnly"
+									data-testid="local-badge"
+									class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground"
+									>{{ $t('nav.sidebar.local') }}</span
+								>
+							</span>
+							<span v-if="!isLocalOnly" class="truncate text-xs">{{
+								user.email
+							}}</span>
+						</div>
+						<ChevronsUpDown class="ml-auto size-4" />
+					</template>
 				</SidebarMenuButton>
 			</DropdownMenuTrigger>
 
@@ -131,6 +147,7 @@
 
 <script lang="ts">
 	import { logout as logoutAction } from '@/actions/tmgr/auth.ts';
+	import { userLoading } from '@/actions/tmgr/user';
 	import DarkMode from '@/components/general/DarkMode.vue';
 	import LanguageMenuItem from '@/components/general/LanguageMenuItem.vue';
 	import UserAvatar from '@/components/general/UserAvatar.vue';
@@ -144,6 +161,7 @@
 		DropdownMenuTrigger,
 	} from '@/components/ui/dropdown-menu';
 	import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
+	import { Skeleton } from '@/components/ui/skeleton';
 	import { useDockedSuspend } from '@/components/desktop/rail/dockedSuspend';
 	import { afterLeavingDocked } from '@/components/desktop/rail/screenCommands';
 	import { injectWorkspaceSwitcher } from '@/composable/useWorkspaceSwitcher';
@@ -179,6 +197,7 @@
 			SidebarMenuButton,
 			SidebarMenuItem,
 			Settings2,
+			Skeleton,
 			UserAvatar,
 			UserPlus,
 		},
@@ -190,10 +209,17 @@
 			if (props.compact) useDockedSuspend('user-menu', open);
 			const router = useRouter();
 			const go = afterLeavingDocked((to: RouteLocationRaw) => router.push(to));
-			const { user, activeWorkspace } = injectWorkspaceSwitcher();
+			const { user, activeWorkspace, sidebarPending } = injectWorkspaceSwitcher();
 			const { onboarding } = useTours();
 			const hubHidden = computed(() => onboarding.value?.hub_hidden === true);
 			const isLocalOnly = computed(() => store.getters.isLocalOnly === true);
+			const isLoadingProfile = computed(
+				() =>
+					store.getters.isLoggedIn &&
+					!isLocalOnly.value &&
+					!user.value?.id &&
+					(userLoading.value || sidebarPending.value),
+			);
 
 			async function logout() {
 				try {
@@ -216,6 +242,7 @@
 				activeWorkspace,
 				hubHidden,
 				isLocalOnly,
+				isLoadingProfile,
 				logout,
 				go,
 			};

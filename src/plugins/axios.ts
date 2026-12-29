@@ -1,5 +1,6 @@
 import { currentLocale } from '@/i18n';
 import store from '@/store';
+import { isAbortError, reportApiError } from '@/utils/apiError';
 import {
 	handleUnauthorizedResponse,
 	readStoredTokenSafe,
@@ -176,12 +177,16 @@ $axios.interceptors.request.use(
 $axios.interceptors.response.use(
 	(response) => response,
 	async (error) => {
+		if (isAbortError(error)) {
+			throw error;
+		}
 		notifyFeatureDisabled(error);
 		const config = error.config;
 
 		// No config → nothing can be retried or replayed (request was
 		// cancelled or failed before it was built).
 		if (!config) {
+			reportApiError('axios', error);
 			throw error;
 		}
 		if (!config.retry) {
@@ -201,6 +206,7 @@ $axios.interceptors.response.use(
 
 		// Server errors are handled by the owning read operation or explicit UI retry.
 		// Replaying mutations here can duplicate a write already accepted by the server.
+		reportApiError('axios', error);
 
 		throw error;
 	},

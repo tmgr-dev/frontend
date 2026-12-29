@@ -1,31 +1,35 @@
+import { isAbortError } from './apiError';
 import {
 	hasMyPersonaAssignee,
 	hasPersonaAssignee,
 	type PersonaAssignee,
 } from './personas';
 import { matchesPriorityFilter, sortByPriority } from './priority';
-import { createRequestSequence } from './requestSequence';
+import { createAbortableScope, createRequestSequence } from './requestSequence';
 
 export const MY_PERSONAS_FILTER = 'mine';
 
 export function createBoardLoader<T>(
-	fetch: () => Promise<T>,
+	fetch: (signal: AbortSignal) => Promise<T>,
 	apply: (value: T) => void,
 	error: (error: unknown) => void,
 	busy: (value: boolean) => void,
 ) {
 	const sequence = createRequestSequence();
+	const abortScope = createAbortableScope();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let disposed = false;
 	const run = async () => {
 		if (disposed) return;
 		clearTimeout(timer);
 		const request = sequence.begin();
+		const signal = abortScope.nextSignal();
 		busy(true);
 		try {
-			const value = await fetch();
-			if (sequence.isCurrent(request)) apply(value);
+			const value = await fetch(signal);
+			if (!signal.aborted && sequence.isCurrent(request)) apply(value);
 		} catch (cause) {
+			if (isAbortError(cause) || signal.aborted) return;
 			if (sequence.isCurrent(request)) error(cause);
 		} finally {
 			if (sequence.isCurrent(request)) busy(false);
@@ -36,6 +40,7 @@ export function createBoardLoader<T>(
 		schedule() {
 			if (disposed) return;
 			sequence.begin();
+			abortScope.abort();
 			clearTimeout(timer);
 			timer = setTimeout(() => {
 				void run();
@@ -44,6 +49,7 @@ export function createBoardLoader<T>(
 		dispose() {
 			disposed = true;
 			clearTimeout(timer);
+			abortScope.dispose();
 			sequence.dispose();
 		},
 	};

@@ -21,13 +21,17 @@ export const getDailyTasks = async (): Promise<Task[]> => {
 	}
 };
 
-export const getArchivedDailyTasksCount = async (): Promise<Number> => {
+export const getArchivedDailyTasksCount = async (
+	signal?: AbortSignal,
+): Promise<Number> => {
 	try {
 		const {
 			data: {
 				data: { count },
 			},
-		} = await $axios.get(`daily-routines/tasks/archived/count`);
+		} = await (signal
+			? $axios.get(`daily-routines/tasks/archived/count`, { signal })
+			: $axios.get(`daily-routines/tasks/archived/count`));
 		return count;
 	} catch (error) {
 		console.error('Failed to fetch archived daily tasks count:', error);
@@ -231,19 +235,27 @@ export const completeDailyTaskInstance = async (
 export const expandRoutineRange = async (
 	from: string,
 	to: string,
+	signal?: AbortSignal,
 ): Promise<RoutineEntry[]> => {
 	const {
 		data: { data },
-	} = await $axios.get('daily-routines/expand', { params: { from, to } });
+	} = await $axios.get('daily-routines/expand', {
+		params: { from, to },
+		signal,
+	});
 	return data;
 };
 
 export const expandRoutineYearStats = async (
 	year: number,
+	signal?: AbortSignal,
 ): Promise<YearStats> => {
 	const {
 		data: { data },
-	} = await $axios.get('daily-routines/expand/stats', { params: { year } });
+	} = await $axios.get('daily-routines/expand/stats', {
+		params: { year },
+		signal,
+	});
 	return data;
 };
 

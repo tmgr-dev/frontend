@@ -28,6 +28,8 @@
 	},
 	"states": {
 		"loading": "Loading…",
+		"loadingAccount": "Loading account…",
+		"updating": "Updating…",
 		"yes": "Yes",
 		"no": "No",
 		"on": "On",
@@ -38,6 +40,8 @@
 	"errors": {
 		"generic": "Something went wrong. Please try again.",
 		"network": "Network error. Check your connection and try again.",
+		"timeout": "Request timed out. Please try again.",
+		"loadAccount": "Could not load your account.",
 		"loadNotifications": "Failed to load notifications"
 	},
 	"duration": {

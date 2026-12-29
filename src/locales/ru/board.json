@@ -564,6 +564,7 @@
 		"addStatus": "Добавить статус",
 		"editStatus": "Изменить статус",
 		"createStatus": "Создать статус",
+		"loadingBoard": "Загрузка доски…",
 		"refreshingTasks": "Обновление задач…",
 		"dragToReorderColumns": "Перетащите, чтобы изменить порядок колонок",
 		"overtime": "Сверх оценки",

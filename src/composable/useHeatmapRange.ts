@@ -1,7 +1,10 @@
 import { getUserHeatmap } from '@/actions/tmgr/dashboard';
 import type { HeatmapData } from '@/types/dashboard';
 import { requestCache } from '@/utils/requestCache';
-import { createRequestSequence } from '@/utils/requestSequence';
+import {
+	createAbortableScope,
+	createRequestSequence,
+} from '@/utils/requestSequence';
 import type { Ref } from 'vue';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 
@@ -70,20 +73,30 @@ export function useHeatmapRange(options: {
 	const loading = ref(false);
 	const error = ref(false);
 	const sequence = createRequestSequence();
-	onScopeDispose(sequence.dispose);
+	const abortScope = createAbortableScope();
+	onScopeDispose(() => {
+		abortScope.dispose();
+		sequence.dispose();
+	});
 
 	const reload = async () => {
+		if (abortScope.isDisposed()) return;
 		const token = sequence.begin();
+		const signal = abortScope.nextSignal();
 		const y = year.value;
 		const workspace = options.workspaceId();
 		error.value = false;
 		loading.value = y !== null && !!workspace;
 		if (!loading.value) return;
-		const result = await getUserHeatmap(workspace!, {
-			range: 'year',
-			year: y!,
-		});
-		if (!sequence.isCurrent(token)) return;
+		const result = await getUserHeatmap(
+			workspace!,
+			{
+				range: 'year',
+				year: y!,
+			},
+			{ signal },
+		);
+		if (result.cancelled || signal.aborted || !sequence.isCurrent(token)) return;
 		loading.value = false;
 		const data = result.success ? result.data : null;
 		if (data?.from && data.to) {

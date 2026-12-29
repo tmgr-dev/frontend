@@ -1,6 +1,7 @@
 <script setup lang="ts">
 	import { Skeleton } from '@/components/ui/skeleton';
 	import { useLoadingPresentation } from '@/composable/useLoadingPresentation';
+	import { t } from '@/i18n';
 	import { computed } from 'vue';
 	const props = withDefaults(
 		defineProps<{
@@ -11,7 +12,7 @@
 			retry?: () => unknown;
 			label?: string;
 		}>(),
-		{ loaded: false, hasData: false, label: 'Loading' },
+		{ loaded: false, hasData: false, label: '' },
 	);
 	const { available, busy, showSkeleton, showIndicator } =
 		useLoadingPresentation({
@@ -24,7 +25,7 @@
 		typeof props.error === 'string'
 			? props.error
 			: (props.error as { message?: string })?.message ||
-				'Could not load this section.',
+				t('common.errors.generic'),
 	);
 </script>
 <template>
@@ -49,22 +50,26 @@
 					: 'sr-only'
 			"
 		>
-			{{ available ? 'Updating…' : `${label}…` }}
+			{{
+				available
+					? $t('common.states.updating')
+					: label || $t('common.states.loading')
+			}}
 		</p>
 		<div
 			v-if="error"
 			role="alert"
-			class="my-2 rounded border border-line bg-surface p-3 text-sm text-ink"
+			class="my-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-ink dark:border-destructive/40 dark:bg-destructive/10"
 		>
 			<p>{{ errorMessage }}</p>
 			<button
 				v-if="retry"
 				type="button"
-				class="mt-2 rounded border border-line px-3 py-1.5 disabled:opacity-50"
+				class="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-surface-hover disabled:opacity-50"
 				:disabled="pending"
 				@click="retry"
 			>
-				Try again
+				{{ $t('common.actions.retry') }}
 			</button>
 		</div>
 	</div>

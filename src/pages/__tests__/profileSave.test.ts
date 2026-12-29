@@ -30,6 +30,7 @@ for (const path of [
 jest.mock('@/components/ui/button', () => ({ Button: {} }));
 jest.mock('@/components/ui/input', () => ({ Input: {} }));
 jest.mock('@/components/ui/label', () => ({ Label: {} }));
+jest.mock('@/components/ui/skeleton', () => ({ Skeleton: {} }));
 
 const filename = join(__dirname, '../Profile.vue');
 const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename });

@@ -1,8 +1,9 @@
 import { FormSetting, Setting } from '@/actions/tmgr/settings';
-import { currentLocale, isSupportedLocale, setLocale } from '@/i18n';
+import { currentLocale, isSupportedLocale, setLocale, t } from '@/i18n';
 import $axios from '@/plugins/axios';
 import store from '@/store';
 import { pickThemeFromSettings } from '@/theme/reconcile';
+import { formatApiError, isAbortError, reportApiError } from '@/utils/apiError';
 import { isDesktopApp } from '@/utils/desktop';
 import requestCache from '@/utils/requestCache';
 import { createRequestSequence } from '@/utils/requestSequence';
@@ -11,9 +12,12 @@ import { detectUserTimeZone } from '@/utils/timezoneDetect';
 import { parseStoredToken, TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
 import { withoutCurrentWorkspaceEntry } from '@/utils/workspaceContext';
 
-import { watch } from 'vue';
+import { ref, watch } from 'vue';
 
 export { pickThemeFromSettings };
+
+export const userLoading = ref(false);
+export const userLoadError = ref<string | null>(null);
 
 export interface User {
 	has_avatar?: boolean;
@@ -29,24 +33,45 @@ export interface User {
 
 export const getUser = async () => {
 	const sessionGeneration = store.state.sessionGeneration;
-	// Coalesced but never cached: callers after a save expect fresh data, while the bootstrap fires
-	// this from several places at once and used to send the same request two or three times.
-	const data = await requestCache.getOrFetch<User>(
-		'user',
-		async () => {
-			const {
-				data: { data: user },
-			} = await $axios.get(
-				'user',
-				isDesktopApp()
-					? { headers: { 'X-TMGR-Client': 'desktop' } }
-					: undefined,
-			);
+	userLoading.value = true;
+	userLoadError.value = null;
+	let data: User;
+	try {
+		// Coalesced but never cached: callers after a save expect fresh data, while the bootstrap fires
+		// this from several places at once and used to send the same request two or three times.
+		data = await requestCache.getOrFetch<User>(
+			'user',
+			async () => {
+				const {
+					data: { data: user },
+				} = await $axios.get(
+					'user',
+					isDesktopApp()
+						? { headers: { 'X-TMGR-Client': 'desktop' } }
+						: undefined,
+				);
 
-			return user;
-		},
-		{ cache: false },
-	);
+				return user;
+			},
+			{ cache: false },
+		);
+	} catch (error) {
+		if (
+			store.state.sessionGeneration === sessionGeneration &&
+			!isAbortError(error)
+		) {
+			userLoadError.value = formatApiError(
+				error,
+				t('common.errors.loadAccount'),
+			);
+			reportApiError('getUser', error);
+		}
+		throw error;
+	} finally {
+		if (store.state.sessionGeneration === sessionGeneration) {
+			userLoading.value = false;
+		}
+	}
 
 	if (store.state.sessionGeneration !== sessionGeneration) return data;
 

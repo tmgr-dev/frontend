@@ -564,6 +564,7 @@
 		"addStatus": "Add status",
 		"editStatus": "Edit status",
 		"createStatus": "Create status",
+		"loadingBoard": "Loading board…",
 		"refreshingTasks": "Refreshing tasks…",
 		"dragToReorderColumns": "Drag to reorder columns",
 		"overtime": "Overtime",

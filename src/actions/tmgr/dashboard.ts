@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import $axios from '@/plugins/axios';
 import type {
 	ActionError,
@@ -23,6 +24,7 @@ import type {
 	TimeoutError,
 	ValidationError,
 } from '@/types/dashboard';
+import { isAbortError, isTimeoutError, reportApiError } from '@/utils/apiError';
 import { memberTasksPage } from '@/utils/dashboard/memberPageFormat';
 import { currentTimeZone } from '@/utils/timezone';
 import { AxiosRequestConfig } from 'axios';
@@ -118,28 +120,20 @@ const createActionResult = <T>(
 	timestamp: new Date().toISOString(),
 });
 
-// Enhanced response wrapper with metadata (currently unused but available for future use)
-// const createDetailedActionResult = <T>(
-//   data?: T,
-//   error?: ActionError,
-//   statusCode?: number,
-//   metadata?: any
-// ): DetailedActionResult<T> => ({
-//   data,
-//   error,
-//   success: !error,
-//   status: error ? 'error' : 'success',
-//   status_code: statusCode,
-//   timestamp: new Date().toISOString(),
-//   metadata
-// });
+const createCancelledResult = <T>(): ActionResult<T> => ({
+	success: false,
+	cancelled: true,
+	timestamp: new Date().toISOString(),
+});
 
 // Request configuration with defaults
 const createRequestConfig = (options?: {
 	timeout?: number;
 	cache?: boolean;
-}): Pick<AxiosRequestConfig, 'timeout' | 'headers'> => ({
+	signal?: AbortSignal;
+}): Pick<AxiosRequestConfig, 'timeout' | 'headers' | 'signal'> => ({
 	timeout: options?.timeout || 30000,
+	signal: options?.signal,
 	headers: {
 		Accept: 'application/json',
 		'Content-Type': 'application/json',
@@ -148,12 +142,15 @@ const createRequestConfig = (options?: {
 
 // Error handler utility
 const handleApiError = (error: any, operation: string): ActionError => {
+	reportApiError(`dashboard.${operation}`, error);
+	if (isTimeoutError(error)) {
+		return createTimeoutError(t('common.errors.timeout'), 30000, operation);
+	}
 	if (!error.response) {
-		// Network error
 		return createNetworkError(
-			'Network connection failed. Please check your internet connection.',
+			t('common.errors.network'),
 			0,
-			!navigator.onLine,
+			typeof navigator !== 'undefined' ? !navigator.onLine : false,
 		);
 	}
 
@@ -226,6 +223,7 @@ export const getDashboardStatistics = async (
 	options?: {
 		cache?: boolean;
 		timeout?: number;
+		signal?: AbortSignal;
 	},
 ): Promise<ActionResult<DashboardStatistics>> => {
 	const startTime = Date.now();
@@ -248,6 +246,7 @@ export const getDashboardStatistics = async (
 			duration,
 		);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<DashboardStatistics>();
 		const actionError = handleApiError(error, 'getDashboardStatistics');
 		return createActionResult<DashboardStatistics>(undefined, actionError);
 	}
@@ -262,6 +261,7 @@ export const getActivityFeed = async (
 	options?: {
 		cache?: boolean;
 		timeout?: number;
+		signal?: AbortSignal;
 	},
 ): Promise<ActionResult<PaginatedResponse<Activity>>> => {
 	const startTime = Date.now();
@@ -295,6 +295,8 @@ export const getActivityFeed = async (
 			duration,
 		);
 	} catch (error) {
+		if (isAbortError(error))
+			return createCancelledResult<PaginatedResponse<Activity>>();
 		const actionError = handleApiError(error, 'getActivityFeed');
 		return createActionResult<PaginatedResponse<Activity>>(
 			undefined,
@@ -312,6 +314,7 @@ export const getUserHeatmap = async (
 	options?: {
 		cache?: boolean;
 		timeout?: number;
+		signal?: AbortSignal;
 	},
 ): Promise<ActionResult<HeatmapData>> => {
 	const startTime = Date.now();
@@ -345,6 +348,7 @@ export const getUserHeatmap = async (
 			duration,
 		);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<HeatmapData>();
 		const actionError = handleApiError(error, 'getUserHeatmap');
 		return createActionResult<HeatmapData>(undefined, actionError);
 	}
@@ -359,6 +363,7 @@ export const getRecentTasks = async (
 	options?: {
 		cache?: boolean;
 		timeout?: number;
+		signal?: AbortSignal;
 	},
 ): Promise<ActionResult<RecentTask[]>> => {
 	const startTime = Date.now();
@@ -391,6 +396,7 @@ export const getRecentTasks = async (
 			duration,
 		);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<RecentTask[]>();
 		const actionError = handleApiError(error, 'getRecentTasks');
 		return createActionResult<RecentTask[]>(undefined, actionError);
 	}
@@ -404,6 +410,7 @@ export const getTeamActivity = async (
 	options?: {
 		cache?: boolean;
 		timeout?: number;
+		signal?: AbortSignal;
 	},
 	window: TeamActivityWindow = '7d',
 ): Promise<ActionResult<TeamMemberActivity>> => {
@@ -427,6 +434,7 @@ export const getTeamActivity = async (
 			duration,
 		);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<TeamMemberActivity>();
 		const actionError = handleApiError(error, 'getTeamActivity');
 		return createActionResult<TeamMemberActivity>(undefined, actionError);
 	}
@@ -439,7 +447,7 @@ export const getMemberStats = async (
 	workspaceId: number,
 	userId: number,
 	window: TeamActivityWindow = '7d',
-	options?: { cache?: boolean; timeout?: number },
+	options?: { cache?: boolean; timeout?: number; signal?: AbortSignal },
 ): Promise<ActionResult<MemberStats>> => {
 	const startTime = Date.now();
 
@@ -459,6 +467,7 @@ export const getMemberStats = async (
 			Date.now() - startTime,
 		);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<MemberStats>();
 		const actionError = handleApiError(error, 'getMemberStats');
 		return createActionResult<MemberStats>(undefined, actionError);
 	}
@@ -476,7 +485,7 @@ export const getMemberTasks = async (
 		page?: number;
 		perPage?: number;
 	} = {},
-	options?: { cache?: boolean; timeout?: number },
+	options?: { cache?: boolean; timeout?: number; signal?: AbortSignal },
 ): Promise<ActionResult<MemberTasksPage>> => {
 	const startTime = Date.now();
 
@@ -504,6 +513,7 @@ export const getMemberTasks = async (
 			Date.now() - startTime,
 		);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<MemberTasksPage>();
 		const actionError = handleApiError(error, 'getMemberTasks');
 		return createActionResult<MemberTasksPage>(undefined, actionError);
 	}
@@ -517,6 +527,7 @@ export const getDashboardData = async (
 	options?: {
 		cache?: boolean;
 		timeout?: number;
+		signal?: AbortSignal;
 	},
 ): Promise<ActionResult<DashboardData>> => {
 	const startTime = Date.now();
@@ -539,6 +550,7 @@ export const getDashboardData = async (
 			duration,
 		);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<DashboardData>();
 		const actionError = handleApiError(error, 'getDashboardData');
 		return createActionResult<DashboardData>(undefined, actionError);
 	}
@@ -553,6 +565,7 @@ export const refreshDashboardSection = async (
 	options?: {
 		force?: boolean;
 		timeout?: number;
+		signal?: AbortSignal;
 	},
 ): Promise<ActionResult<any>> => {
 	const startTime = Date.now();
@@ -577,6 +590,7 @@ export const refreshDashboardSection = async (
 
 		return createActionResult(data.data, undefined, status, false, duration);
 	} catch (error) {
+		if (isAbortError(error)) return createCancelledResult<any>();
 		const actionError = handleApiError(error, 'refreshDashboardSection');
 		return createActionResult<any>(undefined, actionError);
 	}
@@ -639,18 +653,43 @@ export const refreshMultipleSections = async (
 	}
 };
 
+const waitWithAbort = (ms: number, signal?: AbortSignal): Promise<void> =>
+	new Promise((resolve) => {
+		if (signal?.aborted) {
+			resolve();
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener('abort', onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener('abort', onAbort, { once: true });
+	});
+
 // Utility functions for error handling and retry logic
 export const withRetry = async <T>(
 	operation: () => Promise<ActionResult<T>>,
 	maxRetries = 3,
 	retryDelay = 1000,
 	exponentialBackoff = true,
+	signal?: AbortSignal,
 ): Promise<ActionResult<T>> => {
 	let lastError: ActionError | undefined;
 
 	for (let attempt = 0; attempt <= maxRetries; attempt++) {
+		if (signal?.aborted) {
+			return createCancelledResult<T>();
+		}
 		try {
 			const result = await operation();
+
+			if (result.cancelled || signal?.aborted) {
+				return createCancelledResult<T>();
+			}
 
 			if (result.success || !result.error?.recoverable) {
 				return result;
@@ -663,9 +702,15 @@ export const withRetry = async <T>(
 					? retryDelay * Math.pow(2, attempt)
 					: retryDelay;
 
-				await new Promise((resolve) => setTimeout(resolve, delay));
+				await waitWithAbort(delay, signal);
+				if (signal?.aborted) {
+					return createCancelledResult<T>();
+				}
 			}
 		} catch (error) {
+			if (isAbortError(error) || signal?.aborted) {
+				return createCancelledResult<T>();
+			}
 			lastError = createActionError('Retry operation failed', 'server', error);
 		}
 	}

@@ -62,7 +62,11 @@ describe('useHeatmapRange (TM-701)', () => {
 		range.select('2025');
 		await nextTick();
 		await flush();
-		expect(fetchHeatmap).toHaveBeenCalledWith(1, { range: 'year', year: 2025 });
+		expect(fetchHeatmap).toHaveBeenCalledWith(
+			1,
+			{ range: 'year', year: 2025 },
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
+		);
 		expect(range.data.value?.year).toBe(2025);
 		expect(heatmapData.value).toBe(original);
 		expect(heatmapData.value?.year).toBe(2026);
@@ -134,10 +138,14 @@ describe('useHeatmapRange (TM-701)', () => {
 		await nextTick();
 		workspace.value = 2;
 		await nextTick();
-		expect(fetchHeatmap).toHaveBeenLastCalledWith(2, {
-			range: 'year',
-			year: 2024,
-		});
+		expect(fetchHeatmap).toHaveBeenLastCalledWith(
+			2,
+			{
+				range: 'year',
+				year: 2024,
+			},
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
+		);
 		resolvers[2]();
 		await flush();
 		expect(range.data.value).toBeNull();

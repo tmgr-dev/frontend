@@ -34,7 +34,18 @@
 					:tasks="shownActiveTasks"
 				/>
 				<CustomSidebar :active-tasks="shownActiveTasks">
-					<router-view v-slot="{ Component, route }">
+					<div
+						v-if="showAccountBootLoading"
+						role="status"
+						aria-live="polite"
+						class="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-ink-subtle"
+					>
+						<Loader2 class="h-6 w-6 animate-spin text-brand" aria-hidden="true" />
+						<p class="text-sm font-medium">
+							{{ $t('common.states.loadingAccount') }}
+						</p>
+					</div>
+					<router-view v-else v-slot="{ Component, route }">
 						<SettingsLayout v-if="route.meta.settingsLayout">
 							<component :is="Component" :key="routeViewKey(route)" />
 						</SettingsLayout>
@@ -105,7 +116,11 @@
 
 <script>
 	import { getLaunchedTasks, getTask } from '@/actions/tmgr/tasks';
-	import { getUserSettings, updateUserSettingsV2 } from '@/actions/tmgr/user';
+	import {
+		getUserSettings,
+		updateUserSettingsV2,
+		userLoading,
+	} from '@/actions/tmgr/user';
 	import {
 		getWorkspaceStatuses,
 		getWorkspaces,
@@ -163,6 +178,7 @@
 	import { routeViewKey } from '@/utils/routeViewKey';
 	import { isDetachedWindowLabel } from '@/utils/taskWindow';
 	import { generateTaskUrl } from '@/utils/url';
+	import { Loader2 } from 'lucide-vue-next';
 	import {
 		defineAsyncComponent,
 		defineComponent,
@@ -213,6 +229,7 @@
 			WindowControls,
 			StatusBar,
 			SettingsLayout,
+			Loader2,
 		},
 		setup() {
 			const isExpanded = ref(true);
@@ -277,6 +294,14 @@
 			};
 		},
 		computed: {
+			showAccountBootLoading() {
+				return (
+					this.$store.getters.isLoggedIn &&
+					!this.$store.getters.isLocalOnly &&
+					!this.$store.state.user?.id &&
+					(userLoading.value || !this.$route.matched.length)
+				);
+			},
 			shownActiveTasks() {
 				// Running timers span workspaces: only a personal hide empties the list. A workspace with the timer off
 				// (TM-1141) must not take away the stop control of a timer running in another one.

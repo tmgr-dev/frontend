@@ -20,7 +20,10 @@ import {
 	utcDayKeys,
 } from '@/utils/dashboard/periodStats';
 import { requestCache } from '@/utils/requestCache';
-import { createRequestSequence } from '@/utils/requestSequence';
+import {
+	createAbortableScope,
+	createRequestSequence,
+} from '@/utils/requestSequence';
 import type { Ref } from 'vue';
 import {
 	computed,
@@ -110,9 +113,12 @@ export function useDashboardTrends(sources: {
 	);
 	const timeState = ref<TimeState>(loadedTime.value ? 'ready' : 'off');
 	const timeRequests = createRequestSequence();
+	const timeAbort = createAbortableScope();
 
 	const loadTime = async (force = false): Promise<void> => {
+		if (timeAbort.isDisposed()) return;
 		const request = timeRequests.begin();
+		const signal = timeAbort.nextSignal();
 		today.value = new Date();
 		if (!timeEnabled.value || !workspaceId.value) {
 			timeState.value = 'off';
@@ -130,15 +136,17 @@ export function useDashboardTrends(sources: {
 				current[0],
 				current[current.length - 1],
 				!force,
+				signal,
 			),
 			getWorkspaceTimeDaily(
 				workspaceId.value,
 				previous[0],
 				previous[previous.length - 1],
 				!force,
+				signal,
 			),
 		]);
-		if (!timeRequests.isCurrent(request)) return;
+		if (signal.aborted || !timeRequests.isCurrent(request)) return;
 		if (shown && now.status === 'rejected') return;
 		loadedTime.value = {
 			range: requested,
@@ -154,6 +162,7 @@ export function useDashboardTrends(sources: {
 	watch(workspaceId, () => {
 		teamSnapshots.value = {};
 		timeRequests.begin();
+		timeAbort.abort();
 		loadedTime.value = null;
 		timeState.value = 'off';
 	});
@@ -222,7 +231,11 @@ export function useDashboardTrends(sources: {
 		timeDays.value ? categoryTotals(timeDays.value, keys.value) : null,
 	);
 
-	if (getCurrentInstance()) onUnmounted(() => timeRequests.dispose());
+	if (getCurrentInstance())
+		onUnmounted(() => {
+			timeAbort.dispose();
+			timeRequests.dispose();
+		});
 
 	return {
 		keys,

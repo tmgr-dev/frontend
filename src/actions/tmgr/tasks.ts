@@ -107,6 +107,7 @@ export const getTasks = async (
 			per_page: params.per_page,
 			...params.params,
 		},
+		signal: params.signal,
 	});
 
 	return data;
@@ -247,6 +248,7 @@ export const getTasksByStatus = async (
 			per_page: params.per_page,
 			...params.params,
 		},
+		signal: params.signal,
 	});
 
 	return data;
@@ -257,7 +259,11 @@ export const getSortedTasksByStatus = async (
 	params: AxiosRequestConfig,
 	useCache: boolean = false,
 ) => {
-	const cacheKey = requestCache.generateKey(`tasks-status-${statusId}`, params);
+	const { signal: _signal, ...cacheParams } = params ?? {};
+	const cacheKey = requestCache.generateKey(
+		`tasks-status-${statusId}`,
+		cacheParams,
+	);
 
 	if (useCache) {
 		const cached = requestCache.get<Task[]>(cacheKey);
@@ -290,8 +296,12 @@ export const getSortedTasksByStatus = async (
 export const getTasksByStatusPage = async (
 	statusId: number,
 	params: Record<string, unknown>,
+	signal?: AbortSignal,
 ): Promise<{ data: Task[]; meta?: Record<string, any> }> => {
-	const { data } = await $axios.get(`tasks/status/${statusId}`, { params });
+	const { data } = await $axios.get(`tasks/status/${statusId}`, {
+		params,
+		signal,
+	});
 	return data;
 };
 

@@ -24,7 +24,10 @@ import type {
 	UseDashboardReturn,
 } from '@/types/dashboard';
 import { requestCache } from '@/utils/requestCache';
-import { createRequestSequence } from '@/utils/requestSequence';
+import {
+	createAbortableScope,
+	createRequestSequence,
+} from '@/utils/requestSequence';
 import { currentTimeZone } from '@/utils/timezone';
 import type { ComputedRef, Ref } from 'vue';
 import { computed, getCurrentInstance, onUnmounted, ref, watch } from 'vue';
@@ -125,6 +128,7 @@ export function useDashboard(
 		return null;
 	};
 
+	let disposed = false;
 	const requests = Object.fromEntries(
 		[
 			'statistics',
@@ -136,13 +140,26 @@ export function useDashboard(
 			'refresh',
 		].map((key) => [key, createRequestSequence()]),
 	);
+	const abortScopes = Object.fromEntries(
+		[
+			'statistics',
+			'activities',
+			'heatmap',
+			'recentTasks',
+			'teamActivity',
+		].map((key) => [key, createAbortableScope()]),
+	);
 	const beginRequest = (section: string) => {
 		const sequence = requests[section];
 		const token = sequence.begin();
 		const workspace = getCurrentWorkspaceId();
 		return () =>
-			sequence.isCurrent(token) && workspace === getCurrentWorkspaceId();
+			!disposed &&
+			sequence.isCurrent(token) &&
+			workspace === getCurrentWorkspaceId();
 	};
+	const nextSignal = (section: keyof typeof abortScopes): AbortSignal =>
+		abortScopes[section].nextSignal();
 
 	// Last shown data per section, so a return visit renders it while the refetch runs (TM-682).
 	const snapshotKey = (section: string, params?: unknown) =>
@@ -252,7 +269,9 @@ export function useDashboard(
 	 * Load dashboard statistics
 	 */
 	const loadStatistics = async (): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('statistics');
+		const signal = nextSignal('statistics');
 		const startTime = Date.now();
 		updateLoadingState('statistics', createLoadingState(0));
 
@@ -264,13 +283,14 @@ export function useDashboard(
 			console.log('Loading statistics for workspace ID:', wsId);
 
 			const result = await withRetry(
-				() => getDashboardStatistics(wsId, { cache: true }),
+				() => getDashboardStatistics(wsId, { cache: true, signal }),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,
+				signal,
 			);
 
-			if (!isCurrent()) return;
+			if (result.cancelled || signal.aborted || !isCurrent()) return;
 			if (!result.success || !result.data) {
 				if (!result.error) throw new Error('Empty dashboard response');
 			}
@@ -310,7 +330,9 @@ export function useDashboard(
 	 * Load activity feed
 	 */
 	const loadActivities = async (page = 1, append = false): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('activities');
+		const signal = nextSignal('activities');
 		const startTime = Date.now();
 
 		loadingStates.value.loadingMore = false;
@@ -333,13 +355,14 @@ export function useDashboard(
 			};
 
 			const result = await withRetry(
-				() => getActivityFeed(wsId, params, { cache: page === 1 }),
+				() => getActivityFeed(wsId, params, { cache: page === 1, signal }),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,
+				signal,
 			);
 
-			if (!isCurrent()) return;
+			if (result.cancelled || signal.aborted || !isCurrent()) return;
 			if (!result.success || !result.data) {
 				if (!result.error) throw new Error('Empty dashboard response');
 			}
@@ -403,7 +426,9 @@ export function useDashboard(
 	 * Load heatmap data
 	 */
 	const loadHeatmap = async (params?: HeatmapParams): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('heatmap');
+		const signal = nextSignal('heatmap');
 		const startTime = Date.now();
 		updateLoadingState('heatmap', createLoadingState(0));
 
@@ -417,13 +442,14 @@ export function useDashboard(
 			const heatmapParams = heatmapRequest(params);
 
 			const result = await withRetry(
-				() => getUserHeatmap(wsId, heatmapParams, { cache: true }),
+				() => getUserHeatmap(wsId, heatmapParams, { cache: true, signal }),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,
+				signal,
 			);
 
-			if (!isCurrent()) return;
+			if (result.cancelled || signal.aborted || !isCurrent()) return;
 			if (!result.success || !result.data) {
 				if (!result.error) throw new Error('Empty dashboard response');
 			}
@@ -460,7 +486,9 @@ export function useDashboard(
 	 * Load recent tasks
 	 */
 	const loadRecentTasks = async (params?: RecentTasksParams): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('recentTasks');
+		const signal = nextSignal('recentTasks');
 		const startTime = Date.now();
 		updateLoadingState('recentTasks', createLoadingState(0));
 
@@ -477,13 +505,14 @@ export function useDashboard(
 			};
 
 			const result = await withRetry(
-				() => getRecentTasks(wsId, taskParams, { cache: true }),
+				() => getRecentTasks(wsId, taskParams, { cache: true, signal }),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,
+				signal,
 			);
 
-			if (!isCurrent()) return;
+			if (result.cancelled || signal.aborted || !isCurrent()) return;
 			if (!result.success || !result.data) {
 				if (!result.error) throw new Error('Empty dashboard response');
 			}
@@ -522,7 +551,9 @@ export function useDashboard(
 	 * Load team activity
 	 */
 	const loadTeamActivity = async (): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('teamActivity');
+		const signal = nextSignal('teamActivity');
 		const activityWindow = teamActivityWindow.value;
 		const startTime = Date.now();
 		updateLoadingState('teamActivity', createLoadingState(0));
@@ -534,13 +565,14 @@ export function useDashboard(
 			}
 
 			const result = await withRetry(
-				() => getTeamActivity(wsId, { cache: true }, activityWindow),
+				() => getTeamActivity(wsId, { cache: true, signal }, activityWindow),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,
+				signal,
 			);
 
-			if (!isCurrent()) return;
+			if (result.cancelled || signal.aborted || !isCurrent()) return;
 			// A backend without window=all answers 400; fall back to 30d instead of an error.
 			if (activityWindow === 'all' && result.error?.type === 'validation') {
 				teamActivityWindow.value = '30d';
@@ -596,6 +628,7 @@ export function useDashboard(
 	 * Load all dashboard data
 	 */
 	const loadDashboard = async (): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('initial');
 		clearError();
 		loadingStates.value.initialLoad = true;
@@ -636,6 +669,7 @@ export function useDashboard(
 			'loadingMore' | 'initialLoad' | 'refreshing'
 		>,
 	): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('refresh');
 		loadingStates.value.refreshing = true;
 
@@ -669,6 +703,7 @@ export function useDashboard(
 	 * Refresh all dashboard data
 	 */
 	const refreshDashboard = async (): Promise<void> => {
+		if (disposed) return;
 		const isCurrent = beginRequest('refresh');
 		loadingStates.value.refreshing = true;
 		clearError();
@@ -739,6 +774,7 @@ export function useDashboard(
 	// Cleanup function
 	const cleanup = (): void => {
 		Object.values(requests).forEach((sequence) => sequence.begin());
+		Object.values(abortScopes).forEach((scope) => scope.abort());
 		// Clear all reactive state
 		statistics.value = null;
 		activities.value = [];
@@ -765,7 +801,9 @@ export function useDashboard(
 	// Auto-cleanup on unmount (only if called within component setup)
 	if (getCurrentInstance()) {
 		onUnmounted(() => {
+			disposed = true;
 			cleanup();
+			Object.values(abortScopes).forEach((scope) => scope.dispose());
 			Object.values(requests).forEach((sequence) => sequence.dispose());
 		});
 	}

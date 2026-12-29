@@ -575,8 +575,14 @@
 		normalizeLabelFilter,
 		type LabelFilterKey,
 	} from '@/utils/dailyRoutines/categoryMap';
+	import {
+		formatApiError,
+		isAbortError,
+		reportApiError,
+	} from '@/utils/apiError';
 	import { sortUnscheduledNewestFirst } from '@/utils/dailyRoutines/sortRoutines';
 	import { requestCache } from '@/utils/requestCache';
+	import { createAbortableScope } from '@/utils/requestSequence';
 	import { nowDateIn, todayDateIn, todayIn } from '@/utils/timezone';
 	import {
 		CalendarCheck,
@@ -726,11 +732,12 @@
 		doneUnscheduledIds(unscheduledEntries.value),
 	);
 	const archivedCount = ref(0);
-	async function refreshArchivedCount() {
+	async function refreshArchivedCount(signal?: AbortSignal) {
 		try {
-			archivedCount.value = Number(await getArchivedDailyTasksCount());
-		} catch {
-			archivedCount.value = 0;
+			const count = Number(await getArchivedDailyTasksCount(signal));
+			if (!signal?.aborted) archivedCount.value = count;
+		} catch (error) {
+			if (!isAbortError(error) && !signal?.aborted) archivedCount.value = 0;
 		}
 	}
 	const scheduledEntries = computed(() =>
@@ -824,6 +831,7 @@
 		viewLoaded = ref(false),
 		viewError = ref<string | null>(null);
 	let viewRequest = 0;
+	const viewAbort = createAbortableScope();
 	const workspaceIdentity = computed(
 		() =>
 			store.state.user?.settings?.find(
@@ -927,37 +935,42 @@
 	});
 	useRoutineLabelsLive(() => reload());
 	async function reload() {
+		if (viewAbort.isDisposed()) return;
 		const request = ++viewRequest;
+		const signal = viewAbort.nextSignal();
 		const snapshotKey = routinesSnapshotKey();
 		viewPending.value = true;
 		viewError.value = null;
-		void refreshArchivedCount();
+		void refreshArchivedCount(signal);
 		try {
 			if (view.value === 'year') {
 				await Promise.all([
-					store.dispatch(
-						'dailyRoutines/loadYearStats',
-						cursor.value.getFullYear(),
-					),
+					store.dispatch('dailyRoutines/loadYearStats', {
+						year: cursor.value.getFullYear(),
+						signal,
+					}),
 					store.dispatch('dailyRoutines/loadRange', {
 						from: todayIso.value,
 						to: todayIso.value,
+						signal,
 					}),
 				]);
 			} else {
-				await store.dispatch('dailyRoutines/loadRange', rangeForView());
+				await store.dispatch('dailyRoutines/loadRange', {
+					...rangeForView(),
+					signal,
+				});
 			}
 
-			if (request === viewRequest) {
+			if (!signal.aborted && request === viewRequest) {
 				viewLoaded.value = true;
 				saveRoutinesSnapshot(snapshotKey);
 			}
 		} catch (error) {
-			if (request === viewRequest)
-				viewError.value =
-					error instanceof Error
-						? error.message
-						: t('dailyRoutine.page.loadError');
+			if (isAbortError(error) || signal.aborted || request !== viewRequest)
+				return;
+			reportApiError('DailyRoutine.reload', error);
+			viewError.value = formatApiError(error, t('dailyRoutine.page.loadError'));
 		} finally {
 			if (request === viewRequest) viewPending.value = false;
 		}
@@ -982,6 +995,7 @@
 
 	onBeforeUnmount(() => {
 		++viewRequest;
+		viewAbort.dispose();
 		window.removeEventListener('keydown', onShortcutKey);
 	});
 

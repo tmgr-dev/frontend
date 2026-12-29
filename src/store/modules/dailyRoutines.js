@@ -12,6 +12,7 @@ import {
 	rescheduleRoutineInstance,
 	updateDailyTask,
 } from '@/actions/tmgr/daily-tasks';
+import { isAbortError } from '@/utils/apiError';
 
 // Request ownership belongs to each store instance and each operation.
 const requests = new WeakMap();
@@ -110,18 +111,19 @@ const dailyRoutinesModule = {
 	},
 
 	actions: {
-		async loadRange(context, { from, to }) {
+		async loadRange(context, { from, to, signal }) {
 			const { commit } = context;
 			const request = beginRequest(context, 'range');
 			commit('setOperationLoading', { operation: 'range', loading: true });
 			commit('setOperationError', { operation: 'range', error: null });
 			try {
-				const data = await expandRoutineRange(from, to);
-				if (!request.current()) return;
+				const data = await expandRoutineRange(from, to, signal);
+				if (signal?.aborted || !request.current()) return;
 				commit('setEntries', data);
 				commit('setLastRange', { from, to });
 			} catch (error) {
-				if (!request.current()) return;
+				if (isAbortError(error) || signal?.aborted || !request.current())
+					return;
 				commit('setOperationError', {
 					operation: 'range',
 					error: error.message ?? 'Could not load routines',
@@ -132,16 +134,19 @@ const dailyRoutinesModule = {
 					commit('setOperationLoading', { operation: 'range', loading: false });
 			}
 		},
-		async loadYearStats(context, year) {
+		async loadYearStats(context, payload) {
 			const { commit } = context;
+			const year = typeof payload === 'object' ? payload.year : payload;
+			const signal = typeof payload === 'object' ? payload.signal : undefined;
 			const request = beginRequest(context, 'year');
 			commit('setOperationLoading', { operation: 'year', loading: true });
 			commit('setOperationError', { operation: 'year', error: null });
 			try {
-				const data = await expandRoutineYearStats(year);
-				if (request.current()) commit('setYearStats', data);
+				const data = await expandRoutineYearStats(year, signal);
+				if (!signal?.aborted && request.current()) commit('setYearStats', data);
 			} catch (error) {
-				if (!request.current()) return;
+				if (isAbortError(error) || signal?.aborted || !request.current())
+					return;
 				commit('setOperationError', {
 					operation: 'year',
 					error: error.message ?? 'Could not load routine statistics',

@@ -4,7 +4,40 @@
 		:width="standalone ? 'narrow' : undefined"
 	>
 		<PageHeader v-if="standalone" :title="$t('settingsPages.profile.title')" />
-		<div class="flex flex-col gap-6">
+		<div
+			v-if="loadUserError"
+			role="alert"
+			class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-ink dark:border-destructive/40 dark:bg-destructive/10"
+		>
+			<span>{{ loadUserError }}</span>
+			<Button variant="outline" size="sm" :disabled="loadingUser" @click="loadUserProfile">
+				{{ $t('common.actions.retry') }}
+			</Button>
+		</div>
+		<div
+			v-if="loadingUser && !user.id"
+			role="status"
+			aria-live="polite"
+			class="flex flex-col gap-6"
+		>
+			<div class="rounded-lg border border-line bg-surface p-6">
+				<div class="flex items-center gap-4">
+					<Skeleton class="size-[72px] rounded-full" />
+					<div class="flex flex-col gap-2">
+						<Skeleton class="h-8 w-36" />
+						<Skeleton class="h-3.5 w-48" />
+					</div>
+				</div>
+			</div>
+			<div class="rounded-lg border border-line bg-surface p-6 space-y-4">
+				<Skeleton class="h-4 w-24" />
+				<Skeleton class="h-9 w-full max-w-sm" />
+				<Skeleton class="h-4 w-24" />
+				<Skeleton class="h-9 w-full max-w-sm" />
+			</div>
+			<span class="sr-only">{{ $t('common.states.loadingAccount') }}</span>
+		</div>
+		<div v-else class="flex flex-col gap-6">
 			<SettingsSection :title="$t('settingsPages.profile.pictureTitle')">
 				<div class="flex items-center gap-4">
 					<UserAvatar
@@ -224,9 +257,11 @@
 	import { Button } from '@/components/ui/button';
 	import { Input } from '@/components/ui/input';
 	import { Label } from '@/components/ui/label';
+	import { Skeleton } from '@/components/ui/skeleton';
 	import { toast } from '@/components/ui/toast';
 	import { setDocumentTitle } from '@/composable/useDocumentTitle';
 	import { t } from '@/i18n';
+	import { formatApiError, isAbortError } from '@/utils/apiError';
 
 	export default {
 		name: 'Profile',
@@ -240,6 +275,7 @@
 			Button,
 			Input,
 			Label,
+			Skeleton,
 		},
 		props: {
 			standalone: {
@@ -261,6 +297,9 @@
 			cropFile: null,
 			revokingAllTokens: false,
 			saving: false,
+			loadingUser: false,
+			loadUserError: null,
+			profileDisposed: false,
 			logoutOtherSessions: true,
 			tokensRevoked: false,
 			// Bumped after an upload so the avatar re-reads its link instead of the cached one.
@@ -268,13 +307,36 @@
 		}),
 		async mounted() {
 			setDocumentTitle(t('settingsPages.profile.title'));
-			// @todo try to get from store this data first
-			this.user = await getUser(); // inside we put response to store. @todo think how to reorganize it or don't care
+			if (this.$store.state.user?.id) {
+				this.user = { ...this.user, ...this.$store.state.user };
+			}
+			await this.loadUserProfile();
+		},
+		beforeUnmount() {
+			this.profileDisposed = true;
 		},
 		computed: {
 			tokensRevokedNotice: () => t('settingsPages.profile.tokensRevokedNotice'),
 		},
 		methods: {
+			async loadUserProfile() {
+				this.loadingUser = true;
+				this.loadUserError = null;
+				try {
+					const loaded = await getUser();
+					if (!this.profileDisposed && loaded) {
+						this.user = { ...this.user, ...loaded };
+					}
+				} catch (error) {
+					if (this.profileDisposed || isAbortError(error)) return;
+					this.loadUserError = formatApiError(
+						error,
+						t('common.errors.loadAccount'),
+					);
+				} finally {
+					if (!this.profileDisposed) this.loadingUser = false;
+				}
+			},
 			async onAvatarPicked(event) {
 				const file = event.target.files?.[0];
 				event.target.value = '';

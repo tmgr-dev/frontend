@@ -20,7 +20,8 @@
 					>
 						<PackageOpen class="size-3" />
 					</span>
-					<span class="truncate">{{ activeWorkspace?.name }}</span>
+					<Skeleton v-if="isLoadingWorkspace" class="h-4 w-24" />
+					<span v-else class="truncate">{{ activeWorkspace?.name }}</span>
 					<span
 						v-if="activeWorkspace?.is_local"
 						class="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
@@ -48,30 +49,36 @@
 						</div>
 
 						<div class="grid flex-1 text-left text-sm leading-tight">
-							<span class="flex min-w-0 items-center gap-1.5">
-								<span class="truncate font-semibold">
-									{{ activeWorkspace?.name }}
+							<template v-if="isLoadingWorkspace">
+								<Skeleton class="h-3.5 w-24" />
+								<Skeleton class="mt-1 h-3 w-20" />
+							</template>
+							<template v-else>
+								<span class="flex min-w-0 items-center gap-1.5">
+									<span class="truncate font-semibold">
+										{{ activeWorkspace?.name }}
+									</span>
+									<span
+										v-if="activeWorkspace?.is_local"
+										class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
+										data-testid="local-workspace-badge"
+										data-tour="local.badge"
+										>{{ $t('nav.sidebar.local') }}</span
+									>
+									<span
+										v-if="isDemo"
+										class="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-2xs font-semibold text-violet-600 uppercase dark:text-violet-400"
+										data-testid="demo-badge"
+										data-tour="ghost.badge"
+										>{{ $t('nav.sidebar.demo') }}</span
+									>
 								</span>
-								<span
-									v-if="activeWorkspace?.is_local"
-									class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
-									data-testid="local-workspace-badge"
-									data-tour="local.badge"
-									>{{ $t('nav.sidebar.local') }}</span
-								>
-								<span
-									v-if="isDemo"
-									class="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-2xs font-semibold text-violet-600 uppercase dark:text-violet-400"
-									data-testid="demo-badge"
-									data-tour="ghost.badge"
-									>{{ $t('nav.sidebar.demo') }}</span
-								>
-							</span>
-							<span class="truncate text-xs">{{
-								activeWorkspace?.is_local
-									? $t('nav.sidebar.storedOnComputer')
-									: $t('nav.sidebar.currentWorkspace')
-							}}</span>
+								<span class="truncate text-xs">{{
+									activeWorkspace?.is_local
+										? $t('nav.sidebar.storedOnComputer')
+										: $t('nav.sidebar.currentWorkspace')
+								}}</span>
+							</template>
 						</div>
 					</div>
 					<span
@@ -224,6 +231,7 @@
 </template>
 
 <script lang="ts">
+	import { userLoading } from '@/actions/tmgr/user';
 	import {
 		DropdownMenu,
 		DropdownMenuContent,
@@ -233,6 +241,7 @@
 		DropdownMenuTrigger,
 	} from '@/components/ui/dropdown-menu';
 	import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
+	import { Skeleton } from '@/components/ui/skeleton';
 	import { useDemoWorkspace } from '@/composable/useDemoWorkspace';
 	import { injectWorkspaceSwitcher } from '@/composable/useWorkspaceSwitcher';
 	import { t } from '@/i18n';
@@ -267,6 +276,7 @@
 			DropdownMenuTrigger,
 			SidebarMenuButton,
 			SidebarMenuItem,
+			Skeleton,
 			ChevronsUpDown,
 			CloudUpload,
 			FileDown,
@@ -288,6 +298,12 @@
 			const { isDemo } = useDemoWorkspace();
 			const isDesktop = isDesktopApp();
 			const isLocalOnly = computed(() => store.getters.isLocalOnly === true);
+			const isLoadingWorkspace = computed(
+				() =>
+					store.getters.canUseApp &&
+					!switcher.activeWorkspace.value?.id &&
+					(switcher.sidebarPending.value || userLoading.value),
+			);
 			const revealLabel = computed(() => {
 				const platform = desktopPlatform();
 				if (platform === 'windows') return t('nav.sidebar.revealWindows');
@@ -320,6 +336,7 @@
 				isDemo,
 				isDesktop,
 				isLocalOnly,
+				isLoadingWorkspace,
 				revealLabel,
 				openWorkspaceHome,
 				go,

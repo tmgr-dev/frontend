@@ -220,20 +220,40 @@
 							<div
 								v-if="boardError"
 								role="alert"
-								class="px-4 py-2 text-sm text-ink-subtle"
+								class="mx-4 my-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-ink dark:border-destructive/40 dark:bg-destructive/10"
 							>
-								{{ boardError }}
-								<button class="underline" @click="retryBoard">
+								<span>{{ boardError }}</span>
+								<Button
+									variant="outline"
+									size="sm"
+									:disabled="boardLoading"
+									@click="retryBoard"
+								>
 									{{ $t('common.actions.retry') }}
-								</button>
+								</Button>
 							</div>
 							<div class="board-wrapper">
-								<!-- Loading skeleton -->
-								<BoardSkeleton
+								<!-- Loading indicator + skeleton -->
+								<div
 									v-if="!tasksLoaded && boardLoading"
-									class="pl-4"
-									:columns-count="columns.length || 4"
-								/>
+									role="status"
+									aria-live="polite"
+									class="flex flex-col gap-3 pt-2"
+								>
+									<div
+										class="flex items-center gap-2 px-5 text-sm font-medium text-ink-subtle"
+									>
+										<Loader2
+											class="h-4 w-4 animate-spin text-brand"
+											aria-hidden="true"
+										/>
+										<span>{{ $t('board.boardPage.loadingBoard') }}</span>
+									</div>
+									<BoardSkeleton
+										class="pl-4"
+										:columns-count="columns.length || 4"
+									/>
+								</div>
 
 								<div
 									v-show="tasksLoaded"
@@ -976,6 +996,11 @@
 	import { createCardBadgeFeed } from '@/pluginSystem/cardBadges';
 	import { pluginState } from '@/pluginSystem/state';
 	import {
+		formatApiError,
+		isAbortError,
+		reportApiError,
+	} from '@/utils/apiError';
+	import {
 		createBoardLoader,
 		filterBoardTasks,
 		MY_PERSONAS_FILTER,
@@ -1608,7 +1633,7 @@
 				}
 				this.scheduleTotalsRefresh();
 			},
-			fetchKeysetPage(statusId, cursor, limit) {
+			fetchKeysetPage(statusId, cursor, limit, signal) {
 				if (!this.boardScopeActive) throw new Error('Board workspace changed');
 				const filter = this.$store.state.filter;
 				const params = { limit, fields: 'card' };
@@ -1624,7 +1649,7 @@
 					params.my_personas = 1;
 				else if (filter.selectedPersona)
 					params.persona = filter.selectedPersona;
-				return getTasksByStatusPage(statusId, params);
+				return getTasksByStatusPage(statusId, params, signal);
 			},
 			replayBufferedEvents() {
 				for (const event of this.realtimeBuffer.take()) {
@@ -2653,7 +2678,7 @@
 				if (!this.boardReady || this.boardDisposed) return;
 				return this.boardLoader?.run();
 			},
-			fetchUnpagedTasks(statusId, filter) {
+			fetchUnpagedTasks(statusId, filter, signal) {
 				if (!this.boardScopeActive) throw new Error('Board workspace changed');
 				return getSortedTasksByStatus(statusId, {
 					params: {
@@ -2666,9 +2691,10 @@
 						...(filter.searchText ? { search: filter.searchText } : {}),
 						...(filter.onlyBlocked ? { blocked: 1 } : {}),
 					},
+					signal,
 				});
 			},
-			async fetchBoardTasks() {
+			async fetchBoardTasks(signal) {
 				if (!this.boardScopeActive) throw new Error('Board workspace changed');
 				this.realtimeBuffer.begin();
 				const columns = this.columns;
@@ -2687,15 +2713,21 @@
 									column.status.id,
 									null,
 									BOARD_PAGE_SIZE,
+									signal,
 								);
 								if (isKeysetResponse(page)) return { page };
 							} catch (error) {
+								if (isAbortError(error) || signal?.aborted) throw error;
 								const status = error?.response?.status;
 								if (status === 401 || status === 403) throw error;
 							}
 						}
 						return {
-							tasks: await this.fetchUnpagedTasks(column.status.id, filter),
+							tasks: await this.fetchUnpagedTasks(
+								column.status.id,
+								filter,
+								signal,
+							),
 						};
 					}),
 				);
@@ -2780,8 +2812,12 @@
 					await this.loadColumns();
 					await this.loadTasks();
 				} catch (error) {
-					if (!this.boardDisposed) {
-						this.boardError = t('board.boardPage.errors.refreshBoard');
+					if (!this.boardDisposed && !isAbortError(error)) {
+						reportApiError('Board.retryBoard', error);
+						this.boardError = formatApiError(
+							error,
+							t('board.boardPage.errors.refreshBoard'),
+						);
 						this.boardLoading = false;
 					}
 				}
@@ -2936,8 +2972,12 @@
 						);
 					}
 				} catch (error) {
-					if (!this.boardDisposed) {
-						this.boardError = t('board.boardPage.errors.loadBoard');
+					if (!this.boardDisposed && !isAbortError(error)) {
+						reportApiError('Board.initializeBoard', error);
+						this.boardError = formatApiError(
+							error,
+							t('board.boardPage.errors.loadBoard'),
+						);
 						this.boardLoading = false;
 					}
 				} finally {
@@ -3047,7 +3087,7 @@
 		created() {
 			this.syncBoardFilters();
 			this.boardLoader = createBoardLoader(
-				() => {
+				(signal) => {
 					this.syncBoardQuery();
 					return this.dragSaveQueue.then(() => {
 						const filter = {
@@ -3060,7 +3100,7 @@
 							subset: isSubsetFiltered(filter),
 							sorted: !!filter.prioritySort,
 						};
-						return this.fetchBoardTasks().then((columns) => ({
+						return this.fetchBoardTasks(signal).then((columns) => ({
 							columns,
 							...snapshot,
 						}));
@@ -3076,9 +3116,13 @@
 					this.updateScrollContainers();
 					this.scheduleListTop();
 				},
-				() => {
+				(cause) => {
 					this.realtimeBuffer.take();
-					this.boardError = t('board.boardPage.errors.refreshTasks');
+					reportApiError('Board.loadTasks', cause);
+					this.boardError = formatApiError(
+						cause,
+						t('board.boardPage.errors.refreshTasks'),
+					);
 				},
 				(loading) => {
 					this.boardLoading = loading;

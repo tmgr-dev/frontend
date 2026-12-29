@@ -10,8 +10,12 @@ import type {
 	EventHandlers,
 	SortOption,
 } from '@/types/dashboard';
+import { isAbortError } from '@/utils/apiError';
 import { requestCache } from '@/utils/requestCache';
-import { createRequestSequence } from '@/utils/requestSequence';
+import {
+	createAbortableScope,
+	createRequestSequence,
+} from '@/utils/requestSequence';
 import type { ComputedRef, Ref } from 'vue';
 import { computed, getCurrentInstance, onUnmounted, ref, watch } from 'vue';
 import { usePusher } from './usePusher';
@@ -123,6 +127,7 @@ export function useActivityFeed(
 	const realTimeEnabled = ref(false);
 	let disposed = false;
 	const requests = createRequestSequence();
+	const abortScope = createAbortableScope();
 	const beginRequest = () => {
 		const token = requests.begin();
 		const workspace =
@@ -239,6 +244,7 @@ export function useActivityFeed(
 	 * Load activities from API
 	 */
 	const loadActivities = async (reset = false): Promise<void> => {
+		if (disposed) return;
 		if (reset) {
 			currentPage.value = 1;
 		}
@@ -247,6 +253,7 @@ export function useActivityFeed(
 		refreshing.value = false;
 		loading.value = true;
 		const isCurrent = beginRequest();
+		const signal = abortScope.nextSignal();
 		clearError();
 
 		try {
@@ -254,13 +261,14 @@ export function useActivityFeed(
 			const params = buildApiParams(currentPage.value);
 
 			const result = await withRetry(
-				() => getActivityFeed(wsId, params, { cache: params.page === 1 }),
+				() => getActivityFeed(wsId, params, { cache: params.page === 1, signal }),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,
+				signal,
 			);
 
-			if (!isCurrent()) return;
+			if (result.cancelled || signal.aborted || !isCurrent()) return;
 			if (result.success && result.data) {
 				const { data: activitiesData, meta } = result.data;
 
@@ -284,7 +292,7 @@ export function useActivityFeed(
 				throw new Error(result.error?.message ?? 'Empty activity response');
 			}
 		} catch (err) {
-			if (!isCurrent()) return;
+			if (isAbortError(err) || signal.aborted || !isCurrent()) return;
 			if (filters.value.date) activities.value = [];
 			const errorMessage =
 				err instanceof Error
@@ -306,10 +314,11 @@ export function useActivityFeed(
 	 * Load more activities (pagination)
 	 */
 	const loadMore = async (): Promise<void> => {
-		if (!canLoadMore.value) return;
+		if (disposed || !canLoadMore.value) return;
 
 		loadingMore.value = true;
 		const isCurrent = beginRequest();
+		const signal = abortScope.nextSignal();
 		clearError();
 
 		try {
@@ -318,13 +327,14 @@ export function useActivityFeed(
 			const params = buildApiParams(nextPage);
 
 			const result = await withRetry(
-				() => getActivityFeed(wsId, params),
+				() => getActivityFeed(wsId, params, { signal }),
 				retryConfig.maxRetries,
 				retryConfig.retryDelay,
 				retryConfig.exponentialBackoff,
+				signal,
 			);
 
-			if (!isCurrent()) return;
+			if (result.cancelled || signal.aborted || !isCurrent()) return;
 			if (result.success && result.data) {
 				const { data: activitiesData, meta } = result.data;
 
@@ -336,7 +346,7 @@ export function useActivityFeed(
 				throw new Error(result.error?.message ?? 'Empty activity response');
 			}
 		} catch (err) {
-			if (!isCurrent()) return;
+			if (isAbortError(err) || signal.aborted || !isCurrent()) return;
 			const errorMessage =
 				err instanceof Error
 					? err.message
@@ -520,6 +530,7 @@ export function useActivityFeed(
 				: (workspaceId ?? store.getters.currentWorkspaceId),
 		() => {
 			requests.begin();
+			abortScope.abort();
 			activities.value = [];
 			currentPage.value = 1;
 			totalPages.value = 1;
@@ -534,6 +545,7 @@ export function useActivityFeed(
 	if (getCurrentInstance()) {
 		onUnmounted(() => {
 			disposed = true;
+			abortScope.dispose();
 			disableRealTime();
 			requests.dispose();
 		});

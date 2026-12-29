@@ -493,6 +493,7 @@
 	);
 
 	const loadDashboard = () => {
+		if (disposed) return Promise.resolve();
 		teamActivityWindow.value = period.value;
 		return Promise.all([
 			loadDashboardSections(),
@@ -500,12 +501,14 @@
 			trends.loadTime(),
 		]);
 	};
-	const refreshDashboard = () =>
-		Promise.all([
+	const refreshDashboard = () => {
+		if (disposed) return Promise.resolve();
+		return Promise.all([
 			refreshDashboardSections(),
 			refreshActivities(),
 			trends.loadTime(true),
 		]);
+	};
 
 	// Enhanced error handling
 	const handleError = (error: any, context: string) => {
@@ -723,17 +726,19 @@
 
 	// Network status event handlers
 	onOnline(() => {
+		if (disposed) return;
 		console.log('Network connection restored');
 		clearGlobalError();
 
 		// Reconnect and refresh data
 		nextTick(async () => {
+			if (disposed) return;
 			try {
 				reconnectPusher();
 				await handleRefresh();
-				updateConnectionStatus();
+				if (!disposed) updateConnectionStatus();
 			} catch (error) {
-				handleError(error, 'network reconnection');
+				if (!disposed) handleError(error, 'network reconnection');
 			}
 		});
 	});
@@ -798,6 +803,7 @@
 	watch(
 		() => workspaceId.value,
 		(newWorkspaceId, oldWorkspaceId) => {
+			if (disposed) return;
 			if (oldWorkspaceId) {
 				cleanupRealTimeUpdates();
 			}
@@ -1060,7 +1066,7 @@
 
 							<!-- Error State -->
 							<div
-								v-if="hasAnyError && !isInitialLoad"
+								v-if="hasAnyError && (!isInitialLoad || !isAnyLoading)"
 								class="mb-6 rounded-lg border p-4"
 								:class="{
 									'border-status-fix bg-status-fix-bg': !isOffline,

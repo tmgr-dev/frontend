@@ -40,6 +40,11 @@
 	import store from '@/store';
 	import type { TaskPriority } from '@/types/dashboard';
 	import {
+		formatApiError,
+		isAbortError,
+		reportApiError,
+	} from '@/utils/apiError';
+	import {
 		buildArchivedStatusSets,
 		isArchivedTask as isArchivedTaskBySets,
 	} from '@/utils/archivedTasks';
@@ -58,7 +63,10 @@
 		sortByPriority,
 	} from '@/utils/priority';
 	import { requestCache } from '@/utils/requestCache';
-	import { createRequestSequence } from '@/utils/requestSequence';
+	import {
+		createAbortableScope,
+		createRequestSequence,
+	} from '@/utils/requestSequence';
 	import { readTaskListQuery } from '@/utils/taskListQuery';
 	import { removeTaskFromList, upsertTaskInList } from '@/utils/taskPatch';
 	import {
@@ -73,6 +81,7 @@
 	} from '@/utils/taskStatusFilter';
 	import { formatTime } from '@/utils/timeUtils.js';
 	import {
+		AlertTriangle,
 		ArrowDownWideNarrowIcon,
 		ArrowUpWideNarrowIcon,
 		SlidersHorizontalIcon,
@@ -87,11 +96,13 @@
 	const isDesktop = isDesktopApp();
 	const showDaySummary = ref(false);
 	const errorLoading = ref(false);
+	const errorMessage = ref('');
 	const searchText = ref<string | null>(null);
 	const searchTimeout = ref<ReturnType<typeof setTimeout> | null>(null);
 	const isLoading = ref(true);
 	const hasLoadedTasks = ref(false);
 	const requests = createRequestSequence();
+	const listAbort = createAbortableScope();
 	let disposed = false;
 	let initialized = false;
 	let initializing = false;
@@ -478,8 +489,9 @@
 
 			window.addEventListener('keydown', handleKeyDown);
 		} catch (e) {
-			if (disposed) return;
-			console.error(e);
+			if (disposed || isAbortError(e)) return;
+			reportApiError('TasksListPage.initializeList', e);
+			errorMessage.value = formatApiError(e, t('board.tasksList.loadFailed'));
 			errorLoading.value = true;
 			isLoading.value = false;
 		} finally {
@@ -497,6 +509,7 @@
 		// A missing entry was invalidated (e.g. a delete in another window): don't resurrect it.
 		if (shown?.saveable && !errorLoading.value && requestCache.has(shown.key))
 			saveListSnapshot(shown.key);
+		listAbort.dispose();
 		requests.dispose();
 		if (searchTimeout.value) clearTimeout(searchTimeout.value);
 		window.removeEventListener('keydown', handleKeyDown);
@@ -625,11 +638,13 @@
 	async function loadTasks() {
 		if (disposed || !initialized) return;
 		const request = requests.begin();
+		const signal = listAbort.nextSignal();
 		const snapshotKey = listSnapshotKey();
 		const saveable = filtersAtDefault();
 		try {
 			isLoading.value = true;
 			errorLoading.value = false;
+			errorMessage.value = '';
 			if (searchTimeout.value) clearTimeout(searchTimeout.value);
 
 			const params = {
@@ -647,6 +662,7 @@
 				},
 				page: pagination.value.current_page,
 				per_page: pagination.value.per_page,
+				signal,
 			};
 
 			let response;
@@ -662,6 +678,7 @@
 					params: params.params,
 					page: 1,
 					per_page: ALL_TASKS_PER_PAGE,
+					signal,
 				});
 				const byStatus = simpleMode.value
 					? filterTasksByState(
@@ -693,7 +710,7 @@
 				response = await getTasks(params);
 			}
 
-			if (!requests.isCurrent(request)) return;
+			if (signal.aborted || !requests.isCurrent(request)) return;
 			tasks.value = response.data;
 			pagination.value = response.meta;
 			hasLoadedTasks.value = true;
@@ -704,8 +721,10 @@
 			const baseTitle = pageTitle.value;
 			store.commit('setMetaTitle', `${baseTitle} (${pagination.value.total})`);
 		} catch (e) {
-			if (!requests.isCurrent(request)) return;
-			console.error(e);
+			if (isAbortError(e) || signal.aborted || !requests.isCurrent(request))
+				return;
+			reportApiError('TasksListPage.loadTasks', e);
+			errorMessage.value = formatApiError(e, t('board.tasksList.loadFailed'));
 			errorLoading.value = true;
 		} finally {
 			if (requests.isCurrent(request)) isLoading.value = false;
@@ -1239,22 +1258,31 @@
 		<template #body>
 			<div class="min-h-96" :aria-busy="isLoading">
 				<div
-					class="flex min-h-6 items-center justify-between text-sm text-ink-muted"
+					v-if="isLoading && hasLoadedTasks && !errorLoading"
+					class="flex min-h-6 items-center text-sm text-ink-muted"
 					role="status"
 				>
-					<span v-if="isLoading && hasLoadedTasks">{{
-						$t('board.tasksList.updating')
-					}}</span>
-					<template v-if="errorLoading">
-						<span>{{ $t('board.tasksList.loadFailed') }}</span>
-						<Button
-							variant="outline"
-							size="sm"
-							@click="retryList"
-							:disabled="isLoading"
-							>{{ $t('board.tasksList.retry') }}</Button
-						>
-					</template>
+					<span>{{ $t('board.tasksList.updating') }}</span>
+				</div>
+				<div
+					v-if="errorLoading"
+					role="alert"
+					class="my-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-ink dark:border-destructive/40 dark:bg-destructive/10"
+				>
+					<div class="flex items-center gap-2.5">
+						<AlertTriangle
+							class="h-4 w-4 shrink-0 text-destructive"
+							aria-hidden="true"
+						/>
+						<span>{{ errorMessage || $t('board.tasksList.loadFailed') }}</span>
+					</div>
+					<Button
+						variant="outline"
+						size="sm"
+						@click="retryList"
+						:disabled="isLoading"
+						>{{ $t('common.actions.retry') }}</Button
+					>
 				</div>
 				<tasks-list-component
 					v-if="tasks && tasks.length > 0"
@@ -1294,7 +1322,7 @@
 				</div>
 
 				<div
-					v-if="isLoading && !hasLoadedTasks"
+					v-if="isLoading && !hasLoadedTasks && !errorLoading"
 					class="space-y-2 mt-6 px-2"
 					aria-hidden="true"
 				>
