@@ -53,6 +53,49 @@ export const presignUpload = async (
 	return data;
 };
 
+export const DIRECT_PUT_TIMEOUT_MS = 8_000;
+export const DIRECT_UPLOAD_BLOCKED_KEY = 'tmgr.directUploadBlocked';
+
+class StorageUploadStatusError extends Error {
+	readonly status: number;
+
+	constructor(status: number) {
+		super(`storage responded ${status}`);
+		this.name = 'StorageUploadStatusError';
+		this.status = status;
+	}
+}
+
+const isDirectUploadBlocked = (): boolean => {
+	try {
+		return (
+			typeof sessionStorage !== 'undefined' &&
+			sessionStorage.getItem(DIRECT_UPLOAD_BLOCKED_KEY) === '1'
+		);
+	} catch {
+		return false;
+	}
+};
+
+const markDirectUploadBlocked = (): void => {
+	try {
+		if (typeof sessionStorage !== 'undefined') {
+			sessionStorage.setItem(DIRECT_UPLOAD_BLOCKED_KEY, '1');
+		}
+	} catch {}
+};
+
+const shouldFallbackToProxy = (error: unknown): boolean => {
+	if (error instanceof StorageUploadStatusError) {
+		return error.status < 400 || error.status >= 500;
+	}
+	if (error instanceof TypeError) {
+		return true;
+	}
+	const name = (error as { name?: string } | null)?.name;
+	return name === 'AbortError' || name === 'TimeoutError';
+};
+
 /**
  * Uploads straight to object storage. Deliberately `fetch` and not the axios instance: the presigned
  * URL carries its own credentials in the query string, and storage refuses a request that also
@@ -67,14 +110,23 @@ export const putToStorage = async (
 		await writeLocalFile(target.key, file);
 		return;
 	}
-	const response = await fetch(target.upload_url, {
-		method: 'PUT',
-		headers: { 'Content-Type': target.content_type },
-		body: file,
-	});
 
-	if (!response.ok) {
-		throw new Error(`storage responded ${response.status}`);
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), DIRECT_PUT_TIMEOUT_MS);
+
+	try {
+		const response = await fetch(target.upload_url, {
+			method: 'PUT',
+			headers: { 'Content-Type': target.content_type },
+			body: file,
+			signal: controller.signal,
+		});
+
+		if (!response.ok) {
+			throw new StorageUploadStatusError(response.status);
+		}
+	} finally {
+		clearTimeout(timer);
 	}
 };
 
@@ -126,13 +178,58 @@ export const attachFile = async (
 	return data;
 };
 
-/** presign → PUT → attach. Rejects with the axios error of whichever step failed. */
+export const uploadTaskFileViaApi = async (
+	taskId: number,
+	file: File,
+): Promise<TaskFile> => {
+	const form = new FormData();
+	form.append('file', file, file.name);
+	const {
+		data: { data },
+	} = await $axios.post(`/tasks/${taskId}/files/upload`, form, {
+		timeout: 60_000,
+	});
+
+	return data;
+};
+
+/** presign → PUT → attach, falling back to API-proxied upload when direct storage is unreachable. */
 export const uploadTaskFile = async (
 	taskId: number,
 	file: File,
 ): Promise<TaskFile> => {
+	if (hasActiveLocalWorkspace()) {
+		const target = await presignUpload(file);
+		await putToStorage(target, file);
+
+		return attachFile(taskId, file, target);
+	}
+
+	if (isDirectUploadBlocked()) {
+		return uploadTaskFileViaApi(taskId, file);
+	}
+
 	const target = await presignUpload(file);
-	await putToStorage(target, file);
+	try {
+		await putToStorage(target, file);
+	} catch (storageError) {
+		if (!shouldFallbackToProxy(storageError)) {
+			throw storageError;
+		}
+		try {
+			const uploaded = await uploadTaskFileViaApi(taskId, file);
+			markDirectUploadBlocked();
+			return uploaded;
+		} catch (fallbackError) {
+			const status = (
+				fallbackError as { response?: { status?: number } } | null
+			)?.response?.status;
+			if (status === 404 || status === 405) {
+				throw storageError;
+			}
+			throw fallbackError;
+		}
+	}
 
 	return attachFile(taskId, file, target);
 };
@@ -210,7 +307,7 @@ const signedLinks = createSignedLinkCache({
 			} = await $axios.get(`/files/${fileId}/signed-url`);
 
 			return {
-				url: absoluteLinkUrl(data.url, import.meta.env.VITE_API_BASE_URL),
+				url: absoluteLinkUrl(data.url, $axios.defaults.baseURL ?? ''),
 				expiresAt: Date.parse(data.expires_at),
 			};
 		} catch (error) {
