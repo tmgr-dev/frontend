@@ -1090,6 +1090,18 @@ const routes = [
 		},
 	},
 
+	{
+		path: '/recap/:year?',
+		name: 'YearRecap',
+		component: () => import('@/pages/YearRecapPage.vue'),
+		meta: {
+			title: 'nav.routes.yearRecap',
+			navbarHidden: true,
+			returnAfterLogin: true,
+			transitionName: 'fade-fast',
+		},
+	},
+
 	// Always leave this as last one,
 	{
 		path: '/:catchAll(.*)*',

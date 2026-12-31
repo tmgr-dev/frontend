@@ -38,6 +38,7 @@
 		"createAccount": "Create account",
 		"profile": "Profile",
 		"settings": "Settings",
+		"yearRecap": "2026 Recap",
 		"logout": "Log out",
 		"back": "Back",
 		"forward": "Forward",
@@ -110,6 +111,7 @@
 		"categoryChildren": "Category Children",
 		"slack": "Slack",
 		"githubPrWatcher": "GitHub PR Watcher",
-		"telegramGroups": "Telegram groups"
+		"telegramGroups": "Telegram groups",
+		"yearRecap": "2026 Recap"
 	}
 }

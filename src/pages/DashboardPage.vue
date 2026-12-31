@@ -70,11 +70,19 @@
 		WifiIcon,
 	} from '@heroicons/vue/24/outline';
 	import {
+		DEFAULT_RECAP_YEAR,
+		dismissRecapBanner,
+		getYearRecap,
+		isRecapBannerDismissed,
+	} from '@/actions/tmgr/recap';
+	import {
 		Activity as ActivityIcon,
 		CircleCheck,
 		Clock,
 		LayoutDashboard,
+		Sparkles,
 		Users,
+		X,
 	} from 'lucide-vue-next';
 
 	// Feature Gate
@@ -887,7 +895,28 @@
 	};
 
 	// Lifecycle hooks
+	const showRecapBanner = ref(false);
+	const recapYear = DEFAULT_RECAP_YEAR;
+
+	const openRecap = () => {
+		router.push(`/recap/${recapYear}`);
+	};
+
+	const dismissRecap = () => {
+		dismissRecapBanner(recapYear);
+		showRecapBanner.value = false;
+	};
+
+	const probeRecapAvailability = async () => {
+		if (store.getters.isLocalOnly || isRecapBannerDismissed(recapYear)) return;
+		const recap = await getYearRecap(recapYear);
+		if (!disposed && recap?.available) {
+			showRecapBanner.value = true;
+		}
+	};
+
 	onMounted(async () => {
+		void probeRecapAvailability();
 		try {
 			// Set page title
 			setDocumentTitle(pageTitle.value);
@@ -1143,6 +1172,46 @@
 											</Button>
 										</div>
 									</div>
+								</div>
+							</div>
+
+							<div
+								v-if="showRecapBanner"
+								class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#f75e54]/35 bg-[#19191c] px-4 py-3 text-[#f4f4f5] shadow-[0_8px_28px_rgba(247,94,84,0.14)]"
+								role="region"
+								:aria-label="$t('recap.banner.title', { year: recapYear })"
+							>
+								<div class="flex min-w-0 items-center gap-3">
+									<div
+										class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#f75e54]/40 bg-[#f75e54]/15 text-[#ffa096]"
+									>
+										<Sparkles class="h-4 w-4 text-[#f75e54]" />
+									</div>
+									<div class="min-w-0">
+										<div class="text-sm font-bold text-[#f4f4f5]">
+											✨ {{ $t('recap.banner.title', { year: recapYear }) }}
+										</div>
+										<div class="truncate text-xs text-[#f4f4f5]/65">
+											{{ $t('recap.banner.subtitle') }}
+										</div>
+									</div>
+								</div>
+								<div class="flex items-center gap-2">
+									<button
+										type="button"
+										class="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#df312f] to-[#f75e54] px-3.5 py-1.5 text-xs font-bold text-white transition hover:brightness-110"
+										@click="openRecap"
+									>
+										{{ $t('recap.banner.open', { year: recapYear }) }}
+									</button>
+									<button
+										type="button"
+										class="flex h-7 w-7 items-center justify-center rounded-lg text-[#f4f4f5]/60 transition hover:bg-white/10 hover:text-[#f4f4f5]"
+										:aria-label="$t('recap.banner.dismiss')"
+										@click="dismissRecap"
+									>
+										<X class="h-4 w-4" />
+									</button>
 								</div>
 							</div>
 

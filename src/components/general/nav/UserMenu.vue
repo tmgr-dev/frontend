@@ -122,6 +122,14 @@
 						<Settings2 /> {{ $t('nav.sidebar.settings') }}
 					</DropdownMenuItem>
 					<DropdownMenuItem
+						v-if="!isLocalOnly"
+						@click="go('/recap/2026')"
+						class="cursor-pointer"
+					>
+						<Sparkles class="text-[#f75e54]" />
+						{{ $t('nav.sidebar.yearRecap') }}
+					</DropdownMenuItem>
+					<DropdownMenuItem
 						v-if="activeWorkspace?.code && hubHidden"
 						data-tour="nav.getting-started"
 						@click="go(`/${activeWorkspace.code}/getting-started`)"
@@ -175,6 +183,7 @@
 		LifeBuoy,
 		LogOut,
 		Settings2,
+		Sparkles,
 		UserPlus,
 	} from 'lucide-vue-next';
 	import { computed, defineComponent, markRaw, ref } from 'vue';
@@ -200,6 +209,7 @@
 			SidebarMenuItem,
 			Settings2,
 			Skeleton,
+			Sparkles,
 			UserAvatar,
 			UserPlus,
 		},
