@@ -18,6 +18,99 @@ const SLIDE_VIDEO_DURATIONS_MS: Record<RecapSlideId, number> = {
 	finale: 9000,
 };
 
+export interface HeatmapCell {
+	date: string;
+	count: number;
+	intensity: number;
+	color: string;
+}
+
+export interface CalendarHeatmapHalves {
+	firstHalf: HeatmapCell[];
+	secondHalf: HeatmapCell[];
+	cols: number;
+}
+
+export const buildCalendarHeatmapHalves = (
+	year: number,
+	entries: YearRecap['top']['heatmap'],
+): CalendarHeatmapHalves => {
+	const countsByDate = new Map<string, number>();
+	const nonZero: number[] = [];
+	for (const entry of entries) {
+		if (!entry?.date) continue;
+		const prev = countsByDate.get(entry.date) ?? 0;
+		const next = prev + Math.max(0, entry.count || 0);
+		countsByDate.set(entry.date, next);
+	}
+	for (const count of countsByDate.values()) {
+		if (count > 0) nonZero.push(count);
+	}
+	nonZero.sort((a, b) => a - b);
+	const p90 =
+		nonZero.length > 0 ? nonZero[Math.floor((nonZero.length - 1) * 0.9)] : 1;
+	const logScale = Math.log1p(Math.max(1, p90));
+
+	const colorFor = (count: number): { intensity: number; color: string } => {
+		if (count <= 0) {
+			return { intensity: 0, color: 'rgba(244, 244, 245, 0.08)' };
+		}
+		const intensity = Math.min(1, Math.log1p(count) / logScale);
+		if (intensity <= 0.3) {
+			return { intensity, color: 'rgba(247, 94, 84, 0.34)' };
+		}
+		if (intensity <= 0.58) {
+			return { intensity, color: 'rgba(247, 94, 84, 0.64)' };
+		}
+		if (intensity <= 0.84) {
+			return { intensity, color: '#f75e54' };
+		}
+		return { intensity, color: '#ff9b85' };
+	};
+
+	const cols = 27;
+	const totalCells = cols * 7;
+	const buildRange = (startMonth: number, endMonth: number): HeatmapCell[] => {
+		const cells: HeatmapCell[] = [];
+		const start = new Date(Date.UTC(year, startMonth, 1));
+		const end = new Date(Date.UTC(year, endMonth + 1, 0));
+		const leadPad = (start.getUTCDay() + 6) % 7;
+		for (let p = 0; p < leadPad; p++) {
+			cells.push({
+				date: '',
+				count: 0,
+				intensity: 0,
+				color: 'rgba(244, 244, 245, 0.03)',
+			});
+		}
+		for (
+			const d = new Date(start.getTime());
+			d <= end && cells.length < totalCells;
+			d.setUTCDate(d.getUTCDate() + 1)
+		) {
+			const iso = d.toISOString().slice(0, 10);
+			const count = countsByDate.get(iso) ?? 0;
+			const { intensity, color } = colorFor(count);
+			cells.push({ date: iso, count, intensity, color });
+		}
+		while (cells.length < totalCells) {
+			cells.push({
+				date: '',
+				count: 0,
+				intensity: 0,
+				color: 'rgba(244, 244, 245, 0.03)',
+			});
+		}
+		return cells;
+	};
+
+	return {
+		firstHalf: buildRange(0, 5),
+		secondHalf: buildRange(6, 11),
+		cols,
+	};
+};
+
 export const getRecapSlideVideoDurationMs = (
 	slideId: RecapSlideId,
 	recap?: YearRecap,
@@ -1113,15 +1206,14 @@ export const renderRecapSlideToCanvas = (
 		ctx.font = '900 84px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 		ctx.fillText(copy.heatmapLabel(recap.year), padX, 444 + yOffset);
 
-		const heatmap = recap.top.heatmap;
-		const maxHeat = Math.max(1, ...heatmap.map((d) => d.count));
-		const cols = 26;
+		const { firstHalf, secondHalf, cols } = buildCalendarHeatmapHalves(
+			recap.year,
+			recap.top.heatmap,
+		);
 		const rows = 7;
-		const halfCells = cols * rows;
-		const hasSecondHalf = heatmap.length > halfCells;
 
 		const cardY = 510 + yOffset;
-		const cardH = hasSecondHalf ? 690 : 380;
+		const cardH = 690;
 		drawCard(ctx, padX, cardY, contentW, cardH, 40, false);
 
 		const cellGap = 7;
@@ -1130,30 +1222,23 @@ export const renderRecapSlideToCanvas = (
 		const startX = padX + 38;
 
 		const drawHeatBlock = (
-			entries: typeof heatmap,
+			cells: HeatmapCell[],
 			blockTopY: number,
-			label?: string,
+			label: string,
+			waveOffset: number,
 		) => {
-			let gridTop = blockTopY;
-			if (label) {
-				ctx.fillStyle = PALETTE.inkSubtle;
-				ctx.font = '700 22px "JetBrains Mono", monospace';
-				ctx.fillText(label, startX, blockTopY + 22);
-				gridTop += 44;
-			}
-			for (let i = 0; i < halfCells; i++) {
+			ctx.fillStyle = PALETTE.inkSubtle;
+			ctx.font = '700 22px "JetBrains Mono", monospace';
+			ctx.fillText(label, startX, blockTopY + 22);
+			const gridTop = blockTopY + 44;
+
+			for (let i = 0; i < cells.length; i++) {
 				const col = Math.floor(i / rows);
 				const row = i % rows;
-				const count = entries[i]?.count ?? 0;
-				const intensity = count === 0 ? 0 : Math.min(1, count / maxHeat);
-				ctx.fillStyle =
-					intensity === 0
-						? 'rgba(244, 244, 245, 0.08)'
-						: intensity < 0.35
-							? 'rgba(247, 94, 84, 0.35)'
-							: intensity < 0.7
-								? 'rgba(247, 94, 84, 0.72)'
-								: PALETTE.coral;
+				const cell = cells[i];
+				const revealAt = waveOffset + (col / cols) * 0.45;
+				const visible = t >= revealAt;
+				ctx.fillStyle = visible ? cell.color : 'rgba(244, 244, 245, 0.06)';
 				drawRoundedRect(
 					ctx,
 					startX + col * (cellSize + cellGap),
@@ -1166,20 +1251,8 @@ export const renderRecapSlideToCanvas = (
 			}
 		};
 
-		if (hasSecondHalf) {
-			drawHeatBlock(
-				heatmap.slice(0, halfCells),
-				cardY + 38,
-				copy.heatmapFirstHalf,
-			);
-			drawHeatBlock(
-				heatmap.slice(halfCells, halfCells * 2),
-				cardY + 360,
-				copy.heatmapSecondHalf,
-			);
-		} else {
-			drawHeatBlock(heatmap, cardY + 56);
-		}
+		drawHeatBlock(firstHalf, cardY + 38, copy.heatmapFirstHalf, 0);
+		drawHeatBlock(secondHalf, cardY + 360, copy.heatmapSecondHalf, 0.35);
 
 		const statY = cardY + cardH + 36;
 		const halfW = (contentW - 28) / 2;

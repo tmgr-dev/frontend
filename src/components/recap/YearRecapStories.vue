@@ -751,6 +751,7 @@
 	import RecapManulSprite from '@/components/recap/RecapManulSprite.vue';
 	import { currentLocale, t } from '@/i18n';
 	import {
+		buildCalendarHeatmapHalves,
 		buildRecapSlides,
 		exportRecapSlidePng,
 		pickSupportedVideoMimeType,
@@ -1005,38 +1006,17 @@
 				}));
 			});
 
-			const buildHeatmapCells = (
-				entries: YearRecap['top']['heatmap'],
-				max: number,
-			) => {
-				const total = 26 * 7;
-				return Array.from({ length: total }, (_, idx) => {
-					const count = entries[idx]?.count ?? 0;
-					const intensity = count === 0 ? 0 : Math.min(1, count / max);
-					const color =
-						intensity === 0
-							? 'rgba(244, 244, 245, 0.08)'
-							: intensity < 0.35
-								? 'rgba(247, 94, 84, 0.35)'
-								: intensity < 0.7
-									? 'rgba(247, 94, 84, 0.72)'
-									: '#f75e54';
-					return { color };
-				});
-			};
+			const calendarHeatmap = computed(() =>
+				buildCalendarHeatmapHalves(props.recap.year, props.recap.top.heatmap),
+			);
 
-			const heatmapFirstHalfCells = computed(() => {
-				const raw = props.recap.top.heatmap;
-				const max = Math.max(1, ...raw.map((d) => d.count));
-				return buildHeatmapCells(raw.slice(0, 26 * 7), max);
-			});
+			const heatmapFirstHalfCells = computed(
+				() => calendarHeatmap.value.firstHalf,
+			);
 
-			const heatmapSecondHalfCells = computed(() => {
-				const raw = props.recap.top.heatmap;
-				if (raw.length <= 26 * 7) return [];
-				const max = Math.max(1, ...raw.map((d) => d.count));
-				return buildHeatmapCells(raw.slice(26 * 7, 52 * 7), max);
-			});
+			const heatmapSecondHalfCells = computed(
+				() => calendarHeatmap.value.secondHalf,
+			);
 
 			const personaTitle = computed(() =>
 				locale.value === 'ru'

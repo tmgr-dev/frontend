@@ -15,6 +15,7 @@ import {
 	type YearRecap,
 } from '@/actions/tmgr/recap';
 import {
+	buildCalendarHeatmapHalves,
 	buildRecapSlides,
 	getRecapSlideVideoDurationMs,
 	loadManulSpriteSheet,
@@ -445,5 +446,28 @@ describe('getRecapSlideVideoDurationMs', () => {
 		expect(getRecapSlideVideoDurationMs('heatmap')).toBe(8000);
 		expect(getRecapSlideVideoDurationMs('finale')).toBe(9000);
 		expect(getRecapSlideVideoDurationMs('top', makeRecap())).toBe(8500);
+	});
+});
+
+describe('buildCalendarHeatmapHalves', () => {
+	it('places entries on real calendar dates and resists outlier compression', () => {
+		const entries = [
+			{ date: '2026-01-10', count: 5 },
+			{ date: '2026-03-15', count: 18 },
+			{ date: '2026-06-20', count: 30 },
+			{ date: '2026-11-04', count: 813 },
+			{ date: '2026-12-28', count: 25 },
+		];
+		const { firstHalf, secondHalf } = buildCalendarHeatmapHalves(2026, entries);
+		expect(firstHalf).toHaveLength(189);
+		expect(secondHalf).toHaveLength(189);
+
+		const dec28 = secondHalf.find((c) => c.date === '2026-12-28');
+		expect(dec28?.count).toBe(25);
+		expect(dec28?.intensity).toBeGreaterThan(0.5);
+
+		const nov4 = secondHalf.find((c) => c.date === '2026-11-04');
+		expect(nov4?.count).toBe(813);
+		expect(nov4?.color).toBe('#ff9b85');
 	});
 });
