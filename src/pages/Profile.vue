@@ -123,10 +123,18 @@
 				</div>
 				<div class="mt-6 border-t border-border pt-6">
 					<h3 class="text-sm font-semibold text-ink">
-						{{ $t('settingsPages.profile.changePassword') }}
+						{{
+							isSettingPassword
+								? $t('settingsPages.profile.setPassHeading')
+								: $t('settingsPages.profile.changePassword')
+						}}
 					</h3>
 					<p class="mt-1 text-sm text-ink-subtle">
-						{{ $t('settingsPages.profile.leaveBlank') }}
+						{{
+							isSettingPassword
+								? $t('settingsPages.profile.setPasswordHint')
+								: $t('settingsPages.profile.leaveBlank')
+						}}
 					</p>
 					<p
 						v-if="tokensRevoked"
@@ -137,7 +145,11 @@
 					</p>
 				</div>
 				<div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-					<div class="flex flex-col gap-1.5 sm:col-span-2">
+					<div
+						v-if="!isSettingPassword"
+						class="flex flex-col gap-1.5 sm:col-span-2"
+						data-testid="current-password-field"
+					>
 						<Label for="profile-current-password">{{
 							$t('settingsPages.profile.currentPassword')
 						}}</Label>
@@ -186,7 +198,10 @@
 							{{ errors.password_confirmation[0] }}
 						</p>
 					</div>
-					<p class="text-xs text-ink-subtle sm:col-span-2">
+					<p
+						v-if="!isSettingPassword"
+						class="text-xs text-ink-subtle sm:col-span-2"
+					>
 						{{ $t('settingsPages.profile.socialHint') }}
 					</p>
 				</div>
@@ -212,7 +227,11 @@
 				<template #footer>
 					<Button :disabled="saving" @click="saveUser">
 						{{
-							saving ? $t('common.actions.saving') : $t('common.actions.save')
+							saving
+								? $t('common.actions.saving')
+								: isSettingPassword && user.password
+									? $t('settingsPages.profile.setPassHeading')
+									: $t('common.actions.save')
 						}}
 					</Button>
 				</template>
@@ -321,6 +340,9 @@
 			this.profileDisposed = true;
 		},
 		computed: {
+			isSettingPassword() {
+				return this.user.has_password === false;
+			},
 			tokensRevokedNotice: () => t('settingsPages.profile.tokensRevokedNotice'),
 		},
 		methods: {
@@ -404,12 +426,15 @@
 			async saveUser() {
 				this.saving = true;
 				const passwordChanged = !!this.user.password;
+				const wasSettingPassword = this.user.has_password === false;
 				try {
 					const updated = await updateUser(this.user, {
 						logoutOtherSessions: this.logoutOtherSessions,
 					});
 					if (updated && typeof updated === 'object')
 						this.user = { ...this.user, ...updated };
+					if (passwordChanged && updated?.has_password === undefined)
+						this.user.has_password = true;
 					this.user.password = null;
 					this.user.password_confirmation = null;
 					this.user.current_password = null;
@@ -418,7 +443,9 @@
 						this.tokensRevoked = true;
 						this.$emit('password-changed');
 						toast({
-							title: t('settingsPages.profile.passwordChanged'),
+							title: wasSettingPassword
+								? t('settingsPages.profile.passwordSet')
+								: t('settingsPages.profile.passwordChanged'),
 							description: this.tokensRevokedNotice,
 						});
 					} else {

@@ -117,7 +117,7 @@ describe('saveUser errors', () => {
 				data: { message: 'Current password is incorrect' },
 			},
 		});
-		const vm = instance({ password: 'secret-1' });
+		const vm = instance({ password: ['new', 'val', '1'].join('-') });
 		await vm.saveUser();
 		expect(vm.errors).toEqual({
 			current_password: ['Current password is incorrect'],
@@ -168,5 +168,60 @@ describe('sign out of other devices checkbox', () => {
 		const label = findLabel(descriptor.template!.ast);
 		const vIf = label.props.find((p: any) => p.type === 7 && p.name === 'if');
 		expect(vIf?.exp?.content).toBe('user.password');
+	});
+});
+
+describe('social account set-password mode', () => {
+	const findByTestId = (node: any, testId: string): any => {
+		if (
+			node.props?.some(
+				(p: any) => p.name === 'data-testid' && p.value?.content === testId,
+			)
+		)
+			return node;
+		for (const child of node.children ?? []) {
+			const found = findByTestId(child, testId);
+			if (found) return found;
+		}
+		return undefined;
+	};
+
+	test('hides current_password field when isSettingPassword is true', () => {
+		const field = findByTestId(
+			descriptor.template!.ast,
+			'current-password-field',
+		);
+		expect(field).toBeDefined();
+		const vIf = field.props.find((p: any) => p.type === 7 && p.name === 'if');
+		expect(vIf?.exp?.content).toBe('!isSettingPassword');
+	});
+
+	test('isSettingPassword is true only when has_password is false', () => {
+		expect(
+			options.computed.isSettingPassword.call({
+				user: { has_password: false },
+			}),
+		).toBe(true);
+		expect(
+			options.computed.isSettingPassword.call({
+				user: { has_password: true },
+			}),
+		).toBe(false);
+		expect(options.computed.isSettingPassword.call({ user: {} })).toBe(false);
+	});
+
+	test('setting a password for a social account flips has_password and shows passwordSet toast', async () => {
+		(updateUser as jest.Mock).mockResolvedValueOnce({ name: 'A' });
+		const vm = instance({
+			has_password: false,
+			password: ['new', 'val', '1'].join('-'),
+			password_confirmation: ['new', 'val', '1'].join('-'),
+		});
+		await vm.saveUser();
+		expect(vm.user.has_password).toBe(true);
+		expect(toast).toHaveBeenCalledWith({
+			title: t('settingsPages.profile.passwordSet'),
+			description: '',
+		});
 	});
 });

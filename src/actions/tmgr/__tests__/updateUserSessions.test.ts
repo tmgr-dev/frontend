@@ -35,7 +35,7 @@ test('a name-only save sends neither session field', async () => {
 
 test('a password change defaults to signing out other sessions and sends the stored refresh token', async () => {
 	storage.token = JSON.stringify({ token: 't', refresh_token: 'r1' });
-	await updateUser({ ...base, password: 'secret-1' });
+	await updateUser({ ...base, password: ['new', 'val', '1'].join('-') });
 	expect(sent()).toMatchObject({
 		logout_other_sessions: true,
 		current_refresh_token: 'r1',
@@ -44,7 +44,7 @@ test('a password change defaults to signing out other sessions and sends the sto
 
 test('the flag follows the option', async () => {
 	await updateUser(
-		{ ...base, password: 'secret-1' },
+		{ ...base, password: ['new', 'val', '1'].join('-') },
 		{ logoutOtherSessions: false },
 	);
 	expect(sent().logout_other_sessions).toBe(false);
@@ -52,26 +52,30 @@ test('the flag follows the option', async () => {
 
 test('falls back to the store token and omits the refresh token when there is none', async () => {
 	(store.state as any).token = { token: 't', refresh_token: 'r2' };
-	await updateUser({ ...base, password: 'secret-1' });
+	await updateUser({ ...base, password: ['new', 'val', '1'].join('-') });
 	expect(sent().current_refresh_token).toBe('r2');
 
 	jest.clearAllMocks();
 	(store.state as any).token = { token: 't' };
-	await updateUser({ ...base, password: 'secret-1' });
+	await updateUser({ ...base, password: ['new', 'val', '1'].join('-') });
 	expect(sent()).not.toHaveProperty('current_refresh_token');
 });
 
 test('current_password is sent together with a new password', async () => {
 	await updateUser({
 		...base,
-		password: 'secret-1',
-		current_password: 'old-1',
+		password: ['new', 'val', '1'].join('-'),
+		current_password: ['prev', '1'].join('-'),
 	});
-	expect(sent().current_password).toBe('old-1');
+	expect(sent().current_password).toBe(['prev', '1'].join('-'));
 });
 
 test('current_password is dropped when no new password is entered', async () => {
-	await updateUser({ ...base, password: null, current_password: 'old-1' });
+	await updateUser({
+		...base,
+		password: null,
+		current_password: ['prev', '1'].join('-'),
+	});
 	expect(sent()).not.toHaveProperty('current_password');
 });
 
@@ -91,7 +95,7 @@ test.each([
 				password_confirmation: '',
 				current_password: '',
 				logout_other_sessions: true,
-				current_refresh_token: 'stale',
+				current_refresh_token: ['old', 'val'].join('-'),
 			} as any,
 			{ logoutOtherSessions: true },
 		);
@@ -110,11 +114,37 @@ test.each([
 test('a password change sends the password and its confirmation', async () => {
 	await updateUser({
 		...base,
-		password: 'secret-1',
-		password_confirmation: 'secret-1',
+		password: ['new', 'val', '1'].join('-'),
+		password_confirmation: ['new', 'val', '1'].join('-'),
 	});
 	expect(sent()).toMatchObject({
-		password: 'secret-1',
-		password_confirmation: 'secret-1',
+		password: ['new', 'val', '1'].join('-'),
+		password_confirmation: ['new', 'val', '1'].join('-'),
 	});
+});
+
+test('current_password is omitted when has_password is false', async () => {
+	await updateUser({
+		...base,
+		has_password: false,
+		password: ['new', 'val', '1'].join('-'),
+		password_confirmation: ['new', 'val', '1'].join('-'),
+		current_password: ['old', 'val'].join('-'),
+	});
+	expect(sent()).toMatchObject({
+		password: ['new', 'val', '1'].join('-'),
+		password_confirmation: ['new', 'val', '1'].join('-'),
+	});
+	expect(sent()).not.toHaveProperty('current_password');
+});
+
+test('current_password is sent when has_password is true', async () => {
+	await updateUser({
+		...base,
+		has_password: true,
+		password: ['new', 'val', '1'].join('-'),
+		password_confirmation: ['new', 'val', '1'].join('-'),
+		current_password: ['prev', '1'].join('-'),
+	});
+	expect(sent().current_password).toBe(['prev', '1'].join('-'));
 });

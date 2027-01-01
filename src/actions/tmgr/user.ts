@@ -21,6 +21,7 @@ export const userLoadError = ref<string | null>(null);
 
 export interface User {
 	has_avatar?: boolean;
+	has_password?: boolean;
 	id: number;
 	email: string;
 	role: number;
@@ -163,7 +164,9 @@ export const updateUser = async (
 	if (typeof password === 'string' && password !== '') {
 		body.password = password;
 		body.password_confirmation = password_confirmation;
-		body.current_password = current_password;
+		if (payload.has_password !== false) {
+			body.current_password = current_password;
+		}
 		body.logout_other_sessions = options.logoutOtherSessions ?? true;
 		const refreshToken = readRefreshToken();
 		if (refreshToken) body.current_refresh_token = refreshToken;
