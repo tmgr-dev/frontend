@@ -45,13 +45,25 @@ jest.mock('@/router', () => ({
 	default: {},
 }));
 
+let mockIsLocalOnly = false;
+let mockCurrentWorkspace: {
+	code: string;
+	name: string;
+	is_local?: boolean;
+	path?: string;
+} | null = null;
+
 jest.mock('@/store', () => ({
 	__esModule: true,
 	default: {
 		state: { metaTitle: '', aiPanelOpen: false },
 		getters: {
-			isLocalOnly: false,
-			currentWorkspace: null,
+			get isLocalOnly() {
+				return mockIsLocalOnly;
+			},
+			get currentWorkspace() {
+				return mockCurrentWorkspace;
+			},
 			'featureToggles/isFeatureEnabled': () => false,
 		},
 		commit: jest.fn(),
@@ -142,13 +154,16 @@ const flushPromises = async () => {
 	await nextTick();
 };
 
-const mountStatusBar = async (tasks: unknown[] = []) => {
+const mountStatusBar = async (
+	tasks: unknown[] = [],
+	extraProps: Record<string, unknown> = {},
+) => {
 	const container = document.createElement('div');
 	document.body.appendChild(container);
 	const component = loadStatusBar();
-	const app = createApp(component, { tasks }).use(i18n);
+	const app = createApp(component, { tasks, ...extraProps }).use(i18n);
 	app.config.globalProperties.$store = {
-		getters: { isLocalOnly: false },
+		getters: { isLocalOnly: mockIsLocalOnly },
 		state: { metaTitle: '' },
 	} as any;
 	app.mount(container);
@@ -175,6 +190,8 @@ const deferred = <T>() => {
 beforeEach(async () => {
 	jest.useFakeTimers();
 	mockIsDesktop = true;
+	mockIsLocalOnly = false;
+	mockCurrentWorkspace = null;
 	mockGetVersion.mockReset();
 	mockGetVersion.mockResolvedValue('0.9.242');
 	mockCheckForUpdateManually.mockReset();
@@ -364,4 +381,50 @@ test('status bar does not render active timers; the header shows them', async ()
 		bar.container.querySelector('[data-testid^="active-timers"]'),
 	).toBeNull();
 	bar.unmount();
+});
+
+test('supports inFlow prop for Grid layout without fixed bottom positioning', async () => {
+	const fixedBar = await mountStatusBar();
+	const fixedFooter = fixedBar.container.querySelector(
+		'[data-testid="desktop-status-bar"]',
+	) as HTMLElement;
+	expect(fixedFooter.className).toContain('fixed');
+	expect(fixedFooter.className).toContain('bottom-0');
+	fixedBar.unmount();
+
+	const flowBar = await mountStatusBar([], { inFlow: true });
+	const flowFooter = flowBar.container.querySelector(
+		'[data-testid="desktop-status-bar"]',
+	) as HTMLElement;
+	expect(flowFooter.className).not.toContain('fixed');
+	expect(flowFooter.className).toContain('w-full');
+	expect(flowFooter.className).toContain('shrink-0');
+	expect(flowFooter.className).toContain('border-t');
+	expect(flowFooter.className).toContain('h-[var(--statusbar-h)]');
+	flowBar.unmount();
+});
+
+test('renders subtle emerald Cloud dot or amber Local dot with tooltip', async () => {
+	const cloud = await mountStatusBar();
+	const cloudDot = cloud.container.querySelector(
+		'[data-testid="statusbar-mode-dot"]',
+	) as HTMLElement;
+	expect(cloudDot).not.toBeNull();
+	expect(cloudDot.className).toContain('bg-emerald-500');
+	expect(cloudDot.getAttribute('title')).toBe('Cloud');
+	cloud.unmount();
+
+	mockCurrentWorkspace = {
+		code: 'loc',
+		name: 'Local WS',
+		is_local: true,
+		path: '/tmp/local-ws',
+	};
+	const local = await mountStatusBar();
+	const localDot = local.container.querySelector(
+		'[data-testid="statusbar-mode-dot"]',
+	) as HTMLElement;
+	expect(localDot.className).toContain('bg-amber-500');
+	expect(localDot.getAttribute('title')).toBe('Local · /tmp/local-ws');
+	local.unmount();
 });

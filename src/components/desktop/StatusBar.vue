@@ -1,8 +1,22 @@
 <template>
 	<footer
-		class="statusbar-offset fixed right-0 bottom-0 z-30 flex h-[var(--statusbar-h)] items-center bg-sidebar text-xs text-muted-foreground"
+		data-testid="desktop-status-bar"
+		:class="
+			inFlow
+				? 'z-30 flex h-[var(--statusbar-h)] w-full shrink-0 items-center border-t border-border bg-sidebar text-xs text-muted-foreground'
+				: 'statusbar-offset fixed right-0 bottom-0 z-30 flex h-[var(--statusbar-h)] items-center bg-sidebar text-xs text-muted-foreground'
+		"
 	>
 		<div class="flex h-full min-w-0 items-center gap-1.5 px-3">
+			<span
+				data-testid="statusbar-mode-dot"
+				:class="[
+					'h-2 w-2 shrink-0 rounded-full',
+					isLocalMode ? 'bg-amber-500' : 'bg-emerald-500',
+				]"
+				:title="modeTooltip"
+				aria-hidden="true"
+			/>
 			<span
 				v-if="workspace?.is_local"
 				class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
@@ -214,7 +228,12 @@
 			RefreshCw,
 			Sparkles,
 		},
-		props: {},
+		props: {
+			inFlow: {
+				type: Boolean,
+				default: false,
+			},
+		},
 		setup() {
 			const isDesktop = isDesktopApp();
 			const { connectionState } = usePusher();
@@ -311,9 +330,25 @@
 						: 'bg-muted-foreground',
 			);
 
+			const localOnly = computed(() => store.getters.isLocalOnly === true);
+			const workspace = computed(() => store.getters.currentWorkspace);
+			const isLocalMode = computed(
+				() => localOnly.value || Boolean(workspace.value?.is_local),
+			);
+			const modeTooltip = computed(() => {
+				if (isLocalMode.value) {
+					return workspace.value?.path
+						? `${t('desktop.statusBar.local')} · ${workspace.value.path}`
+						: t('desktop.statusBar.local');
+				}
+				return t('desktop.statusBar.cloud');
+			});
+
 			return {
-				localOnly: computed(() => store.getters.isLocalOnly === true),
-				workspace: computed(() => store.getters.currentWorkspace),
+				localOnly,
+				workspace,
+				isLocalMode,
+				modeTooltip,
 				title: computed(() => store.state.metaTitle || ''),
 				aiPanelOpen: computed(() => store.state.aiPanelOpen),
 				aiEnabled: computed(() =>

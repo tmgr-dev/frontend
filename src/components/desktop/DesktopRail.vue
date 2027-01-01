@@ -3,7 +3,7 @@
 		ref="railEl"
 		data-testid="desktop-rail"
 		:aria-label="$t('desktop.rail.groupLabel')"
-		class="sticky top-0 z-20 flex h-svh shrink-0 flex-col gap-1 self-start border-r border-sidebar-border bg-sidebar px-1.5 pb-2 text-sidebar-foreground"
+		class="sticky top-0 z-20 flex h-full shrink-0 flex-col gap-1 self-start border-r border-sidebar-border bg-sidebar px-1.5 pb-2 text-sidebar-foreground"
 		:style="{ width: railWidthPx(collapsed) }"
 	>
 		<div

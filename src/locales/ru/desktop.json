@@ -152,6 +152,7 @@
 	},
 	"statusBar": {
 		"local": "Локально",
+		"cloud": "Облако",
 		"plugin": "{name} (плагин)",
 		"pluginTooltip": "{name} (плагин): {tooltip}",
 		"dnd": "Не беспокоить",

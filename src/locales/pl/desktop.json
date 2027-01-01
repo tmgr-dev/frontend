@@ -123,6 +123,7 @@
 	},
 	"statusBar": {
 		"local": "Lokalnie",
+		"cloud": "Chmura",
 		"plugin": "{name} (wtyczka)",
 		"pluginTooltip": "{name} (wtyczka): {tooltip}",
 		"dnd": "Nie przeszkadzać",

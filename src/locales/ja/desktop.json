@@ -123,6 +123,7 @@
 	},
 	"statusBar": {
 		"local": "ローカル",
+		"cloud": "クラウド",
 		"plugin": "{name}（プラグイン）",
 		"pluginTooltip": "{name}（プラグイン）: {tooltip}",
 		"dnd": "応答不可",

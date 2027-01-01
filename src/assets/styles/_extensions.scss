@@ -337,6 +337,16 @@ html.tauri-desktop main.app-canvas:has(.board-container) {
 	overflow: hidden;
 }
 
+html.tauri-desktop [data-desktop-shell] .group\/sidebar-wrapper {
+	min-height: 0;
+	height: 100%;
+}
+
+html.tauri-desktop [data-desktop-shell] main.app-canvas {
+	margin: var(--titlebar-h) var(--canvas-gap) 0 0;
+	height: calc(100% - var(--titlebar-h));
+}
+
 html.tauri-desktop .board-wrapper::after {
 	content: none;
 }

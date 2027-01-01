@@ -4,7 +4,12 @@
 	import ActiveTimersTop from '@/components/desktop/ActiveTimersTop.vue';
 	import WindowControls from '@/components/desktop/WindowControls.vue';
 	import type { TimerTask } from '@/utils/activeTimers';
-	import { hasNativeTitleBar, isDesktopApp } from '@/utils/desktop';
+	import { hotkeyHint, openCommandPalette } from '@/utils/commandPalette';
+	import {
+		desktopPlatform,
+		hasNativeTitleBar,
+		isDesktopApp,
+	} from '@/utils/desktop';
 
 	import SidebarCategoriesSection from '@/components/categories/SidebarCategoriesSection.vue';
 	import ActiveCursorAgents from '@/components/cursor/ActiveCursorAgents.vue';
@@ -67,7 +72,7 @@
 	import HelpMenu from '@/tours/ui/HelpMenu.vue';
 	import { pagesAvailable } from '@/utils/pagesTree';
 	import { useDebounceFn, useEventListener, useMediaQuery } from '@vueuse/core';
-	import { ArrowLeft, ArrowRight, Sparkles } from 'lucide-vue-next';
+	import { ArrowLeft, ArrowRight, Search, Sparkles } from 'lucide-vue-next';
 	import {
 		computed,
 		defineAsyncComponent,
@@ -104,6 +109,9 @@
 	const { isFeatureEnabled, showSurface } = useFeatureToggles();
 
 	const isDesktop = isDesktopApp();
+	const isMac = desktopPlatform() === 'macos';
+	const commandPaletteHint = hotkeyHint(isMac);
+	const commandPaletteShortcut = isMac ? 'Meta+K' : 'Control+K';
 	const navHistory = useNavHistory();
 	const { canBack, canForward } = navHistory;
 	const isLocalOnly = computed(() => store.getters.isLocalOnly === true);
@@ -380,10 +388,42 @@
 						</Breadcrumb>
 
 						<div
+							v-if="isDesktop"
+							id="shell-topbar-left"
+							data-tauri-drag-region
+							class="flex min-w-0 items-center gap-2"
+						></div>
+
+						<div
 							id="page-header-actions"
 							data-tauri-drag-region
 							class="ml-auto flex shrink-0 items-center justify-end gap-2"
 						></div>
+						<div
+							v-if="isDesktop"
+							id="shell-topbar-right"
+							data-tauri-drag-region
+							class="flex shrink-0 items-center justify-end gap-2"
+						></div>
+						<button
+							v-if="isDesktop"
+							type="button"
+							data-testid="shell-topbar-search"
+							:aria-label="$t('common.actions.search')"
+							:aria-keyshortcuts="commandPaletteShortcut"
+							:title="
+								$t('general.globalSearch.withHint', {
+									hint: commandPaletteHint,
+								})
+							"
+							class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border/70 bg-background/60 px-2 text-xs text-ink-subtle transition-colors hover:bg-surface-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+							@click="openCommandPalette"
+						>
+							<Search class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<kbd class="font-sans text-[11px] leading-none font-medium">{{
+								commandPaletteHint
+							}}</kbd>
+						</button>
 						<ActiveTimersTop v-if="isDesktop" :tasks="activeTasks" />
 						<div
 							data-tauri-drag-region

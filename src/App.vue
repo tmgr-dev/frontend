@@ -27,12 +27,41 @@
 		</div>
 
 		<div class="font-sans text-ink" :key="$store.state.appRerenderKey">
-			<div class="flex min-h-screen">
-				<DesktopRail v-if="isDesktop && $store.getters.canUseApp" />
-				<DockedScreenBar
-					v-if="isDesktop && $store.getters.canUseApp"
-					:tasks="shownActiveTasks"
-				/>
+			<ShellLayout v-if="isDesktop && $store.getters.canUseApp">
+				<template #rail>
+					<DesktopRail />
+				</template>
+				<template #docked>
+					<DockedScreenBar :tasks="shownActiveTasks" />
+				</template>
+				<CustomSidebar :active-tasks="shownActiveTasks">
+					<div
+						v-if="showAccountBootLoading"
+						role="status"
+						aria-live="polite"
+						class="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-ink-subtle"
+					>
+						<Loader2
+							class="h-6 w-6 animate-spin text-brand"
+							aria-hidden="true"
+						/>
+						<p class="text-sm font-medium">
+							{{ $t('common.states.loadingAccount') }}
+						</p>
+					</div>
+					<router-view v-else v-slot="{ Component, route }">
+						<SettingsLayout v-if="route.meta.settingsLayout">
+							<component :is="Component" :key="routeViewKey(route)" />
+						</SettingsLayout>
+						<component v-else :is="Component" :key="routeViewKey(route)" />
+					</router-view>
+				</CustomSidebar>
+				<template #statusbar>
+					<StatusBar in-flow />
+				</template>
+			</ShellLayout>
+
+			<div v-else class="flex min-h-screen">
 				<CustomSidebar :active-tasks="shownActiveTasks">
 					<div
 						v-if="showAccountBootLoading"
@@ -57,8 +86,10 @@
 				</CustomSidebar>
 			</div>
 
-			<StatusBar v-if="isDesktop && $store.getters.canUseApp" />
-			<ActiveTasks v-else :tasks="shownActiveTasks" />
+			<ActiveTasks
+				v-if="!(isDesktop && $store.getters.canUseApp)"
+				:tasks="shownActiveTasks"
+			/>
 			<DesktopTray
 				v-if="isDesktop && $store.getters.canUseApp"
 				:tasks="shownActiveTasks"
@@ -139,6 +170,7 @@
 	import DesktopTray from '@/components/desktop/DesktopTray.vue';
 	import DesktopUpdateCheck from '@/components/desktop/DesktopUpdateCheck.vue';
 	import DesktopWhatsNew from '@/components/desktop/DesktopWhatsNew.vue';
+	import ShellLayout from '@/components/desktop/ShellLayout.vue';
 	import StatusBar from '@/components/desktop/StatusBar.vue';
 	import WindowControls from '@/components/desktop/WindowControls.vue';
 	import Alert from '@/components/general/Alert.vue';
@@ -230,6 +262,7 @@
 			Alert,
 			CommandPalette,
 			WindowControls,
+			ShellLayout,
 			StatusBar,
 			SettingsLayout,
 			Loader2,

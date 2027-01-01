@@ -123,6 +123,7 @@
 	},
 	"statusBar": {
 		"local": "로컬",
+		"cloud": "클라우드",
 		"plugin": "{name} (플러그인)",
 		"pluginTooltip": "{name} (플러그인): {tooltip}",
 		"dnd": "방해 금지",

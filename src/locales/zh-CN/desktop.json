@@ -123,6 +123,7 @@
 	},
 	"statusBar": {
 		"local": "本地",
+		"cloud": "云端",
 		"plugin": "{name}（插件）",
 		"pluginTooltip": "{name}（插件）：{tooltip}",
 		"dnd": "勿扰",

@@ -123,6 +123,7 @@
 	},
 	"statusBar": {
 		"local": "Local",
+		"cloud": "Cloud",
 		"plugin": "{name} (plugin)",
 		"pluginTooltip": "{name} (plugin) : {tooltip}",
 		"dnd": "Ne pas déranger",
