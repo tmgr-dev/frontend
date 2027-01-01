@@ -593,6 +593,7 @@
 				unlistenOutbox: null as UnlistenFn | null,
 				unlistenDecisions: null as UnlistenFn | null,
 				unlistenClose: null as UnlistenFn | null,
+				isUnmounted: false,
 			};
 		},
 		computed: {
@@ -700,14 +701,20 @@
 			window.addEventListener('keydown', this.onKeydown);
 			window.addEventListener('click', this.onWindowClick);
 			try {
-				this.unlistenOutbox = await onOutboxChanged(() => {
+				const unlistenOutbox = await onOutboxChanged(() => {
 					void this.refresh();
 				});
+				if (this.isUnmounted) {
+					unlistenOutbox();
+					return;
+				}
+				this.unlistenOutbox = unlistenOutbox;
 			} catch {
 				// Ignore in non-Tauri test environments
 			}
+			if (this.isUnmounted) return;
 			try {
-				this.unlistenDecisions = await listen<{ count?: number }>(
+				const unlistenDecisions = await listen<{ count?: number }>(
 					'decisions://changed',
 					(event) => {
 						if (typeof event.payload?.count === 'number') {
@@ -715,9 +722,15 @@
 						}
 					},
 				);
+				if (this.isUnmounted) {
+					unlistenDecisions();
+					return;
+				}
+				this.unlistenDecisions = unlistenDecisions;
 			} catch {
 				// Ignore in non-Tauri test environments
 			}
+			if (this.isUnmounted) return;
 			if (this.embedded) {
 				this.topbarLeftReady =
 					typeof document !== 'undefined' &&
@@ -730,7 +743,7 @@
 			} else
 				try {
 					let allowClose = false;
-					this.unlistenClose = await getCurrentWindow().onCloseRequested(
+					const unlistenClose = await getCurrentWindow().onCloseRequested(
 						async (event) => {
 							if (allowClose) return;
 							event.preventDefault();
@@ -756,9 +769,15 @@
 							}
 						},
 					);
+					if (this.isUnmounted) {
+						unlistenClose();
+						return;
+					}
+					this.unlistenClose = unlistenClose;
 				} catch {
 					// Ignore in non-Tauri test environments
 				}
+			if (this.isUnmounted) return;
 			await this.refresh();
 			const tab = fallbackTab(lastPlace, (tab) =>
 				this.items.some((item) => item.state === tab),
@@ -770,6 +789,7 @@
 			await this.refreshDecisionsCount();
 		},
 		unmounted() {
+			this.isUnmounted = true;
 			window.removeEventListener('keydown', this.onKeydown);
 			window.removeEventListener('click', this.onWindowClick);
 			window.removeEventListener('pagehide', this.flushOnHide);
@@ -1126,7 +1146,18 @@
 				}
 			},
 			onKeydown(e: KeyboardEvent) {
-				if (this.isClosing) return;
+				if (this.isClosing || e.defaultPrevented) return;
+				if (this.embedded) {
+					const target = e.target as HTMLElement | null;
+					if (
+						target &&
+						target !== document.body &&
+						target !== document.documentElement &&
+						!target.closest('.ob-shell')
+					) {
+						return;
+					}
+				}
 				if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
 					if (this.current?.state === 'pending') {
 						e.preventDefault();
