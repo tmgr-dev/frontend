@@ -320,6 +320,16 @@
 						</template>
 					</div>
 				</nav>
+				<div
+					v-if="embedded"
+					class="ts-resize"
+					role="separator"
+					aria-orientation="vertical"
+					aria-label="Resize sidebar"
+					data-testid="terminal-sidebar-resize"
+					@pointerdown="startShellSidebarResize"
+					@dblclick="resetShellSidebarWidth"
+				/>
 				<div class="ts-term" :class="{ multi: isMulti }">
 					<LayoutView
 						v-if="activeTab"
@@ -564,6 +574,10 @@
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { terminalTitle } from '@/components/desktop/rail/activeScreen';
 	import { parseActiveScreen } from '@/components/desktop/rail/railState';
+	import {
+		resetShellSidebarWidth,
+		startShellSidebarResize,
+	} from '@/components/desktop/sidebarWidth';
 	import { isPttRelease, matchesPttHotkey } from '@/manager/stt/pttHotkey';
 	import { desktopPlatform, isDesktopApp, isMacLike } from '@/utils/desktop';
 	import { isEmbedded } from '@/utils/embedded';
@@ -585,20 +599,6 @@
 		type AiBackend,
 		type LlmProviderSummary,
 	} from './aiSettings';
-	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
-	import {
-		isWarpClearKey,
-		loadWarpInputFlag,
-		saveWarpInputFlag,
-		subscribeWarpInputFlag,
-	} from './warpInput';
-	import { createTitleSync, sendTerminalTitle } from './titleSync';
-	import {
-		createDictation,
-		loadPolishFlag,
-		savePolishFlag,
-		type DictationState,
-	} from './dictation';
 	import {
 		shellCaps,
 		shellCreate,
@@ -606,10 +606,17 @@
 		shellList,
 		shellMachines,
 	} from './api';
+	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
+	import {
+		createDictation,
+		loadPolishFlag,
+		savePolishFlag,
+		type DictationState,
+	} from './dictation';
 	import {
 		closeLeaf,
-		focusLeaf,
 		focusedLeaf,
+		focusLeaf,
 		leaves,
 		removeSession,
 		setSession,
@@ -619,8 +626,8 @@
 	} from './layout';
 	import LayoutView from './LayoutView.vue';
 	import {
-		groupMachines,
 		createListGuard,
+		groupMachines,
 		isAlreadyGoneError,
 		isLiveShell,
 		loadMachines,
@@ -649,12 +656,19 @@
 		type Tab,
 		type TabsState,
 	} from './tabsStore';
+	import { createTitleSync, sendTerminalTitle } from './titleSync';
 	import type {
 		ProgramRecord,
 		ShellCaps,
 		ShellMachine,
 		ShellSession,
 	} from './types';
+	import {
+		isWarpClearKey,
+		loadWarpInputFlag,
+		saveWarpInputFlag,
+		subscribeWarpInputFlag,
+	} from './warpInput';
 
 	const POLL_MS = 3000;
 	const FLASH_MS = 6000;
@@ -1381,6 +1395,8 @@
 				killConfirmed,
 				pick,
 				onSwitcherKey,
+				startShellSidebarResize,
+				resetShellSidebarWidth,
 			};
 		},
 	});

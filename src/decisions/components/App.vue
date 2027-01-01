@@ -4,7 +4,7 @@
 		:class="{ 'decisions-embedded': embedded, 'doom-mode': doomMode }"
 	>
 		<Teleport
-			v-if="embedded && topbarLeftReady && current"
+			v-if="embedded && !isDeactivated && topbarLeftReady && current"
 			to="#shell-topbar-left"
 		>
 			<div
@@ -40,7 +40,10 @@
 			</div>
 		</Teleport>
 
-		<Teleport v-if="embedded && topbarRightReady" to="#shell-topbar-right">
+		<Teleport
+			v-if="embedded && !isDeactivated && topbarRightReady"
+			to="#shell-topbar-right"
+		>
 			<button
 				type="button"
 				data-testid="embedded-screen-pop-out"
@@ -102,9 +105,9 @@
 				@bulk-still-relevant="bulkCheckStillRelevant"
 			/>
 			<ResizeHandle
-				:value="widths.queue"
-				:min="queueMin"
-				:max="widths.queueMax"
+				:value="embedded ? sharedSidebarWidth : widths.queue"
+				:min="embedded ? embeddedQueueMin : queueMin"
+				:max="embedded ? embeddedQueueMax : widths.queueMax"
 				:label="$t('decisions.layout.resizeQueue')"
 				@resize="resizeQueue"
 				@reset="resetColumn('queue')"
@@ -223,7 +226,7 @@
 				<div v-else class="empty">{{ $t('decisions.empty.loading') }}</div>
 			</main>
 		</div>
-		<footer class="statusbar">
+		<footer v-if="!embedded" class="statusbar">
 			<span>tmgr.dev</span><span>›</span>
 			<span style="color: var(--fg)">Decisions</span>
 			<span class="doom-sub">{{ $t(subtitle) }}</span>
@@ -262,6 +265,13 @@
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { pendingDecisionFocusId } from '@/components/desktop/rail/activeScreen';
 	import { dockedScreenTitle } from '@/components/desktop/rail/railState';
+	import {
+		MAX_SHELL_SIDEBAR_WIDTH,
+		MIN_SHELL_SIDEBAR_WIDTH,
+		resetShellSidebarWidth,
+		setShellSidebarWidth,
+		shellSidebarWidth,
+	} from '@/components/desktop/sidebarWidth';
 	import { onLocaleChange, t, te } from '@/i18n';
 	import { isEmbedded } from '@/utils/embedded';
 	import { readPlace, writePlace } from '@/utils/placeMemory';
@@ -484,9 +494,23 @@
 			};
 		},
 		computed: {
+			sharedSidebarWidth(): number {
+				return shellSidebarWidth.value;
+			},
+			embeddedQueueMin(): number {
+				return MIN_SHELL_SIDEBAR_WIDTH;
+			},
+			embeddedQueueMax(): number {
+				return Math.max(
+					MIN_SHELL_SIDEBAR_WIDTH,
+					Math.min(MAX_SHELL_SIDEBAR_WIDTH, this.widths.queueMax),
+				);
+			},
 			shellStyle(): Record<string, string> {
 				const style: Record<string, string> = {};
-				if (this.layout.queue) {
+				if (this.embedded) {
+					style['--queue-w'] = `${shellSidebarWidth.value}px`;
+				} else if (this.layout.queue) {
 					style['--queue-w'] = `${this.layout.queue}px`;
 				}
 				if (this.layout.right) {
@@ -788,6 +812,13 @@
 			},
 			resizeQueue(value: number) {
 				this.measure();
+				if (this.embedded) {
+					setShellSidebarWidth(
+						clampWidth(value, this.embeddedQueueMin, this.embeddedQueueMax),
+					);
+					this.$nextTick(this.measure);
+					return;
+				}
 				this.setColumn(
 					'queue',
 					clampWidth(value, QUEUE_MIN, this.widths.queueMax),
@@ -801,6 +832,11 @@
 				);
 			},
 			resetColumn(id: ColumnId) {
+				if (this.embedded && id === 'queue') {
+					resetShellSidebarWidth();
+					this.$nextTick(this.measure);
+					return;
+				}
 				this.setColumn(id, null);
 			},
 			isFinal,

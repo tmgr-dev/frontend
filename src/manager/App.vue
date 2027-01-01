@@ -690,6 +690,7 @@
 			@copy="copy"
 		/>
 		<StatusBar
+			v-if="!embedded"
 			:scope="$t('manager.statusbar.scope')"
 			:chat="activeTitle"
 			:live="live"
@@ -938,15 +939,26 @@
 
 <script lang="ts">
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
+	import {
+		resetShellSidebarWidth,
+		setShellSidebarWidth,
+		shellSidebarWidth,
+	} from '@/components/desktop/sidebarWidth';
+	import type { ManagerChatActionSnapshot } from '@/pluginSystem/host';
+	import { installManagerChatRelayClient } from '@/pluginSystem/managerChatRelay';
 	import { toAppLink } from '@/utils/appLinks';
 	import {
 		desktopPlatform,
 		desktopWindowLabel,
 		isDesktopApp,
 	} from '@/utils/desktop';
+	import {
+		sendToMainWindow,
+		TASK_WINDOW_CREATE_TASK,
+	} from '@/utils/taskWindowBridge';
 	import { computed, defineComponent, ref } from 'vue';
-	import { currentLocale } from '../i18n';
 	import { onDecisionsChanged } from '../decisions/api';
+	import { currentLocale } from '../i18n';
 	import {
 		decisionsFocusCard,
 		decisionsOpenForSession,
@@ -964,8 +976,13 @@
 		type StagedDraft,
 	} from './api';
 	import { extractDroppedFiles, hasDraggedFiles } from './attachmentChips';
+	import {
+		bindPopoutRooms,
+		openManagerChatWindow,
+		parsePopoutParams,
+		setChatWindowTitle,
+	} from './chatWindow';
 	import { attachFilesToStore } from './clipboard';
-	import { refreshDecisionCardIndex } from './decisionCardTitles';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
 	import ChatHeader from './components/ChatHeader.vue';
@@ -1021,8 +1038,15 @@
 	} from './components/viewHelpers';
 	import VoiceCallPanel from './components/VoiceCallPanel.vue';
 	import WelcomeState from './components/WelcomeState.vue';
+	import {
+		EXPLICIT_REPLY_FOCUS_OPTIONS,
+		focusComposerIfAllowed,
+		type ComposerFocusOptions,
+	} from './composerFocus';
+	import { refreshDecisionCardIndex } from './decisionCardTitles';
 	import { localSessionOf, localSessionRoomKey } from './decisionLinks';
-	import { resolveLatestSuccessorKey } from './handoff';
+	import { buildManagerStartCommand } from './delivery';
+	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import {
 		findMessageForCard,
 		normalizeFocusTarget,
@@ -1031,24 +1055,9 @@
 		type FocusRoomTarget,
 		type PendingFocusJump,
 	} from './focusJump';
-	import { buildManagerStartCommand } from './delivery';
-	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { useFollowersStore } from './followersStore';
 	import { copyText, renderBody } from './format';
-	import {
-		bindPopoutRooms,
-		openManagerChatWindow,
-		parsePopoutParams,
-		setChatWindowTitle,
-	} from './chatWindow';
-	import { focusComposerIfAllowed } from './composerFocus';
-	import {
-		EXPLICIT_REPLY_FOCUS_OPTIONS,
-		type ComposerFocusOptions,
-	} from './composerFocus';
-	import { quickRepliesStore } from './quickReplies';
-	import type { MessageSelection } from './quoteSelection';
-	import { handoffChain } from './handoff';
+	import { handoffChain, resolveLatestSuccessorKey } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import {
 		loadPinnedRooms,
@@ -1070,11 +1079,6 @@
 	} from './openInApp';
 	import { usePairingStore } from './pairingStore';
 	import {
-		resolveRoomQuota,
-		useProviderLimitsStore,
-		type ProviderQuotaSummary,
-	} from './providerLimits';
-	import {
 		composeWidths,
 		DEFAULT_WIDTH,
 		loadWidth,
@@ -1085,23 +1089,6 @@
 	} from './panelWidths';
 	import { permitGroups } from './permitCards';
 	import { usePermitPolicyStore } from './permitPolicyStore';
-	import { pollGroups, pollHidden } from './pollCards';
-	import {
-		canShowPty,
-		isPtyToggleShortcut,
-		ptyShortcutLabel,
-		type RoomViewMode,
-	} from './ptyView';
-	import { useRemotePolicyStore } from './remotePolicyStore';
-	import { bindManagerResync } from './resync';
-	import { createVoiceRoutine, readStoredToken } from './routinesClient';
-	import { infoTitle } from './sessionTitle';
-	import { installManagerChatRelayClient } from '@/pluginSystem/managerChatRelay';
-	import type { ManagerChatActionSnapshot } from '@/pluginSystem/host';
-	import {
-		sendToMainWindow,
-		TASK_WINDOW_CREATE_TASK,
-	} from '@/utils/taskWindowBridge';
 	import {
 		agentTargetRooms,
 		buildPluginTaskPrefill,
@@ -1109,6 +1096,24 @@
 		formatPluginDraftWithAiPrompt,
 		formatPluginSendToAgentDraft,
 	} from './pluginBridge';
+	import { pollGroups, pollHidden } from './pollCards';
+	import {
+		resolveRoomQuota,
+		useProviderLimitsStore,
+		type ProviderQuotaSummary,
+	} from './providerLimits';
+	import {
+		canShowPty,
+		isPtyToggleShortcut,
+		ptyShortcutLabel,
+		type RoomViewMode,
+	} from './ptyView';
+	import { quickRepliesStore } from './quickReplies';
+	import type { MessageSelection } from './quoteSelection';
+	import { useRemotePolicyStore } from './remotePolicyStore';
+	import { bindManagerResync } from './resync';
+	import { createVoiceRoutine, readStoredToken } from './routinesClient';
+	import { infoTitle } from './sessionTitle';
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
 	import { isPttRelease, matchesPttHotkey } from './stt/pttHotkey';
@@ -1298,7 +1303,11 @@
 				return unseenResetAt(this.trust.trust?.alerts ?? [], this.resetSeen);
 			},
 			widths(): { left: number; right: number } {
-				return composeWidths(this.wantLeft, this.wantRight, this.viewport);
+				return composeWidths(
+					this.embedded ? shellSidebarWidth.value : this.wantLeft,
+					this.wantRight,
+					this.viewport,
+				);
 			},
 			leftW(): number {
 				return this.widths.left;
@@ -1620,7 +1629,7 @@
 				sidebarPttHolding: false,
 				chatDragDepth: 0,
 				chatDragOver: false,
-				wantLeft: loadWidth('left'),
+				wantLeft: this.embedded ? shellSidebarWidth.value : loadWidth('left'),
 				wantRight: loadWidth('right'),
 				viewport: window.innerWidth,
 				unlistenResync: null as (() => void) | null,
@@ -2250,21 +2259,30 @@
 				e.preventDefault();
 				const el = e.currentTarget as HTMLElement;
 				el.setPointerCapture?.(e.pointerId);
+				const startX = e.clientX;
+				const startW = side === 'left' ? this.leftW : this.rightW;
 				const move = (ev: PointerEvent) => {
 					if (ev.buttons === 0) return;
-					const x =
-						side === 'left' ? ev.clientX : window.innerWidth - ev.clientX;
-					if (side === 'left') this.wantLeft = x;
-					else this.wantRight = x;
+					const delta = ev.clientX - startX;
+					if (side === 'left') {
+						const next = startW + delta;
+						this.wantLeft = this.embedded ? setShellSidebarWidth(next) : next;
+					} else {
+						this.wantRight = startW - delta;
+					}
 				};
 				const up = () => {
 					el.removeEventListener('pointermove', move);
 					el.removeEventListener('pointerup', up);
 					el.removeEventListener('pointercancel', up);
 					el.removeEventListener('lostpointercapture', up);
-					this.wantLeft = this.leftW;
-					this.wantRight = this.rightW;
-					saveWidth(side, side === 'left' ? this.leftW : this.rightW);
+					if (side === 'left' && this.embedded) {
+						this.wantLeft = setShellSidebarWidth(this.leftW);
+					} else {
+						this.wantLeft = this.leftW;
+						this.wantRight = this.rightW;
+						saveWidth(side, side === 'left' ? this.leftW : this.rightW);
+					}
 				};
 				el.addEventListener('pointermove', move);
 				el.addEventListener('pointerup', up);
@@ -2272,8 +2290,15 @@
 				el.addEventListener('lostpointercapture', up);
 			},
 			resetWidth(side: PanelSide) {
-				if (side === 'left') this.wantLeft = DEFAULT_WIDTH.left;
-				else this.wantRight = DEFAULT_WIDTH.right;
+				if (side === 'left') {
+					if (this.embedded) {
+						this.wantLeft = resetShellSidebarWidth();
+						return;
+					}
+					this.wantLeft = DEFAULT_WIDTH.left;
+				} else {
+					this.wantRight = DEFAULT_WIDTH.right;
+				}
 				saveWidth(side, DEFAULT_WIDTH[side]);
 			},
 			scheduleComposerFocus(options?: ComposerFocusOptions) {

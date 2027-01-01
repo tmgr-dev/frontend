@@ -31,7 +31,6 @@
 	import {
 		dockedScreenTitle,
 		isEmbeddedMainScreen,
-		SCREEN_SIDEBAR_WIDTH,
 		screenForRoute,
 	} from '@/components/desktop/rail/railState';
 	import RightContextDrawer from '@/components/desktop/RightContextDrawer.vue';
@@ -41,6 +40,11 @@
 		rightDrawerShortcutHint,
 		toggleRightDrawer,
 	} from '@/components/desktop/rightDrawerState';
+	import {
+		applyShellSidebarWidthCssVar,
+		resetShellSidebarWidth,
+		startShellSidebarResize,
+	} from '@/components/desktop/sidebarWidth';
 	import Confirm from '@/components/general/Confirm.vue';
 	import EmailVerifyBanner from '@/components/general/EmailVerifyBanner.vue';
 	import GlobalSearch from '@/components/general/GlobalSearch.vue';
@@ -253,6 +257,7 @@
 	let stopRightDrawerHotkey: (() => void) | null = null;
 	onMounted(() => {
 		if (isDesktop) {
+			applyShellSidebarWidthCssVar();
 			stopRightDrawerHotkey = installRightDrawerHotkey(isMac);
 		}
 	});
@@ -268,7 +273,9 @@
 </script>
 
 <template>
-	<SidebarProvider :width="isDesktop ? SCREEN_SIDEBAR_WIDTH : undefined">
+	<SidebarProvider
+		:width="isDesktop ? 'var(--shell-sidebar-w, 300px)' : undefined"
+	>
 		<SidebarMobileCloser>
 			<Sidebar
 				:collapsible="isDesktop ? 'offcanvas' : 'icon'"
@@ -277,6 +284,16 @@
 				data-tour="nav.sidebar"
 			>
 				<DesktopScreenSidebar v-if="isDesktop" :hidden="hideScreenList" />
+				<div
+					v-if="isDesktop && !hideScreenList"
+					role="separator"
+					aria-orientation="vertical"
+					aria-label="Resize sidebar"
+					data-testid="desktop-sidebar-resize"
+					class="absolute top-0 right-0 bottom-0 z-20 w-1 cursor-col-resize touch-none transition-colors hover:bg-brand/40 active:bg-brand/60"
+					@pointerdown="startShellSidebarResize"
+					@dblclick="resetShellSidebarWidth()"
+				/>
 				<SidebarHeader v-if="!isDesktop">
 					<AsyncContent
 						:pending="sidebarPending"
@@ -330,7 +347,7 @@
 						<UserMenu />
 					</SidebarMenu>
 				</SidebarFooter>
-				<SidebarRail />
+				<SidebarRail v-if="!isDesktop" />
 			</Sidebar>
 
 			<SidebarInset

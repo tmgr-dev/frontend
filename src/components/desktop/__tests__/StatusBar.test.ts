@@ -5,6 +5,12 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
 import { createApp, nextTick, ref } from 'vue';
+import {
+	activeScreen,
+	pendingDecisions,
+	pendingOutbox,
+	terminalTitle,
+} from '../rail/activeScreen';
 
 let mockIsDesktop = true;
 const mockGetVersion = jest.fn();
@@ -45,6 +51,7 @@ jest.mock('@/router', () => ({
 	default: {},
 }));
 
+let mockMetaTitle = '';
 let mockIsLocalOnly = false;
 let mockCurrentWorkspace: {
 	code: string;
@@ -56,7 +63,12 @@ let mockCurrentWorkspace: {
 jest.mock('@/store', () => ({
 	__esModule: true,
 	default: {
-		state: { metaTitle: '', aiPanelOpen: false },
+		state: {
+			get metaTitle() {
+				return mockMetaTitle;
+			},
+			aiPanelOpen: false,
+		},
 		getters: {
 			get isLocalOnly() {
 				return mockIsLocalOnly;
@@ -190,8 +202,13 @@ const deferred = <T>() => {
 beforeEach(async () => {
 	jest.useFakeTimers();
 	mockIsDesktop = true;
+	mockMetaTitle = '';
 	mockIsLocalOnly = false;
 	mockCurrentWorkspace = null;
+	activeScreen.value = null;
+	pendingDecisions.value = 0;
+	pendingOutbox.value = 0;
+	terminalTitle.value = '';
 	mockGetVersion.mockReset();
 	mockGetVersion.mockResolvedValue('0.9.242');
 	mockCheckForUpdateManually.mockReset();
@@ -427,4 +444,34 @@ test('renders subtle emerald Cloud dot or amber Local dot with tooltip', async (
 	expect(localDot.className).toContain('bg-amber-500');
 	expect(localDot.getAttribute('title')).toBe('Local · /tmp/local-ws');
 	local.unmount();
+});
+
+test('shows active embedded screen title in breadcrumb instead of underlying route title', async () => {
+	mockCurrentWorkspace = { code: 'ws', name: "Owner's workspace" };
+	mockMetaTitle = 'Pages';
+	activeScreen.value = 'manager';
+
+	const bar = await mountStatusBar();
+	expect(bar.container.textContent).toContain('Manager');
+	expect(bar.container.textContent).not.toContain('Pages');
+
+	pendingDecisions.value = 2;
+	activeScreen.value = 'decisions';
+	await nextTick();
+	expect(bar.container.textContent).toContain('Decisions (2 pending)');
+
+	pendingOutbox.value = 1;
+	activeScreen.value = 'outbox';
+	await nextTick();
+	expect(bar.container.textContent).toContain('Outbox (1)');
+
+	terminalTitle.value = 'zsh';
+	activeScreen.value = 'terminal';
+	await nextTick();
+	expect(bar.container.textContent).toContain('Terminal · zsh');
+
+	activeScreen.value = null;
+	await nextTick();
+	expect(bar.container.textContent).toContain('Pages');
+	bar.unmount();
 });

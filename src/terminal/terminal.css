@@ -296,6 +296,27 @@ html.embedded .tm-titlebar {
 	background: var(--tm-sunken);
 }
 
+.ts.ts-embedded .ts-list {
+	width: var(--shell-sidebar-w, 300px);
+}
+
+.ts-resize {
+	width: 4px;
+	margin-left: -2px;
+	margin-right: -2px;
+	position: relative;
+	z-index: 5;
+	flex: none;
+	cursor: col-resize;
+	touch-action: none;
+	transition: background 0.15s ease;
+}
+
+.ts-resize:hover,
+.ts-resize:active {
+	background: color-mix(in srgb, var(--tm-blue) 45%, transparent);
+}
+
 .mh {
 	display: flex;
 	align-items: center;
