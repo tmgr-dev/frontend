@@ -462,6 +462,7 @@
 				toast: { on: false, error: false, text: '' },
 				toastTimer: 0 as number,
 				unlisten: null as null | (() => void),
+				isUnmounted: false,
 				stopLocale: null as null | (() => void),
 				refreshing: false,
 				refreshAgain: false,
@@ -690,10 +691,16 @@
 				if (ticks % 4 === 0) void this.refresh();
 			}, 15000);
 			try {
-				this.unlisten = await onDecisionsChanged(() => void this.refresh());
+				const unlisten = await onDecisionsChanged(() => void this.refresh());
+				if (this.isUnmounted) {
+					unlisten();
+					return;
+				}
+				this.unlisten = unlisten;
 			} catch {
 				this.unlisten = null;
 			}
+			if (this.isUnmounted) return;
 			this.focusId = this.embedded
 				? pendingDecisionFocusId.value
 				: focusIdFromSearch(window.location.search);
@@ -709,17 +716,24 @@
 					Boolean(document.getElementById('shell-topbar-right'));
 			} else {
 				try {
-					this.unlistenFocus = await onDecisionsFocus((payload) => {
+					const unlistenFocus = await onDecisionsFocus((payload) => {
 						this.focusId = focusIdFromPayload(payload);
 						void this.refresh();
 					});
+					if (this.isUnmounted) {
+						unlistenFocus();
+						return;
+					}
+					this.unlistenFocus = unlistenFocus;
 				} catch {
 					this.unlistenFocus = null;
 				}
 			}
+			if (this.isUnmounted) return;
 			await this.refresh();
 		},
 		beforeUnmount() {
+			this.isUnmounted = true;
 			window.removeEventListener('keydown', this.onKeydown);
 			window.removeEventListener('resize', this.measure);
 			window.clearTimeout(this.toastTimer);
