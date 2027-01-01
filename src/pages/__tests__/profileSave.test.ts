@@ -3,12 +3,21 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
 
-import { updateUser } from '@/actions/tmgr/user';
+import { bindUserEmail, updateUser } from '@/actions/tmgr/user';
 import { toast } from '@/components/ui/toast';
 import { t } from '@/i18n';
 
 jest.mock('@/actions/tmgr/user', () => ({
+	bindUserEmail: jest.fn(),
 	getUser: jest.fn(),
+	hasPlaceholderEmail: (user?: {
+		has_placeholder_email?: boolean;
+		email?: string | null;
+	}) =>
+		Boolean(
+			user?.has_placeholder_email ||
+			user?.email?.endsWith('.placeholder.email'),
+		),
 	updateUser: jest.fn(),
 }));
 jest.mock('@/actions/tmgr/avatars', () => ({}));
@@ -61,6 +70,13 @@ const instance = (user: Record<string, unknown> = {}) => {
 		tokensRevokedNotice: '',
 	};
 	vm.user = { name: 'A', ...user };
+	for (const [name, fn] of Object.entries(options.computed ?? {})) {
+		if (name in vm) continue;
+		Object.defineProperty(vm, name, {
+			get: () => (fn as Function).call(vm),
+			enumerable: true,
+		});
+	}
 	for (const [name, fn] of Object.entries(options.methods))
 		vm[name] = (fn as Function).bind(vm);
 	return vm;
@@ -171,21 +187,21 @@ describe('sign out of other devices checkbox', () => {
 	});
 });
 
-describe('social account set-password mode', () => {
-	const findByTestId = (node: any, testId: string): any => {
-		if (
-			node.props?.some(
-				(p: any) => p.name === 'data-testid' && p.value?.content === testId,
-			)
+const findByTestId = (node: any, testId: string): any => {
+	if (
+		node.props?.some(
+			(p: any) => p.name === 'data-testid' && p.value?.content === testId,
 		)
-			return node;
-		for (const child of node.children ?? []) {
-			const found = findByTestId(child, testId);
-			if (found) return found;
-		}
-		return undefined;
-	};
+	)
+		return node;
+	for (const child of node.children ?? []) {
+		const found = findByTestId(child, testId);
+		if (found) return found;
+	}
+	return undefined;
+};
 
+describe('social account set-password mode', () => {
 	test('hides current_password field when isSettingPassword is true', () => {
 		const field = findByTestId(
 			descriptor.template!.ast,
@@ -223,5 +239,89 @@ describe('social account set-password mode', () => {
 			title: t('settingsPages.profile.passwordSet'),
 			description: '',
 		});
+	});
+});
+
+describe('placeholder email binding UI', () => {
+	test('renders bind-email section only for placeholder email users', () => {
+		const section = findByTestId(
+			descriptor.template!.ast,
+			'bind-email-section',
+		);
+		expect(section).toBeDefined();
+		const vIf = section.props.find((p: any) => p.type === 7 && p.name === 'if');
+		expect(vIf?.exp?.content).toBe('isPlaceholderEmail');
+	});
+
+	test('detects placeholder email via flag or domain suffix', () => {
+		expect(instance({ has_placeholder_email: true }).isPlaceholderEmail).toBe(
+			true,
+		);
+		expect(
+			instance({ email: '12345@telegram.placeholder.email' })
+				.isPlaceholderEmail,
+		).toBe(true);
+		expect(
+			instance({ has_placeholder_email: false, email: 'real@example.com' })
+				.isPlaceholderEmail,
+		).toBe(false);
+	});
+
+	test('sends confirmation link and shows banner state and toast', async () => {
+		(bindUserEmail as jest.Mock).mockResolvedValueOnce({
+			pending_email: 'real@example.com',
+			sent: true,
+		});
+		const vm = instance({
+			has_placeholder_email: true,
+			email: '12345@telegram.placeholder.email',
+		});
+		vm.bindEmailInput = ' real@example.com ';
+
+		await vm.sendBindEmail();
+
+		expect(bindUserEmail).toHaveBeenCalledWith('real@example.com');
+		expect(vm.bindEmailSentTo).toBe('real@example.com');
+		expect(vm.bindEmailError).toBeNull();
+		expect(vm.bindEmailSending).toBe(false);
+		expect(toast).toHaveBeenCalledWith({
+			title: t('settingsPages.profile.bindEmailSentTitle'),
+			description: t('settingsPages.profile.bindEmailSent', {
+				email: 'real@example.com',
+			}),
+		});
+	});
+
+	test.each([
+		['email_taken', 'settingsPages.profile.bindEmailErrors.email_taken'],
+		['invalid_email', 'settingsPages.profile.bindEmailErrors.invalid_email'],
+		['reserved_email', 'settingsPages.profile.bindEmailErrors.reserved_email'],
+		[
+			'email_already_bound',
+			'settingsPages.profile.bindEmailErrors.email_already_bound',
+		],
+	])('maps %s error to localized message', async (errorCode, key) => {
+		(bindUserEmail as jest.Mock).mockRejectedValueOnce({
+			response: { status: 422, data: { error: errorCode } },
+		});
+		const vm = instance({ has_placeholder_email: true });
+		vm.bindEmailInput = 'taken@example.com';
+
+		await vm.sendBindEmail();
+
+		expect(vm.bindEmailError).toBe(t(key));
+		expect(vm.bindEmailSending).toBe(false);
+	});
+
+	test('rejects empty email without calling the API', async () => {
+		const vm = instance({ has_placeholder_email: true });
+		vm.bindEmailInput = '   ';
+
+		await vm.sendBindEmail();
+
+		expect(bindUserEmail).not.toHaveBeenCalled();
+		expect(vm.bindEmailError).toBe(
+			t('settingsPages.profile.bindEmailErrors.invalid_email'),
+		);
 	});
 });

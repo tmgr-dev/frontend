@@ -22,6 +22,7 @@ export const userLoadError = ref<string | null>(null);
 export interface User {
 	has_avatar?: boolean;
 	has_password?: boolean;
+	has_placeholder_email?: boolean;
 	id: number;
 	email: string;
 	role: number;
@@ -31,6 +32,43 @@ export interface User {
 	desktop_app_seen_at?: string | null;
 	settings: FormSetting[];
 }
+
+export interface BindEmailResult {
+	pending_email: string;
+	sent: boolean;
+}
+
+export interface ConfirmBindEmailResult {
+	email: string;
+	verified: boolean;
+}
+
+export const hasPlaceholderEmail = (
+	user?: { has_placeholder_email?: boolean; email?: string | null } | null,
+): boolean =>
+	Boolean(
+		user?.has_placeholder_email || user?.email?.endsWith('.placeholder.email'),
+	);
+
+export const bindUserEmail = async (
+	email: string,
+): Promise<BindEmailResult> => {
+	const {
+		data: { data },
+	} = await $axios.post('user/email/bind', { email });
+
+	return data;
+};
+
+export const confirmBindEmail = async (
+	token: string,
+): Promise<ConfirmBindEmailResult> => {
+	const {
+		data: { data },
+	} = await $axios.post('auth/email/bind/confirm', { token });
+
+	return data;
+};
 
 export const getUser = async () => {
 	const sessionGeneration = store.state.sessionGeneration;

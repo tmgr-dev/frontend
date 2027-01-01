@@ -11,7 +11,11 @@
 				{{ $t('auth.verifyEmail.verifying') }}
 			</p>
 			<p v-else-if="verify.state.value === 'success'">
-				{{ $t('auth.verifyEmail.success') }}
+				{{
+					isBindMode
+						? $t('auth.verifyEmail.bindSuccess')
+						: $t('auth.verifyEmail.success')
+				}}
 			</p>
 			<p v-else-if="verify.state.value === 'already_verified'">
 				{{ $t('auth.verifyEmail.alreadyVerified') }}
@@ -29,7 +33,8 @@
 
 			<template
 				v-if="
-					verify.state.value === 'expired' || verify.state.value === 'invalid'
+					!isBindMode &&
+					(verify.state.value === 'expired' || verify.state.value === 'invalid')
 				"
 			>
 				<Button
@@ -92,12 +97,12 @@
 		resendVerificationEmail,
 		verifyEmail,
 	} from '@/actions/tmgr/emailVerification';
-	import { getUser } from '@/actions/tmgr/user';
+	import { confirmBindEmail, getUser } from '@/actions/tmgr/user';
 	import AuthLayout from '@/components/auth/AuthLayout.vue';
 	import { Button } from '@/components/ui/button';
 	import { setDocumentTitle } from '@/composable/useDocumentTitle';
-	import { t } from '@/i18n';
 	import { createVerifyEmail } from '@/composable/useEmailVerification';
+	import { t } from '@/i18n';
 	import store from '@/store';
 	import {
 		retryAfterLabel,
@@ -110,11 +115,19 @@
 	const route = useRoute();
 	const router = useRouter();
 	const token = String(route.query.token ?? '');
+	const isBindMode = route.query.mode === 'bind';
 
 	const machine = createVerifyEmail({
-		verify: verifyEmail,
+		verify: isBindMode
+			? async (rawToken: string) => {
+					await confirmBindEmail(rawToken);
+					return { status: 'verified' };
+				}
+			: verifyEmail,
 		resend: resendVerificationEmail,
-		refreshUser: getUser,
+		refreshUser: isBindMode
+			? () => (store.getters.isLoggedIn ? getUser() : Promise.resolve())
+			: getUser,
 	});
 	const pendingInvitation = localStorage.getItem('workspace.invitation');
 	const continueTo = pendingInvitation
@@ -125,7 +138,9 @@
 
 	const titleKeys: Record<string, string> = {
 		verifying: 'auth.verifyEmail.titles.verifying',
-		success: 'auth.verifyEmail.titles.success',
+		success: isBindMode
+			? 'auth.verifyEmail.titles.bindSuccess'
+			: 'auth.verifyEmail.titles.success',
 		already_verified: 'auth.verifyEmail.titles.already_verified',
 		expired: 'auth.common.titles.linkExpired',
 		invalid: 'auth.common.titles.invalidLink',

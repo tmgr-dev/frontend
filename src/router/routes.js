@@ -182,6 +182,16 @@ const routes = [
 		},
 	},
 	{
+		path: '/verify-email',
+		component: () => import('@/pages/auth/VerifyEmail.vue'),
+		name: 'VerifyEmailLink',
+		meta: {
+			allowedGuests: true,
+			notOnlyForLoggedUsers: true,
+			transitionName: 'fade-fast',
+		},
+	},
+	{
 		path: '/device',
 		component: () => import('@/pages/auth/DeviceLogin.vue'),
 		name: 'DeviceLogin',

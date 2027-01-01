@@ -230,3 +230,36 @@ describe('workspace invitation link', () => {
 		expect(next).toHaveBeenCalledWith();
 	});
 });
+
+describe('verify-email bind link', () => {
+	const verifyMeta = () => {
+		const source = readFileSync(require.resolve('../routes.js'), 'utf8');
+		const block = source.match(
+			/path: '\/verify-email',[\s\S]*?meta: \{([\s\S]*?)\},/,
+		);
+		return {
+			allowedGuests: /allowedGuests: true/.test(block?.[1] ?? ''),
+			notOnlyForLoggedUsers: /notOnlyForLoggedUsers: true/.test(
+				block?.[1] ?? '',
+			),
+		};
+	};
+
+	it.each([
+		['a guest', localStore({ canUseApp: false, accountMode: 'none' })],
+		[
+			'a signed-in user',
+			localStore({ isLoggedIn: true, accountMode: 'cloud' }),
+		],
+	])('opens /verify-email for %s', async (_label, store) => {
+		const next = jest.fn();
+
+		await loadGuard(store, false)(
+			route('VerifyEmailLink', '/verify-email', verifyMeta()),
+			{},
+			next,
+		);
+
+		expect(next).toHaveBeenCalledWith();
+	});
+});

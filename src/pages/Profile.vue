@@ -111,7 +111,67 @@
 							{{ errors.name[0] }}
 						</p>
 					</div>
-					<div v-if="user.email" class="flex flex-col gap-1.5">
+					<div
+						v-if="isPlaceholderEmail"
+						class="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4"
+						data-testid="bind-email-section"
+					>
+						<div class="flex flex-col gap-1">
+							<Label for="profile-bind-email">{{
+								$t('settingsPages.profile.bindEmailTitle')
+							}}</Label>
+							<p class="text-xs text-ink-subtle">
+								{{ $t('settingsPages.profile.bindEmailDescription') }}
+							</p>
+						</div>
+						<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+							<Input
+								id="profile-bind-email"
+								v-model="bindEmailInput"
+								type="email"
+								autocomplete="email"
+								:placeholder="$t('settingsPages.profile.bindEmailPlaceholder')"
+								:disabled="bindEmailSending"
+								data-testid="bind-email-input"
+								@keyup.enter="sendBindEmail"
+							/>
+							<Button
+								type="button"
+								variant="outline"
+								class="shrink-0"
+								:disabled="bindEmailSending"
+								data-testid="bind-email-submit"
+								@click="sendBindEmail"
+							>
+								{{
+									bindEmailSending
+										? $t('settingsPages.profile.bindEmailSending')
+										: $t('settingsPages.profile.bindEmailSubmit')
+								}}
+							</Button>
+						</div>
+						<p
+							v-if="bindEmailSentTo"
+							role="status"
+							class="text-xs text-ink"
+							data-testid="bind-email-sent"
+						>
+							{{
+								$t('settingsPages.profile.bindEmailSent', {
+									email: bindEmailSentTo,
+								})
+							}}
+						</p>
+						<p
+							v-if="bindEmailError"
+							role="alert"
+							class="text-xs text-destructive"
+							data-testid="bind-email-error"
+						>
+							{{ bindEmailError }}
+						</p>
+					</div>
+					<div v-else-if="user.email" class="flex flex-col gap-1.5">
 						<Label for="profile-email">{{
 							$t('settingsPages.profile.email')
 						}}</Label>
@@ -271,7 +331,12 @@
 	} from '@/actions/tmgr/avatars';
 	import { presignUpload, putToStorage } from '@/actions/tmgr/files';
 	import { revokeAllMyPersonaTokens } from '@/actions/tmgr/personas';
-	import { getUser, updateUser } from '@/actions/tmgr/user';
+	import {
+		bindUserEmail,
+		getUser,
+		hasPlaceholderEmail,
+		updateUser,
+	} from '@/actions/tmgr/user';
 	import SignedInDevices from '@/components/devices/SignedInDevices.vue';
 	import UserAvatar from '@/components/general/UserAvatar.vue';
 	import PageContainer from '@/components/layouts/PageContainer.vue';
@@ -326,6 +391,10 @@
 			profileDisposed: false,
 			logoutOtherSessions: true,
 			tokensRevoked: false,
+			bindEmailInput: '',
+			bindEmailSending: false,
+			bindEmailSentTo: null,
+			bindEmailError: null,
 			// Bumped after an upload so the avatar re-reads its link instead of the cached one.
 			avatarKey: 0,
 		}),
@@ -344,6 +413,9 @@
 				return this.user.has_password === false;
 			},
 			tokensRevokedNotice: () => t('settingsPages.profile.tokensRevokedNotice'),
+			isPlaceholderEmail() {
+				return hasPlaceholderEmail(this.user);
+			},
 		},
 		methods: {
 			async loadUserProfile() {
@@ -471,6 +543,54 @@
 						});
 				} finally {
 					this.saving = false;
+				}
+			},
+			async sendBindEmail() {
+				const email = String(this.bindEmailInput ?? '').trim();
+				if (!email) {
+					this.bindEmailError = t(
+						'settingsPages.profile.bindEmailErrors.invalid_email',
+					);
+					return;
+				}
+				this.bindEmailSending = true;
+				this.bindEmailError = null;
+				try {
+					const result = await bindUserEmail(email);
+					const sentEmail = result?.pending_email || email;
+					this.bindEmailSentTo = sentEmail;
+					toast({
+						title: t('settingsPages.profile.bindEmailSentTitle'),
+						description: t('settingsPages.profile.bindEmailSent', {
+							email: sentEmail,
+						}),
+					});
+				} catch (error) {
+					const data = error.response?.data;
+					const code = data?.error;
+					if (code === 'email_taken') {
+						this.bindEmailError = t(
+							'settingsPages.profile.bindEmailErrors.email_taken',
+						);
+					} else if (code === 'invalid_email') {
+						this.bindEmailError = t(
+							'settingsPages.profile.bindEmailErrors.invalid_email',
+						);
+					} else if (code === 'reserved_email') {
+						this.bindEmailError = t(
+							'settingsPages.profile.bindEmailErrors.reserved_email',
+						);
+					} else if (code === 'email_already_bound') {
+						this.bindEmailError = t(
+							'settingsPages.profile.bindEmailErrors.email_already_bound',
+						);
+					} else {
+						this.bindEmailError =
+							data?.message ||
+							t('settingsPages.profile.bindEmailErrors.generic');
+					}
+				} finally {
+					this.bindEmailSending = false;
 				}
 			},
 			async revokeAllPersonaTokens() {
