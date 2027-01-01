@@ -505,8 +505,8 @@ describe('Manager App.vue auto-focus wiring', () => {
 	const appSource = readFileSync(join(__dirname, '..', 'App.vue'), 'utf8');
 
 	it('wires focusComposerIfAllowed across window focus, visibilitychange, Tauri focus, room change, and PTY toggle', () => {
-		expect(appSource).toContain(
-			"import { focusComposerIfAllowed } from './composerFocus';",
+		expect(appSource).toMatch(
+			/import\s*\{[\s\S]*?focusComposerIfAllowed[\s\S]*?\}\s*from\s*'\.\/composerFocus';/,
 		);
 		expect(appSource).toContain('scheduleComposerFocus()');
 		expect(appSource).toContain('onFocusChanged');
