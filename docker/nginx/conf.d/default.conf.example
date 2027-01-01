@@ -71,6 +71,23 @@ server {
     }
     location = /pair.html { return 404; }
 
+    location = /u/script.js {
+        resolver kube-dns.kube-system.svc.cluster.local valid=30s;
+        set $umami_upstream http://umami.applications.svc.cluster.local:3000;
+        proxy_pass $umami_upstream/script.js;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location = /u/api/send {
+        resolver kube-dns.kube-system.svc.cluster.local valid=30s;
+        set $umami_upstream http://umami.applications.svc.cluster.local:3000;
+        proxy_pass $umami_upstream/api/send;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header User-Agent $http_user_agent;
+    }
+
     location / {
         try_files $uri $uri/ /index.html;
     }
