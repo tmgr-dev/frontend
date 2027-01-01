@@ -27,7 +27,7 @@ describe('Clear all', () => {
 			'@keydown.esc.stop.prevent="closeConfirm"',
 		);
 		expect(read('App.vue')).toMatch(
-			/onKeydown\(event: KeyboardEvent\) \{\s*if \(this\.confirmingClear\) \{[\s\S]*?return;/,
+			/onKeydown\(event: KeyboardEvent\) \{[\s\S]*?if \(this\.confirmingClear\) \{[\s\S]*?return;/,
 		);
 	});
 

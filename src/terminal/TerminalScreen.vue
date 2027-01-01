@@ -1196,7 +1196,7 @@
 				const key = event.key.toLowerCase();
 				let handled = true;
 				if (key === 't' && !event.shiftKey) openDialog();
-				else if (key === 'k' && !event.shiftKey) {
+				else if (!props.embedded && key === 'k' && !event.shiftKey) {
 					const tab = activeTab.value;
 					const opened = tab ? openAiCommandInPane(tab.layout.focus) : false;
 					if (!opened) openSwitcher();
@@ -1213,7 +1213,8 @@
 			};
 
 			const poll = () => {
-				if (document.visibilityState === 'visible') void refresh();
+				if (isActive.value && document.visibilityState === 'visible')
+					void refresh();
 			};
 
 			watch(isActive, (now) => {
