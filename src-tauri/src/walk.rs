@@ -134,7 +134,8 @@ fn force_off<R: Runtime>(app: &AppHandle<R>, event: &str, payload: serde_json::V
   }
   crate::tray::set_walk_look(app, false);
   log::info!("[walk] forced off: {event} {payload}");
-  let _ = app.emit_to(crate::manager::LABEL, event, payload);
+  let _ = app.emit_to(crate::manager::LABEL, event, payload.clone());
+  let _ = app.emit_to("main", event, payload);
 }
 
 pub fn on_manager_destroyed<R: Runtime>(app: &AppHandle<R>) {
@@ -148,16 +149,18 @@ pub fn emit_toggle<R: Runtime>(app: &AppHandle<R>) {
     return;
   }
   *state.toggle_requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-  let existed = crate::screens::find(app, crate::manager::LABEL).is_some();
+  let existed = crate::screens::find(app, crate::manager::LABEL).is_some() || crate::screens::main_window(app).is_some();
   crate::screens::show(app, crate::screens::Screen::Manager);
   if existed {
     let _ = app.emit_to(crate::manager::LABEL, TOGGLE_EVENT, ());
+    let _ = app.emit_to("main", TOGGLE_EVENT, ());
     return;
   }
   let app = app.clone();
   std::thread::spawn(move || {
     std::thread::sleep(Duration::from_millis(2000));
     let _ = app.emit_to(crate::manager::LABEL, TOGGLE_EVENT, ());
+    let _ = app.emit_to("main", TOGGLE_EVENT, ());
     std::thread::sleep(TOGGLE_TOKEN_TTL);
     app.state::<WalkState>().toggle_requested.lock().unwrap_or_else(|e| e.into_inner()).take();
   });
@@ -176,7 +179,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         if !state.is_active() {
           break;
         }
-        if crate::screens::find(&app, crate::manager::LABEL).is_none() || state.heartbeat_expired(Instant::now()) {
+        if (crate::screens::find(&app, crate::manager::LABEL).is_none() && crate::screens::main_window(&app).is_none()) || state.heartbeat_expired(Instant::now()) {
           force_off(&app, FORCE_OFF_EVENT, json!({ "reason": "heartbeat" }));
           break;
         }

@@ -43,7 +43,7 @@ const MAX_ROOM_KEY_LEN: usize = 256;
 const MAX_CHAT_WINDOW_TITLE_LEN: usize = 120;
 
 pub(crate) fn is_manager_label(label: &str) -> bool {
-  label == LABEL || label.starts_with(CHAT_WINDOW_PREFIX)
+  label == LABEL || label == "main" || label.starts_with(CHAT_WINDOW_PREFIX)
 }
 
 pub(crate) fn emit_to_manager_windows<R: Runtime, S: serde::Serialize + Clone>(
@@ -52,11 +52,21 @@ pub(crate) fn emit_to_manager_windows<R: Runtime, S: serde::Serialize + Clone>(
   payload: S,
 ) {
   let _ = tauri::Emitter::emit_to(app, LABEL, event, payload.clone());
+  let _ = tauri::Emitter::emit_to(app, "main", event, payload.clone());
   for label in app.webview_windows().keys() {
     if label.starts_with(CHAT_WINDOW_PREFIX) {
       let _ = tauri::Emitter::emit_to(app, label.as_str(), event, payload.clone());
     }
   }
+}
+
+fn emit_to_manager_hosts<R: Runtime, S: serde::Serialize + Clone>(
+  app: &AppHandle<R>,
+  event: &str,
+  payload: S,
+) {
+  let _ = tauri::Emitter::emit_to(app, LABEL, event, payload.clone());
+  let _ = tauri::Emitter::emit_to(app, "main", event, payload);
 }
 
 fn validate_room_key(room_key: &str) -> Result<&str, String> {
@@ -325,11 +335,6 @@ fn new_window_guard<R: Runtime>(app: &AppHandle<R>) -> impl Fn(Url, tauri::webvi
   }
 }
 
-#[cfg(target_os = "macos")]
-pub fn docked_builder<R: Runtime>(app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
-  crate::screens::child_builder(LABEL, "manager.html").disable_drag_drop_handler().on_navigation(navigation_guard(app)).on_new_window(new_window_guard(app))
-}
-
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   if focus_existing(app) {
     return;
@@ -382,14 +387,14 @@ impl PopoutRooms {
       map.insert(label, room_key.clone()).as_deref() != Some(room_key.as_str())
     };
     if changed {
-      let _ = app.emit_to(LABEL, POPOUT_ROOMS_EVENT, Self::keys_from(&map));
+      emit_to_manager_hosts(app, POPOUT_ROOMS_EVENT, Self::keys_from(&map));
     }
   }
 
   fn remove_and_notify<R: Runtime>(&self, app: &AppHandle<R>, label: &str) {
     let mut map = self.by_label.lock().unwrap_or_else(|e| e.into_inner());
     if map.remove(label).is_some() {
-      let _ = app.emit_to(LABEL, POPOUT_ROOMS_EVENT, Self::keys_from(&map));
+      emit_to_manager_hosts(app, POPOUT_ROOMS_EVENT, Self::keys_from(&map));
     }
   }
 
@@ -412,7 +417,7 @@ impl PopoutRooms {
     map.retain(|label, _| live.contains(label));
     let rooms = Self::keys_from(&map);
     if map.len() != before {
-      let _ = app.emit_to(LABEL, POPOUT_ROOMS_EVENT, rooms.clone());
+      emit_to_manager_hosts(app, POPOUT_ROOMS_EVENT, rooms.clone());
     }
     rooms
   }
@@ -544,16 +549,16 @@ pub async fn manager_focus_room<R: Runtime>(
   if !found {
     return Err("This session has no chat room.".into());
   }
-  let existed = crate::screens::find(&app, LABEL).is_some();
+  let existed = crate::screens::find(&app, LABEL).is_some() || crate::screens::main_window(&app).is_some();
   *PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()) = Some((target.clone(), Instant::now()));
   crate::screens::show(&app, crate::screens::Screen::Manager);
   if existed {
-    let _ = app.emit_to(LABEL, "manager://focus-room", &target);
+    emit_to_manager_hosts(&app, "manager://focus-room", &target);
   }
   let app = app.clone();
   std::thread::spawn(move || {
     std::thread::sleep(Duration::from_millis(2000));
-    let _ = app.emit_to(LABEL, "manager://focus-room", &target);
+    emit_to_manager_hosts(&app, "manager://focus-room", &target);
   });
   Ok(())
 }
@@ -612,27 +617,28 @@ fn dequeue_staged_draft(queue: &mut std::collections::VecDeque<(StagedDraft, Ins
 #[tauri::command]
 pub async fn manager_stage_draft<R: Runtime>(webview: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, text: String) -> Result<(), String> {
   let label = webview.label();
-  if label != LABEL && label != crate::terminal::LABEL {
+  if label != LABEL && label != crate::terminal::LABEL && label != "main" {
     return Err("not allowed from this window".to_owned());
   }
   let draft = validate_staged_draft(room, text)?;
-  let existed = crate::screens::find(&app, LABEL).is_some();
+  let existed = crate::screens::find(&app, LABEL).is_some() || crate::screens::main_window(&app).is_some();
   enqueue_staged_draft(&mut PENDING_DRAFTS.lock().unwrap_or_else(|e| e.into_inner()), draft, Instant::now());
   crate::screens::show(&app, crate::screens::Screen::Manager);
   if existed {
-    let _ = app.emit_to(LABEL, "manager://stage-draft", ());
+    emit_to_manager_hosts(&app, "manager://stage-draft", ());
   }
   let app = app.clone();
   std::thread::spawn(move || {
     std::thread::sleep(Duration::from_millis(1500));
-    let _ = app.emit_to(LABEL, "manager://stage-draft", ());
+    emit_to_manager_hosts(&app, "manager://stage-draft", ());
   });
   Ok(())
 }
 
 #[tauri::command]
 pub fn manager_take_staged_draft<R: Runtime>(webview: tauri::Webview<R>) -> Result<Option<StagedDraft>, String> {
-  if webview.label() != LABEL {
+  let label = webview.label();
+  if label != LABEL && label != "main" {
     return Err("not allowed from this window".to_owned());
   }
   Ok(dequeue_staged_draft(&mut PENDING_DRAFTS.lock().unwrap_or_else(|e| e.into_inner()), Instant::now()))
@@ -770,6 +776,9 @@ pub async fn manager_presence_lock<R: Runtime>(window: tauri::Webview<R>, app: A
 }
 
 fn manager_window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
+  if crate::screens::is_screen_visible(app, crate::screens::Screen::Manager) {
+    return true;
+  }
   if crate::screens::find(app, LABEL).is_some_and(|w| w.is_visible() && !w.is_minimized()) {
     return true;
   }

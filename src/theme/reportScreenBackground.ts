@@ -1,5 +1,3 @@
-import { desktopWindowLabel, isDesktopApp } from '@/utils/desktop';
-
 export type Rgb = [number, number, number];
 
 export const parseCssRgb = (value: string): Rgb | null => {
@@ -53,10 +51,4 @@ export const reportScreenBackground = (
 		localStorage.setItem('tmgr.screenBg', `rgb(${rgb.join(',')})`);
 		localStorage.setItem('tmgr.screenDark', dark ? '1' : '0');
 	} catch {}
-	if (!isDesktopApp() || desktopWindowLabel() !== 'main') return;
-	void import('@tauri-apps/api/core')
-		.then(({ invoke }) =>
-			invoke('screens_set_background', { r: rgb[0], g: rgb[1], b: rgb[2] }),
-		)
-		.catch(() => {});
 };

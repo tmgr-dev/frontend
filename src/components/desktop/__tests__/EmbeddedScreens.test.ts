@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
 import { createApp, h, nextTick } from 'vue';
-import { isChildWebviewScreen, isEmbeddedMainScreen } from '../rail/railState';
+import { isEmbeddedMainScreen } from '../rail/railState';
 
 const mockInvoke = jest.fn();
 
@@ -16,7 +16,9 @@ jest.mock('@tauri-apps/api/core', () => ({
 jest.mock('lucide-vue-next', () => ({
 	ClipboardCheck: { render: () => null },
 	ExternalLink: { render: () => null },
+	MessageSquare: { render: () => null },
 	Send: { render: () => null },
+	SquareTerminal: { render: () => null },
 	Undo2: { render: () => null },
 }));
 
@@ -68,27 +70,26 @@ beforeEach(async () => {
 });
 
 describe('Embedded main screens routing & classification', () => {
-	it('classifies decisions and outbox as embedded in main, and manager and terminal as child webviews', () => {
+	it('classifies all four desktop screens as embedded in main', () => {
 		expect(isEmbeddedMainScreen('decisions')).toBe(true);
 		expect(isEmbeddedMainScreen('outbox')).toBe(true);
-		expect(isEmbeddedMainScreen('manager')).toBe(false);
-		expect(isEmbeddedMainScreen('terminal')).toBe(false);
+		expect(isEmbeddedMainScreen('manager')).toBe(true);
+		expect(isEmbeddedMainScreen('terminal')).toBe(true);
 		expect(isEmbeddedMainScreen(null)).toBe(false);
-
-		expect(isChildWebviewScreen('manager')).toBe(true);
-		expect(isChildWebviewScreen('terminal')).toBe(true);
-		expect(isChildWebviewScreen('decisions')).toBe(false);
-		expect(isChildWebviewScreen('outbox')).toBe(false);
-		expect(isChildWebviewScreen(null)).toBe(false);
 	});
 
-	it('wires lazy-loaded Outbox and Decisions plus PoppedOutPlaceholder in App.vue inside ShellLayout only', () => {
+	it('wires lazy-loaded Decisions, Outbox, Manager, and Terminal plus PoppedOutPlaceholder in App.vue inside ShellLayout only', () => {
 		const appSrc = readFileSync(join(__dirname, '../../../App.vue'), 'utf8');
 		expect(appSrc).toContain("import('@/decisions/components/App.vue')");
 		expect(appSrc).toContain("import('@/outbox/components/App.vue')");
+		expect(appSrc).toContain("import('@/manager/App.vue')");
+		expect(appSrc).toContain("import('@/terminal/TerminalScreen.vue')");
 		expect(appSrc).toContain('<PoppedOutPlaceholder');
 		expect(appSrc).toContain('<EmbeddedDecisions');
 		expect(appSrc).toContain('<EmbeddedOutbox');
+		expect(appSrc).toContain('<EmbeddedManager');
+		expect(appSrc).toContain('<EmbeddedTerminal');
+		expect(appSrc).not.toContain('DockedScreenBar');
 	});
 });
 
@@ -133,7 +134,7 @@ describe('PoppedOutPlaceholder', () => {
 	});
 });
 
-describe('Capability isolation for embedded Outbox and Decisions', () => {
+describe('Capability isolation for embedded screens', () => {
 	const readCap = (name: string) =>
 		JSON.parse(
 			readFileSync(
@@ -142,9 +143,12 @@ describe('Capability isolation for embedded Outbox and Decisions', () => {
 			),
 		);
 
-	it('grants main access to decisions and outbox commands without loosening plugin-* isolation', () => {
+	it('grants main access to decisions, outbox, manager, and terminal commands without loosening plugin-* isolation', () => {
 		const decisions = readCap('decisions');
 		const outbox = readCap('outbox');
+		const manager = readCap('manager');
+		const managerMain = readCap('manager-main');
+		const terminal = readCap('terminal');
 		const plugins = readCap('plugin-windows');
 		const runnerMain = readCap('runner-main');
 
@@ -155,6 +159,17 @@ describe('Capability isolation for embedded Outbox and Decisions', () => {
 		expect(outbox.webviews).toContain('main');
 		expect(outbox.webviews).toContain('outbox');
 		expect(outbox.windows).not.toContain('plugin-*');
+
+		expect(manager.webviews).toContain('main');
+		expect(manager.webviews).toContain('manager');
+		expect(manager.windows).not.toContain('plugin-*');
+
+		expect(managerMain.webviews).toContain('main');
+		expect(managerMain.webviews).toContain('manager');
+
+		expect(terminal.webviews).toContain('main');
+		expect(terminal.webviews).toContain('terminal');
+		expect(terminal.windows).not.toContain('plugin-*');
 
 		expect(runnerMain.permissions).toContain('allow-screen-dock-back');
 		expect(plugins.permissions).toEqual(['allow-plugin-window-call']);

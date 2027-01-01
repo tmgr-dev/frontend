@@ -57,7 +57,6 @@ mod recorder_overlay;
 mod quick_add;
 mod runner;
 mod screen_assist;
-mod screen_header;
 mod screens;
 mod skill_files;
 mod skill_library;
@@ -214,9 +213,6 @@ pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(builder: WebviewWindowBu
     // Embed addresses are allowed for iframes, but the hook cannot tell frames apart. If the page itself
     // ever lands on one, bring the app back.
     .on_page_load(move |window, payload| {
-      if window.label() == "main" && payload.event() == PageLoadEvent::Started {
-        screens::resume_on_main_load(window.app_handle());
-      }
       if left_the_app(window.label(), &payload, dev_load.as_ref()) {
         let _ = window.navigate(home.clone());
       }
@@ -463,17 +459,12 @@ pub fn run() {
       runner::commands::manager_pty_detach,
       terminal::terminal_show,
       screens::screen_show,
-      screens::screens_layout,
-      screens::screens_suspend,
-      screens::screens_set_background,
       screens::screens_trace,
       terminal::terminal_set_title,
       screens::screens_active,
       screens::screen_pop_out,
       screens::screen_dock_back,
       screens::screens_popped,
-      screen_header::terminal_header_state,
-      screen_header::terminal_header_action,
       terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,
@@ -756,9 +747,6 @@ pub fn run() {
           WindowEvent::Destroyed => log::info!("[decisions] window destroyed"),
           _ => {}
         }
-      }
-      if window.label() == "main" && matches!(event, WindowEvent::Resized(_)) {
-        screens::relayout(window.app_handle());
       }
       if window.label() == manager::LABEL && matches!(event, WindowEvent::Destroyed) {
         walk::on_manager_destroyed(window.app_handle());

@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use crate::manager::stt::cloud::{self, VoiceLlmSettings};
 use crate::manager::stt::llm_runtime;
 use crate::runner::remote_shell::RemoteShells;
-use crate::terminal::{require_label, LABEL};
+use crate::terminal::require_terminal_webview;
 
 const BUILTIN_ORIGIN: &str = "builtin";
 const TIMEOUT_MS: u64 = 4000;
@@ -532,7 +532,7 @@ pub async fn terminal_llm_suggest<R: Runtime>(
   recent: Vec<String>,
   last_exit: Option<i32>,
 ) -> Result<Option<String>, String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   if remote.owns(&handle) {
     return Ok(None);
   }
@@ -593,7 +593,7 @@ pub async fn terminal_ai_generate<R: Runtime>(
   backend: Option<AiGenerateBackend>,
   cancel_only: Option<bool>,
 ) -> Result<AiGenerateResult, String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let slot_key = handle.as_deref().filter(|s| !s.is_empty()).unwrap_or("default");
   let req_id = request_id.filter(|s| !s.is_empty());
   if cancel_only == Some(true) {

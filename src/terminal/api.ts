@@ -1,6 +1,4 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { TERMINAL_HEADER_ACTION_EVENT } from './titlebarHeader';
 import type {
 	ShellAttach,
 	ShellCaps,
@@ -73,8 +71,3 @@ export const shellKill = (
 
 export const shellOpenLink = (url: string): Promise<void> =>
 	invoke<void>('shell_open_link', { url });
-
-export const onTerminalHeaderAction = (
-	handler: (payload: unknown) => void,
-): Promise<UnlistenFn> =>
-	listen(TERMINAL_HEADER_ACTION_EVENT, (event) => handler(event.payload));

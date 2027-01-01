@@ -47,7 +47,7 @@ afterEach(() => {
 });
 
 describe('ShellLayout', () => {
-	test('renders full-viewport CSS Grid with rail, docked, main, and statusbar slots', async () => {
+	test('renders full-viewport CSS Grid with rail, main, and statusbar slots', async () => {
 		const ShellLayout = loadShellLayout();
 		const container = document.createElement('div');
 		document.body.appendChild(container);
@@ -56,7 +56,6 @@ describe('ShellLayout', () => {
 			render() {
 				return h(ShellLayout, null, {
 					rail: () => h('nav', { 'data-testid': 'slot-rail' }, 'Rail'),
-					docked: () => h('div', { 'data-testid': 'slot-docked' }, 'Docked'),
 					default: () => h('section', { 'data-testid': 'slot-main' }, 'Main'),
 					statusbar: () =>
 						h('footer', { 'data-testid': 'slot-statusbar' }, 'Status'),
@@ -89,9 +88,6 @@ describe('ShellLayout', () => {
 		expect(
 			container.querySelector('[data-testid="slot-rail"]')?.textContent,
 		).toBe('Rail');
-		expect(
-			container.querySelector('[data-testid="slot-docked"]')?.textContent,
-		).toBe('Docked');
 		expect(main.querySelector('[data-testid="slot-main"]')?.textContent).toBe(
 			'Main',
 		);

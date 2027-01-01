@@ -7,23 +7,16 @@ const source = readFileSync(
 );
 
 describe('TerminalScreen embedded header', () => {
-	it('hides the tabs row when embedded', () => {
+	it('hides the standalone tabs row when embedded', () => {
 		expect(source).toMatch(/<div v-if="!embedded" class="ts-tabs"/);
 	});
 
-	it('maps every titlebar action', () => {
-		expect(source).toContain('onTerminalHeaderAction(onHeaderAction)');
-		for (const fragment of [
-			"msg.action === 'select'",
-			"msg.action === 'close'",
-			"msg.action === 'new'",
-			"msg.action === 'autocomplete'",
-			"msg.action === 'polish'",
-			'headerSync.resend()',
-			'closeTab(msg.id',
-			'toggleAutocomplete()',
-			'if (llmReady.value) togglePolish()',
-		])
-			expect(source).toContain(fragment);
+	it('teleports tabs and actions directly into shell topbar slots when active', () => {
+		expect(source).toContain('to="#shell-topbar-left"');
+		expect(source).toContain('to="#shell-topbar-right"');
+		expect(source).toContain('data-testid="embedded-terminal-tabs"');
+		expect(source).toContain('data-testid="embedded-screen-pop-out"');
+		expect(source).not.toContain('onTerminalHeaderAction');
+		expect(source).not.toContain('terminal_header_state');
 	});
 });

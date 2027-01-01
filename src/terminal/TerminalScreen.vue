@@ -1,5 +1,157 @@
 <template>
-	<div class="ts">
+	<div class="ts" :class="{ 'ts-embedded': embedded }">
+		<Teleport
+			v-if="embedded && isActive && topbarLeftReady && caps?.shell"
+			to="#shell-topbar-left"
+		>
+			<div
+				data-tauri-drag-region
+				data-testid="embedded-terminal-tabs"
+				class="flex min-w-0 flex-1 items-center gap-1"
+			>
+				<div
+					data-tauri-drag-region
+					role="tablist"
+					class="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden"
+				>
+					<div
+						v-for="tab in tabs"
+						:key="tab.id"
+						:data-testid="`embedded-terminal-tab-${tab.id}`"
+						class="inline-flex shrink-0 items-center rounded-lg border border-line text-[12px] transition-colors hover:bg-sidebar-accent"
+						:class="
+							tab.id === activeId
+								? 'bg-sidebar-accent text-ink'
+								: 'text-ink-muted'
+						"
+					>
+						<button
+							type="button"
+							role="tab"
+							:data-testid="`embedded-terminal-select-${tab.id}`"
+							:aria-selected="tab.id === activeId ? 'true' : 'false'"
+							class="inline-flex min-w-[72px] items-center gap-1.5 rounded-l-lg py-1 pr-1 pl-2.5 focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+							@click="selectTab(tab.id)"
+						>
+							<span
+								class="h-2 w-2 shrink-0 rounded-full"
+								:class="TOPBAR_DOT_CLASS[topbarDot(tab)]"
+								:data-dot="topbarDot(tab)"
+							/>
+							<span class="max-w-[160px] truncate">{{ tabTitle(tab) }}</span>
+						</button>
+						<button
+							type="button"
+							:data-testid="`embedded-terminal-close-${tab.id}`"
+							title="Close tab (shells keep running)"
+							aria-label="Close tab (shells keep running)"
+							class="rounded-r-lg px-1.5 py-1 text-ink-muted hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+							@click="closeTab(tab.id)"
+						>
+							×
+						</button>
+					</div>
+				</div>
+				<button
+					type="button"
+					data-testid="embedded-terminal-new"
+					title="New terminal"
+					aria-label="New terminal"
+					class="shrink-0 rounded-lg border border-line px-2 py-1 text-[12px] text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+					@click="openDialog()"
+				>
+					+
+				</button>
+			</div>
+		</Teleport>
+
+		<Teleport
+			v-if="embedded && isActive && topbarRightReady"
+			to="#shell-topbar-right"
+		>
+			<div class="flex shrink-0 items-center gap-1">
+				<span
+					v-if="voice !== 'idle'"
+					data-testid="voice-state"
+					class="shrink-0 text-[12px] text-ink-muted"
+					>{{ voice === 'recording' ? 'Listening…' : 'Transcribing…' }}</span
+				>
+				<template v-if="caps?.shell">
+					<button
+						type="button"
+						data-testid="warp-input-toggle"
+						:aria-pressed="warpInput ? 'true' : 'false'"
+						:title="`Pinned Command Blocks editor at prompt (${modKey}⇧I to toggle Classic PTY)`"
+						class="shrink-0 rounded-lg border border-line px-2 py-1 text-[12px] transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden max-lg:hidden"
+						:class="warpInput ? 'bg-sidebar-accent text-ink' : 'text-ink-muted'"
+						@click="toggleWarpInput"
+					>
+						Blocks
+					</button>
+					<button
+						type="button"
+						data-testid="autocomplete-toggle"
+						:aria-pressed="autocomplete ? 'true' : 'false'"
+						title="Show command predictions while typing; press Tab or Right Arrow to accept"
+						aria-label="Show command predictions while typing; press Tab or Right Arrow to accept"
+						class="shrink-0 rounded-lg border border-line p-1.5 transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+						:class="
+							autocomplete ? 'bg-sidebar-accent text-ink' : 'text-ink-muted'
+						"
+						@click="toggleAutocomplete"
+					>
+						<TextCursorInput class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+					<button
+						type="button"
+						data-testid="predictions-settings-toggle"
+						:aria-expanded="predSettingsOpen ? 'true' : 'false'"
+						title="Configure terminal predictions, LLM provider, and # / Cmd+K AI"
+						class="shrink-0 rounded-lg border border-line px-2 py-1 text-[12px] transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+						:class="
+							predSettingsOpen ? 'bg-sidebar-accent text-ink' : 'text-ink-muted'
+						"
+						@click="togglePredSettings"
+					>
+						AI
+					</button>
+					<button
+						type="button"
+						data-testid="polish-toggle"
+						:aria-pressed="polish ? 'true' : 'false'"
+						:disabled="!llmReady"
+						:title="
+							llmReady
+								? 'Polish dictated text with the voice LLM'
+								: 'Set up an LLM in Manager settings to polish dictation'
+						"
+						:aria-label="
+							llmReady
+								? 'Polish dictated text with the voice LLM'
+								: 'Set up an LLM in Manager settings to polish dictation'
+						"
+						class="shrink-0 rounded-lg border border-line p-1.5 transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden disabled:opacity-50"
+						:class="polish ? 'bg-sidebar-accent text-ink' : 'text-ink-muted'"
+						@click="togglePolish"
+					>
+						<Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				</template>
+				<button
+					type="button"
+					data-testid="embedded-screen-pop-out"
+					class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-transparent px-2.5 py-1 text-[12px] text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden disabled:opacity-50"
+					:disabled="popping"
+					:title="$t('desktop.rail.popOut')"
+					:aria-label="$t('desktop.rail.popOut')"
+					@click="popOut"
+				>
+					<ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+					<span class="max-lg:hidden">{{ $t('desktop.rail.popOut') }}</span>
+				</button>
+			</div>
+		</Teleport>
+
 		<div v-if="caps && !caps.shell" class="ts-empty" data-testid="terminal-off">
 			<b>Terminal is not available</b>
 			<span>{{
@@ -410,11 +562,13 @@
 
 <script lang="ts">
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
+	import { terminalTitle } from '@/components/desktop/rail/activeScreen';
 	import { parseActiveScreen } from '@/components/desktop/rail/railState';
 	import { isPttRelease, matchesPttHotkey } from '@/manager/stt/pttHotkey';
 	import { desktopPlatform, isDesktopApp, isMacLike } from '@/utils/desktop';
 	import { isEmbedded } from '@/utils/embedded';
 	import { listen } from '@tauri-apps/api/event';
+	import { ExternalLink, Sparkles, TextCursorInput } from 'lucide-vue-next';
 	import {
 		computed,
 		defineComponent,
@@ -451,14 +605,7 @@
 		shellKill,
 		shellList,
 		shellMachines,
-		onTerminalHeaderAction,
 	} from './api';
-	import { createHeaderSync } from './headerSync';
-	import {
-		parseTerminalHeaderAction,
-		type TerminalDot,
-		type TerminalHeaderState,
-	} from './titlebarHeader';
 	import {
 		closeLeaf,
 		focusLeaf,
@@ -512,6 +659,16 @@
 	const POLL_MS = 3000;
 	const FLASH_MS = 6000;
 	const DEFAULT_SIZE = { cols: 80, rows: 24 };
+	const TOPBAR_DOT_CLASS: Record<
+		'running' | 'waiting' | 'done' | 'error' | 'exited',
+		string
+	> = {
+		running: 'bg-blue-500 motion-safe:animate-pulse',
+		waiting: 'bg-amber-500',
+		done: 'bg-emerald-500',
+		error: 'bg-red-500',
+		exited: 'bg-slate-400',
+	};
 
 	interface DialogState {
 		machine: string;
@@ -524,8 +681,18 @@
 
 	export default defineComponent({
 		name: 'TerminalScreen',
-		components: { DockBackButton, LayoutView },
-		setup() {
+		components: {
+			DockBackButton,
+			ExternalLink,
+			LayoutView,
+			Sparkles,
+			TextCursorInput,
+		},
+		props: {
+			embedded: { type: Boolean, default: false },
+			active: { type: Boolean, default: true },
+		},
+		setup(props) {
 			const mac = isMacLike(desktopPlatform());
 			const caps = ref<ShellCaps | null>(null);
 			const capsError = ref<string | null>(null);
@@ -613,6 +780,32 @@
 				return (id && byId.value.get(id)?.name) || 'Terminal';
 			};
 
+			const embedded = computed(() => props.embedded || isEmbedded());
+			const isActive = computed(() => !props.embedded || props.active);
+			const topbarLeftReady = ref(false);
+			const topbarRightReady = ref(false);
+			const popping = ref(false);
+
+			const popOut = async () => {
+				if (popping.value) return;
+				popping.value = true;
+				try {
+					const { invoke } = await import('@tauri-apps/api/core');
+					await invoke('screen_pop_out', { screen: 'terminal' });
+				} catch (error) {
+					console.error('Could not pop out terminal', error);
+				} finally {
+					popping.value = false;
+				}
+			};
+
+			const topbarDot = (
+				tab: Tab,
+			): 'running' | 'waiting' | 'done' | 'error' | 'exited' => {
+				const dot = tabStatus(tab);
+				return dot === 'none' ? 'exited' : dot;
+			};
+
 			const titleSync = createTitleSync(sendTerminalTitle);
 			if (isDesktopApp()) {
 				watch(
@@ -621,39 +814,15 @@
 						const id = tab ? focusedLeaf(tab.layout).session : null;
 						return (id && byId.value.get(id)?.name) || '';
 					},
-					(name) => titleSync.push(name),
+					(name) => {
+						if (props.embedded) {
+							terminalTitle.value = name;
+						} else {
+							titleSync.push(name);
+						}
+					},
 					{ immediate: true },
 				);
-			}
-
-			const embedded = isEmbedded();
-			const headerSync = createHeaderSync();
-			const headerDot = (tab: Tab): TerminalDot => {
-				const dot = tabStatus(tab);
-				return dot === 'none' ? 'exited' : dot;
-			};
-			const headerState = (): TerminalHeaderState => ({
-				visible: !!caps.value?.shell,
-				tabs: tabs.value.map((t) => ({
-					id: t.id,
-					title: tabTitle(t),
-					dot: headerDot(t),
-				})),
-				activeId: activeId.value ?? '',
-				voice: voice.value,
-				autocomplete: autocomplete.value,
-				polish: polish.value,
-				llmReady: llmReady.value,
-			});
-			if (embedded) {
-				watch(
-					() => activeId.value,
-					() => headerSync.push(headerState(), true),
-				);
-				watch(headerState, (state) => headerSync.push(state), {
-					immediate: true,
-					deep: true,
-				});
 			}
 
 			const updateLayout = (
@@ -946,6 +1115,7 @@
 			};
 
 			const onVoiceKey = (event: KeyboardEvent) => {
+				if (!isActive.value) return;
 				const overlay = dialog.value || confirmKill.value || switcher.value;
 				if (
 					event.isComposing ||
@@ -964,48 +1134,40 @@
 			};
 
 			const onVoiceKeyUp = (event: KeyboardEvent) => {
+				if (!isActive.value) return;
 				if (dictation.isHeld() && isPttRelease(dictation.heldHotkey(), event)) {
 					dictation.end();
 				}
 			};
 
 			const endVoice = () => dictation.end();
-			const refreshVoice = () => void dictation.load();
+			const refreshVoice = () => {
+				if (isActive.value) void dictation.load();
+			};
 			const focusActivePane = () => {
+				if (!isActive.value) return;
 				const tab = activeTab.value;
 				if (dialog.value || confirmKill.value || switcher.value) return;
 				if (tab) focusPane(focusedLeaf(tab.layout).id);
 			};
 			const onFocusWindow = () => {
+				if (!isActive.value) return;
 				void refreshMachines().then(() => refresh());
 				focusActivePane();
 			};
 			const onVisible = () => {
-				if (document.visibilityState === 'visible') focusActivePane();
+				if (isActive.value && document.visibilityState === 'visible')
+					focusActivePane();
 			};
 			let unlistenActive: (() => void) | null = null;
-			let unlistenHeader: (() => void) | null = null;
 			let unsubscribeWarpFlag: (() => void) | null = null;
-			const onHeaderAction = (payload: unknown) => {
-				const msg = parseTerminalHeaderAction(payload);
-				if (!msg) return;
-				if (msg.action === 'select') {
-					if (!tabs.value.some((t) => t.id === msg.id)) return;
-					activeId.value = msg.id as string;
-					void nextTick(focusActivePane);
-				} else if (msg.action === 'close') closeTab(msg.id as string);
-				else if (msg.action === 'new') openDialog();
-				else if (msg.action === 'autocomplete') toggleAutocomplete();
-				else if (msg.action === 'polish') {
-					if (llmReady.value) togglePolish();
-				} else headerSync.resend();
-			};
 
 			const onVoiceHidden = () => {
 				if (document.hidden) dictation.end();
 			};
 
 			const onKey = (event: KeyboardEvent) => {
+				if (!isActive.value) return;
 				if (
 					event.key === 'Escape' &&
 					(dialog.value || confirmKill.value || predSettingsOpen.value)
@@ -1054,7 +1216,22 @@
 				if (document.visibilityState === 'visible') void refresh();
 			};
 
+			watch(isActive, (now) => {
+				if (now) {
+					void refreshMachines().then(() => refresh());
+					void nextTick(focusActivePane);
+				} else {
+					dictation.end();
+				}
+			});
+
 			onMounted(async () => {
+				topbarLeftReady.value = Boolean(
+					document.getElementById('shell-topbar-left'),
+				);
+				topbarRightReady.value = Boolean(
+					document.getElementById('shell-topbar-right'),
+				);
 				unsubscribeWarpFlag = subscribeWarpInputFlag((on) => {
 					warpInput.value = on;
 				});
@@ -1077,14 +1254,6 @@
 						else unlistenActive = off;
 					})
 					.catch(() => undefined);
-				if (embedded) {
-					void onTerminalHeaderAction(onHeaderAction)
-						.then((off) => {
-							if (disposed) off();
-							else unlistenHeader = off;
-						})
-						.catch(() => undefined);
-				}
 				void dictation.load();
 				try {
 					caps.value = await shellCaps();
@@ -1142,8 +1311,6 @@
 				window.removeEventListener('focus', onFocusWindow);
 				document.removeEventListener('visibilitychange', onVisible);
 				unlistenActive?.();
-				unlistenHeader?.();
-				headerSync.dispose();
 				titleSync.dispose();
 				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
@@ -1153,6 +1320,13 @@
 
 			return {
 				embedded,
+				isActive,
+				topbarLeftReady,
+				topbarRightReady,
+				popping,
+				popOut,
+				topbarDot,
+				TOPBAR_DOT_CLASS,
 				caps,
 				capsError,
 				sessions,
@@ -1210,3 +1384,5 @@
 		},
 	});
 </script>
+
+<style src="./terminal.css"></style>

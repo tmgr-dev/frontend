@@ -125,17 +125,12 @@ probes!(
   terminal_ai_generate,
   manager_stt_models,
   screen_show,
-  screens_layout,
-  screens_suspend,
-  screens_set_background,
   screens_trace,
   terminal_set_title,
   screens_active,
   screen_pop_out,
   screen_dock_back,
   screens_popped,
-  terminal_header_state,
-  terminal_header_action,
   shell_machines,
   shell_caps,
   shell_list,
@@ -206,9 +201,12 @@ fn call(label: &str, cmd: &str) -> Result<(), String> {
 #[test]
 fn the_manager_window_reaches_only_its_own_commands_and_inline_cards() {
   assert!(call("manager", "manager_rooms").is_ok());
+  assert!(call("main", "manager_rooms").is_ok());
   assert!(call("manager", "manager_activity_snapshot").is_ok());
+  assert!(call("main", "manager_activity_snapshot").is_ok());
   assert!(call("manager", "manager_switch_agent").is_ok());
-  for label in ["main", "task-1", "decisions"] {
+  assert!(call("main", "manager_switch_agent").is_ok());
+  for label in ["task-1", "decisions", "plugin-demo"] {
     assert!(call(label, "manager_switch_agent").unwrap_err().contains("not allowed on window"), "{label}");
   }
   assert!(call("manager", "decisions_get").is_ok());
@@ -216,26 +214,33 @@ fn the_manager_window_reaches_only_its_own_commands_and_inline_cards() {
   assert!(call("manager", "manager_reset_identity").is_ok());
   for command in ["manager_join_decide", "manager_revoke_decide", "manager_revoke", "manager_confirm_device_kind"] {
     assert!(call("manager", command).is_ok(), "{command}");
-    assert!(call("main", command).unwrap_err().contains("not allowed on window"), "{command}");
+    assert!(call("main", command).is_ok(), "{command}");
+    for label in ["task-1", "decisions", "plugin-demo"] {
+      assert!(call(label, command).unwrap_err().contains("not allowed on window"), "{command} {label}");
+    }
   }
   for command in ["manager_open_join_code", "manager_close_join_code", "manager_join_with_code", "manager_pair_local_runner", "manager_machines", "manager_connect_followers", "manager_followers"] {
     assert!(call("manager", command).is_ok(), "{command}");
-    for label in ["main", "task-1", "decisions"] {
+    assert!(call("main", command).is_ok(), "{command}");
+    for label in ["task-1", "decisions", "plugin-demo"] {
       assert!(call(label, command).unwrap_err().contains("not allowed on window"), "{command} {label}");
     }
   }
   for command in ["manager_open_apps", "manager_open_url_in", "manager_open_path"] {
     assert!(call("manager", command).is_ok(), "{command}");
-    for label in ["main", "task-1", "decisions"] {
+    assert!(call("main", command).is_ok(), "{command}");
+    for label in ["task-1", "decisions", "plugin-demo"] {
       assert!(call(label, command).unwrap_err().contains("not allowed on window"), "{command} {label}");
     }
   }
-  assert!(call("main", "manager_reset_identity").unwrap_err().contains("not allowed on window"));
+  assert!(call("main", "manager_reset_identity").is_ok());
+  assert!(call("task-1", "manager_reset_identity").unwrap_err().contains("not allowed on window"));
+  assert!(call("plugin-demo", "manager_reset_identity").unwrap_err().contains("not allowed on window"));
   assert!(call("manager", "decisions_open_link").unwrap_err().contains("not allowed on window"));
   assert!(call("decisions", "decisions_open_link").is_ok());
   assert!(call("manager", "decisions_list").unwrap_err().contains("not allowed on window"));
   assert!(call("manager", "runner_enabled").unwrap_err().contains("not allowed on window"));
-  for label in ["main", "task-1", "decisions"] {
+  for label in ["task-1", "decisions", "plugin-demo"] {
     assert!(call(label, "manager_rooms").unwrap_err().contains("not allowed on window"), "{label}");
     assert!(call(label, "manager_activity_snapshot").unwrap_err().contains("not allowed on window"), "{label}");
   }
@@ -410,7 +415,7 @@ fn toast_push_is_for_the_main_window_and_toast_action_for_the_toast_window() {
 }
 
 #[test]
-fn the_main_window_never_reaches_shell_commands() {
+fn shell_commands_are_scoped_to_terminal_and_main_while_runner_term_stays_isolated() {
   let shell = [
     "shell_machines",
     "shell_caps",
@@ -427,7 +432,10 @@ fn the_main_window_never_reaches_shell_commands() {
   ];
   for cmd in shell {
     assert!(call("terminal", cmd).is_ok(), "{cmd} on terminal");
-    assert!(call("main", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on main");
+    assert!(call("main", cmd).is_ok(), "{cmd} on main");
+    for label in ["task-1", "page-1", "decisions", "outbox", "manager", "plugin-demo"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
   }
   let runner_term = [
     "runner_term_attach",
@@ -453,7 +461,7 @@ fn screen_show_is_allowed_for_the_main_window_only() {
 }
 
 #[test]
-fn no_capability_reaching_main_grants_shell_permissions() {
+fn no_capability_reaching_main_grants_runner_term_permissions() {
   let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
   let matches_main = |pattern: &str| {
     pattern == "main" || pattern == "*" || pattern.strip_suffix('*').is_some_and(|prefix| "main".starts_with(prefix))
@@ -469,7 +477,6 @@ fn no_capability_reaching_main_grants_shell_permissions() {
     }
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     for perm in perm_ids(&cap) {
-      assert!(!perm.starts_with("allow-shell-"), "{name}: {perm}");
       assert!(!perm.starts_with("allow-runner-term-"), "{name}: {perm}");
     }
   }
@@ -513,11 +520,12 @@ fn denied(child: &str, cmd: &str) -> bool {
 }
 
 #[test]
-fn chat_and_card_links_are_reachable_from_exactly_one_side() {
+fn chat_and_card_links_are_reachable_from_authorized_surfaces_only() {
   for cmd in ["decisions_open_for_session", "decisions_focus_card", "manager_take_focus_room"] {
     assert!(call("manager", cmd).is_ok(), "{cmd}");
     assert!(child_call("manager", cmd).is_ok(), "{cmd}");
-    for label in ["main", "decisions"] {
+    assert!(call("main", cmd).is_ok(), "{cmd}");
+    for label in ["decisions", "task-1", "plugin-demo"] {
       assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} {label}");
     }
   }
@@ -556,13 +564,21 @@ fn child_manager_webview_gets_manager_grants_only() {
 }
 
 #[test]
-fn main_webview_cannot_reach_child_webview_commands_but_can_reach_embedded_screens() {
-  for cmd in ["manager_rooms", "manager_switch_agent", "manager_reset_identity", "shell_create"] {
-    assert!(denied("main", cmd), "{cmd}");
-  }
-  for cmd in ["decisions_list", "decisions_answer", "outbox_list", "outbox_create"] {
+fn main_webview_reaches_embedded_screens_while_plugins_and_detached_windows_stay_isolated() {
+  for cmd in [
+    "decisions_list",
+    "decisions_answer",
+    "outbox_list",
+    "outbox_create",
+    "manager_rooms",
+    "manager_switch_agent",
+    "manager_reset_identity",
+    "shell_create",
+  ] {
     assert!(child_call("main", cmd).is_ok(), "{cmd}");
-    assert!(call("plugin-demo", cmd).unwrap_err().contains("not allowed on window"), "plugin-demo {cmd}");
+    for label in ["plugin-demo", "task-1", "page-1"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{label} {cmd}");
+    }
   }
 }
 
@@ -710,12 +726,11 @@ fn a_real_main_webview_window_can_dock_children_with_production_grants() {
     headers: Default::default(),
     invoke_key: INVOKE_KEY.into(),
   };
-  assert!(get_ipc_response(&main, request("screens_layout")).is_ok());
   assert!(get_ipc_response(&main, request("screen_show")).is_ok());
   assert!(get_ipc_response(&main, request("screens_active")).is_ok());
   let child = Child(app.get_webview("manager").unwrap());
   assert!(get_ipc_response(&child, request("manager_rooms")).is_ok());
-  for cmd in ["screens_layout", "screens_active", "screen_show", "plugin:window|close", "plugin:window|start_dragging"] {
+  for cmd in ["screens_active", "screen_show", "plugin:window|close", "plugin:window|start_dragging"] {
     let err = get_ipc_response(&child, request(cmd)).unwrap_err().to_string();
     assert!(err.contains("not allowed"), "{cmd}: {err}");
   }
@@ -723,15 +738,13 @@ fn a_real_main_webview_window_can_dock_children_with_production_grants() {
 }
 
 #[test]
-fn screens_layout_is_allowed_for_the_main_webview_only() {
-  for cmd in ["screens_layout", "screens_active"] {
-    assert!(child_call("main", cmd).is_ok(), "{cmd}");
-    for child in ["manager", "decisions", "outbox"] {
-      assert!(denied(child, cmd), "{cmd} on {child}");
-    }
-    for label in ["terminal", "task-1", "decisions", "manager"] {
-      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
-    }
+fn screens_active_is_allowed_for_the_main_webview_only() {
+  assert!(child_call("main", "screens_active").is_ok());
+  for child in ["manager", "decisions", "outbox"] {
+    assert!(denied(child, "screens_active"), "screens_active on {child}");
+  }
+  for label in ["terminal", "task-1", "decisions", "manager"] {
+    assert!(call(label, "screens_active").unwrap_err().contains("not allowed on window"), "screens_active on {label}");
   }
 }
 
@@ -746,16 +759,7 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     commands += 1;
   }
-  assert_eq!(commands, 9);
-  let header = std::fs::read_to_string(src.join("screen_header.rs")).unwrap();
-  let header = header.split("#[cfg(test)]").next().unwrap();
-  let mut header_commands = 0;
-  for chunk in header.split("#[tauri::command]").skip(1) {
-    let signature = chunk.split('{').next().unwrap();
-    assert!(!signature.contains("WebviewWindow"), "{signature}");
-    header_commands += 1;
-  }
-  assert_eq!(header_commands, 2);
+  assert_eq!(commands, 6);
 }
 
 const SHELL: [&str; 12] = [
@@ -800,7 +804,6 @@ fn docked_terminal_child_reaches_shell_and_voice_commands() {
 fn docked_terminal_child_is_denied_everything_else() {
   for cmd in [
     "screen_show",
-    "screens_layout",
     "screens_active",
     "manager_take_staged_draft",
     "manager_switch_agent",
@@ -835,18 +838,19 @@ fn terminal_manager_chat_bridge_is_scoped_correctly() {
   ] {
     assert!(call("terminal", cmd).is_ok(), "standalone {cmd}");
     assert!(child_call("terminal", cmd).is_ok(), "docked {cmd}");
+    assert!(call("main", cmd).is_ok(), "main {cmd}");
   }
   assert!(call("manager", "manager_take_staged_draft").is_ok());
-  assert!(child_call("manager", "manager_take_staged_draft").is_ok());
-  for label in ["main", "decisions", "outbox"] {
-    assert!(denied(label, "manager_stage_draft"), "stage_draft on {label}");
-    assert!(denied(label, "manager_take_staged_draft"), "take_staged_draft on {label}");
+  assert!(call("main", "manager_take_staged_draft").is_ok());
+  for label in ["decisions", "outbox", "task-1", "plugin-demo"] {
+    assert!(call(label, "manager_stage_draft").unwrap_err().contains("not allowed on window"), "stage_draft on {label}");
+    assert!(call(label, "manager_take_staged_draft").unwrap_err().contains("not allowed on window"), "take_staged_draft on {label}");
   }
   for cmd in ["manager_available_agents", "manager_start"] {
     assert!(call("manager", cmd).is_ok(), "manager {cmd}");
-    assert!(child_call("manager", cmd).is_ok(), "docked manager {cmd}");
-    for label in ["main", "decisions", "outbox", "terminal"] {
-      assert!(denied(label, cmd), "{cmd} denied on {label}");
+    assert!(call("main", cmd).is_ok(), "main {cmd}");
+    for label in ["decisions", "outbox", "terminal", "task-1", "plugin-demo"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} denied on {label}");
     }
   }
 }
@@ -863,18 +867,21 @@ fn standalone_terminal_window_keeps_shell_and_window_controls() {
 }
 
 #[test]
-fn main_and_other_docked_children_never_reach_shell_commands() {
-  for child in ["main", "manager", "decisions", "outbox"] {
+fn other_windows_never_reach_shell_commands() {
+  for child in ["manager", "decisions", "outbox"] {
     for cmd in SHELL.into_iter().chain(RUNNER_TERM) {
       assert!(denied(child, cmd), "{cmd} on {child}");
     }
+  }
+  for cmd in RUNNER_TERM {
+    assert!(denied("main", cmd), "{cmd} on main");
   }
 }
 
 #[test]
 fn shell_grants_live_only_in_terminal_scoped_capabilities() {
   let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-  let docked_or_main = ["main", "manager", "decisions", "outbox"];
+  let disallowed = ["manager", "decisions", "outbox", "task-1", "page-1", "plugin-demo"];
   for entry in std::fs::read_dir(&dir).unwrap() {
     let path = entry.unwrap().path();
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -887,18 +894,18 @@ fn shell_grants_live_only_in_terminal_scoped_capabilities() {
     let shell = perms.iter().any(|p| p.starts_with("allow-shell-"));
     let runner_term = perms.iter().any(|p| p.starts_with("allow-runner-term-"));
     if shell {
-      assert!(!targets.is_empty() && targets.iter().all(|t| t == "terminal"), "{name}: {targets:?}");
+      assert!(!targets.is_empty() && targets.iter().all(|t| t == "terminal" || t == "main"), "{name}: {targets:?}");
     }
     if runner_term {
       assert!(!targets.is_empty() && targets.iter().all(|t| t.starts_with("runner-")), "{name}: {targets:?}");
     }
     if perms.iter().any(|p| p == "allow-terminal-set-title") {
-      for label in docked_or_main {
+      for label in disallowed {
         assert!(!targets.iter().any(|t| glob_matches(t, label)), "{name} reaches {label}");
       }
     }
     if shell || runner_term {
-      for label in docked_or_main {
+      for label in disallowed {
         assert!(!targets.iter().any(|t| glob_matches(t, label)), "{name} reaches {label}");
       }
     }
@@ -909,7 +916,7 @@ fn shell_grants_live_only_in_terminal_scoped_capabilities() {
     }
     if name == "terminal.json" {
       assert_eq!(list("windows"), ["terminal"]);
-      assert_eq!(list("webviews"), ["terminal"]);
+      assert_eq!(list("webviews"), ["terminal", "main"]);
     }
   }
 }
@@ -973,15 +980,7 @@ fn dock_back_is_granted_only_by_window_scoped_capabilities() {
 }
 
 #[test]
-fn screens_set_background_is_allowed_for_the_main_webview_only() {
-  assert!(call("main", "screens_set_background").is_ok());
-  for child in ["manager", "decisions", "outbox", "terminal"] {
-    assert!(denied(child, "screens_set_background"), "child {child}");
-  }
-}
-
-#[test]
-fn screens_trace_is_allowed_for_main_and_docked_children() {
+fn screens_trace_is_allowed_for_main_and_screen_windows() {
   assert!(call("main", "screens_trace").is_ok());
   for child in ["manager", "decisions", "outbox", "terminal"] {
     assert!(child_call(child, "screens_trace").is_ok(), "child {child}");
@@ -989,89 +988,31 @@ fn screens_trace_is_allowed_for_main_and_docked_children() {
 }
 
 #[test]
-fn screens_suspend_is_allowed_for_the_main_webview_only() {
-  assert!(child_call("main", "screens_suspend").is_ok());
-  assert!(call("main", "screens_suspend").is_ok());
-  for child in ["manager", "decisions", "outbox", "terminal"] {
-    assert!(denied(child, "screens_suspend"), "child {child}");
-  }
-  for label in ["manager", "decisions", "outbox", "terminal", "task-1", "page-1"] {
-    assert!(call(label, "screens_suspend").unwrap_err().contains("not allowed on window"), "window {label}");
-  }
-}
-
-#[test]
-fn terminal_set_title_is_allowed_for_the_terminal_only() {
+fn terminal_set_title_is_allowed_for_terminal_and_main_only() {
   assert!(child_call("terminal", "terminal_set_title").is_ok());
   assert!(call("terminal", "terminal_set_title").is_ok());
-  for child in ["main", "manager", "decisions", "outbox"] {
-    assert!(denied(child, "terminal_set_title"), "child {child}");
-  }
-  for label in ["main", "manager", "decisions", "outbox", "task-1"] {
+  assert!(call("main", "terminal_set_title").is_ok());
+  for label in ["manager", "decisions", "outbox", "task-1", "plugin-demo"] {
     assert!(call(label, "terminal_set_title").unwrap_err().contains("not allowed on window"), "window {label}");
   }
 }
 
 #[test]
-fn suspend_and_title_grants_are_scoped_to_one_capability_each() {
-  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-  let (mut suspend, mut title) = (0, 0);
-  for entry in std::fs::read_dir(&dir).unwrap() {
-    let path = entry.unwrap().path();
-    let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let has = |perm: &str| perm_ids(&cap).iter().any(|p| p == perm);
-    if has("allow-screens-suspend") {
-      suspend += 1;
-      assert_eq!(name, "runner-main.json");
-      assert_eq!(cap["webviews"], serde_json::json!(["main"]));
-      assert!(cap.get("windows").is_none());
-    }
-    if has("allow-terminal-set-title") {
-      title += 1;
-      assert_eq!(name, "terminal.json");
-      assert_eq!(cap["webviews"], serde_json::json!(["terminal"]));
-      assert!(!perm_ids(&cap).iter().any(|p| p == "allow-screens-suspend"));
-    }
-  }
-  assert_eq!((suspend, title), (1, 1));
-}
-
-#[test]
-fn terminal_llm_suggest_is_reachable_from_the_terminal_only() {
+fn terminal_llm_suggest_is_reachable_from_terminal_and_main_only() {
   assert!(call("terminal", "terminal_llm_suggest").is_ok());
-  assert!(child_call("terminal", "terminal_llm_suggest").is_ok());
-  assert!(call("main", "terminal_llm_suggest").unwrap_err().contains("not allowed on window"));
-  for child in ["main", "manager", "decisions", "outbox"] {
-    assert!(denied(child, "terminal_llm_suggest"), "{child}");
+  assert!(call("main", "terminal_llm_suggest").is_ok());
+  for label in ["manager", "decisions", "outbox", "task-1", "plugin-demo"] {
+    assert!(call(label, "terminal_llm_suggest").unwrap_err().contains("not allowed on window"), "{label}");
   }
 }
 
 #[test]
-fn terminal_ai_generate_is_reachable_from_the_terminal_only() {
+fn terminal_ai_generate_is_reachable_from_terminal_and_main_only() {
   assert!(call("terminal", "terminal_ai_generate").is_ok());
-  assert!(child_call("terminal", "terminal_ai_generate").is_ok());
-  assert!(call("main", "terminal_ai_generate").unwrap_err().contains("not allowed on window"));
-  for child in ["main", "manager", "decisions", "outbox"] {
-    assert!(denied(child, "terminal_ai_generate"), "{child}");
+  assert!(call("main", "terminal_ai_generate").is_ok());
+  for label in ["manager", "decisions", "outbox", "task-1", "plugin-demo"] {
+    assert!(call(label, "terminal_ai_generate").unwrap_err().contains("not allowed on window"), "{label}");
   }
-}
-
-#[test]
-fn terminal_header_bridge_is_split_between_the_docked_child_and_main() {
-  assert!(child_call("terminal", "terminal_header_state").is_ok());
-  assert!(child_call("main", "terminal_header_action").is_ok());
-  for child in ["main", "manager", "decisions", "outbox"] {
-    assert!(denied(child, "terminal_header_state"), "{child}");
-  }
-  for child in ["manager", "decisions", "outbox", "terminal"] {
-    assert!(denied(child, "terminal_header_action"), "{child}");
-  }
-  for cmd in SHELL {
-    assert!(denied("main", cmd), "{cmd}");
-  }
-  assert!(call("task-1", "terminal_header_state").unwrap_err().contains("not allowed on window"));
-  assert!(call("task-1", "terminal_header_action").unwrap_err().contains("not allowed on window"));
 }
 
 const MANAGER_PTY: [&str; 6] = [
@@ -1084,15 +1025,12 @@ const MANAGER_PTY: [&str; 6] = [
 ];
 
 #[test]
-fn manager_pty_commands_are_scoped_to_manager_only() {
+fn manager_pty_commands_are_scoped_to_manager_and_main_only() {
   for cmd in MANAGER_PTY {
     assert!(call("manager", cmd).is_ok(), "standalone {cmd}");
-    assert!(child_call("manager", cmd).is_ok(), "docked {cmd}");
-    for label in ["main", "task-1", "decisions", "outbox", "terminal"] {
+    assert!(call("main", cmd).is_ok(), "main {cmd}");
+    for label in ["task-1", "decisions", "outbox", "terminal", "plugin-demo"] {
       assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on window {label}");
-    }
-    for child in ["main", "decisions", "outbox", "terminal"] {
-      assert!(denied(child, cmd), "{cmd} on child {child}");
     }
   }
   let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
@@ -1107,16 +1045,13 @@ fn manager_pty_commands_are_scoped_to_manager_only() {
 }
 
 #[test]
-fn manager_popout_commands_are_scoped_to_manager_webviews_only() {
+fn manager_popout_commands_are_scoped_to_manager_and_main_webviews_only() {
   for cmd in ["manager_open_chat_window", "manager_popout_rooms"] {
     assert!(call("manager", cmd).is_ok(), "standalone {cmd}");
-    assert!(child_call("manager", cmd).is_ok(), "docked {cmd}");
+    assert!(call("main", cmd).is_ok(), "main {cmd}");
     assert!(call("manager-chat-0123456789abcdef", cmd).is_ok(), "popout {cmd}");
-    for label in ["main", "task-1", "decisions", "outbox", "terminal"] {
+    for label in ["task-1", "decisions", "outbox", "terminal", "plugin-demo"] {
       assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on window {label}");
-    }
-    for child in ["main", "decisions", "outbox", "terminal"] {
-      assert!(denied(child, cmd), "{cmd} on child {child}");
     }
   }
 }

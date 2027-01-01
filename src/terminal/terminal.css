@@ -106,23 +106,22 @@
 	}
 }
 
-* {
+.ts,
+.ts * {
 	box-sizing: border-box;
 }
 
-html,
-body,
-#root {
+.ts.ts-embedded {
 	height: 100%;
-	margin: 0;
+	width: 100%;
 	background: var(--tm-bg);
 	color: var(--tm-ink);
 	font: 13px/1.4 var(--font-sans);
 }
 
-button,
-input,
-select {
+.ts button,
+.ts input,
+.ts select {
 	font: inherit;
 	color: inherit;
 }
@@ -633,7 +632,7 @@ html.embedded .tm-titlebar {
 	z-index: 20;
 }
 
-.modal {
+.ts .modal {
 	position: absolute;
 	inset: 0;
 	display: flex;
@@ -643,12 +642,12 @@ html.embedded .tm-titlebar {
 	z-index: 30;
 }
 
-.modal.top {
+.ts .modal.top {
 	align-items: flex-start;
 	padding-top: 80px;
 }
 
-.dlg {
+.ts .dlg {
 	width: min(420px, calc(100% - 32px));
 	padding: 16px;
 	border-radius: 12px;
@@ -657,20 +656,20 @@ html.embedded .tm-titlebar {
 	box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
 }
 
-.dlg h3 {
+.ts .dlg h3 {
 	margin: 0 0 10px;
 	font-size: 15px;
 }
 
-.dlg label {
+.ts .dlg label {
 	display: block;
 	margin: 10px 0 4px;
 	font-size: 12px;
 	color: var(--tm-muted);
 }
 
-.dlg input,
-.dlg select {
+.ts .dlg input,
+.ts .dlg select {
 	width: 100%;
 	padding: 7px 9px;
 	border-radius: 8px;
@@ -678,27 +677,27 @@ html.embedded .tm-titlebar {
 	background: var(--tm-sunken);
 }
 
-.dlg .hint {
+.ts .dlg .hint {
 	margin: 10px 0 0;
 	font-size: 12px;
 	color: var(--tm-muted);
 }
 
-.dlg .err {
+.ts .dlg .err {
 	margin-top: 8px;
 	color: var(--tm-red);
 	font-size: 12px;
 }
 
-.dlg .row {
+.ts .dlg .row {
 	display: flex;
 	justify-content: flex-end;
 	gap: 8px;
 	margin-top: 14px;
 }
 
-.dlg button,
-.ts-empty button {
+.ts .dlg button,
+.ts .ts-empty button {
 	padding: 6px 14px;
 	border-radius: 8px;
 	border: 1px solid var(--tm-line);
@@ -706,35 +705,35 @@ html.embedded .tm-titlebar {
 	cursor: pointer;
 }
 
-button.primary {
+.ts button.primary {
 	background: var(--tm-blue);
 	border-color: var(--tm-blue);
 	color: #fff;
 }
 
-button.danger {
+.ts button.danger {
 	background: var(--tm-red);
 	border-color: var(--tm-red);
 	color: #fff;
 }
 
-button:disabled {
+.ts button:disabled {
 	opacity: 0.6;
 	cursor: default;
 }
 
-.qs {
+.ts .qs {
 	width: min(520px, calc(100% - 32px));
 	padding: 8px;
 }
 
-.qs-list {
+.ts .qs-list {
 	max-height: 320px;
 	overflow: auto;
 	margin-top: 6px;
 }
 
-.qs-item {
+.ts .qs-item {
 	display: flex;
 	gap: 10px;
 	padding: 7px 10px;
@@ -742,15 +741,15 @@ button:disabled {
 	cursor: pointer;
 }
 
-.qs-item.on {
+.ts .qs-item.on {
 	background: var(--tm-active);
 }
 
-.qs-label {
+.ts .qs-label {
 	font-weight: 600;
 }
 
-.qs-detail {
+.ts .qs-detail {
 	margin-left: auto;
 	min-width: 0;
 	overflow: hidden;

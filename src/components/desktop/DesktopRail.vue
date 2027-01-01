@@ -69,11 +69,6 @@
 	import { t } from '@/i18n';
 	import store from '@/store';
 	import {
-		parseTerminalHeader,
-		sendTerminalHeaderAction,
-		TERMINAL_HEADER_EVENT,
-	} from '@/terminal/titlebarHeader';
-	import {
 		desktopPlatform,
 		hasNativeTitleBar,
 		isDesktopApp,
@@ -105,7 +100,6 @@
 		pendingDecisions,
 		pendingOutbox,
 		poppedScreens,
-		terminalHeader,
 		terminalTitle,
 	} from './rail/activeScreen';
 	import { railBottomEl, railCollapsed } from './rail/railHost';
@@ -127,7 +121,6 @@
 		readLastScreen,
 		readRailCollapsed,
 		screenForRoute,
-		screensLayoutArgs,
 		shouldRestoreDockedScreen,
 		writeLastScreen,
 		writeRailCollapsed,
@@ -141,7 +134,6 @@
 		savedPlace,
 		type PlaceSection,
 	} from './rail/sectionPlace';
-	import { suspendDocked } from './rail/suspendDocked';
 
 	const ICONS = {
 		tasks: LayoutGrid,
@@ -150,14 +142,6 @@
 		decisions: ClipboardCheck,
 		outbox: Send,
 		terminal: SquareTerminal,
-	};
-
-	const sendLayout = async (collapsed: boolean) => {
-		try {
-			const { invoke } = await import('@tauri-apps/api/core');
-			await invoke('screens_layout', screensLayoutArgs(collapsed));
-		} catch {}
-		await syncActiveScreen();
 	};
 
 	const syncActiveScreen = async () => {
@@ -361,24 +345,6 @@
 				{ immediate: true },
 			);
 
-			let layoutTimer: ReturnType<typeof setTimeout> | undefined;
-			const scheduleLayout = () => {
-				clearTimeout(layoutTimer);
-				layoutTimer = setTimeout(() => void sendLayout(collapsed.value), 50);
-			};
-			watch(collapsed, scheduleLayout);
-
-			watch(activeScreen, (screen) => {
-				if (screen !== 'terminal') terminalHeader.value = null;
-				else
-					void sendTerminalHeaderAction({ action: 'sync' }).catch(
-						() => undefined,
-					);
-			});
-			watch(poppedScreens, (popped) => {
-				if (popped.includes('terminal')) terminalHeader.value = null;
-			});
-
 			const onKeydown = (event: KeyboardEvent) => {
 				if (isCollapseHotkey(event)) {
 					event.preventDefault();
@@ -435,14 +401,7 @@
 				window.addEventListener('keydown', onKeydown, true);
 				window.addEventListener('keyup', onKeyup, true);
 				window.addEventListener('blur', onBlur);
-				window.addEventListener('resize', scheduleLayout);
-				if (typeof ResizeObserver !== 'undefined' && railEl.value) {
-					const observer = new ResizeObserver(scheduleLayout);
-					observer.observe(railEl.value);
-					keep(() => observer.disconnect());
-				}
-				const suspendReady = suspendDocked(false);
-				const layoutReady = sendLayout(collapsed.value);
+				const activeReady = syncActiveScreen();
 				const poppedReady = syncPoppedScreens();
 				void syncCount(
 					'decisions://changed',
@@ -498,25 +457,16 @@
 								if (id) pendingDecisionFocusId.value = id;
 							}),
 						);
-						keep(
-							await listen<unknown>(TERMINAL_HEADER_EVENT, (e) => {
-								terminalHeader.value = parseTerminalHeader(e.payload);
-							}),
-						);
 					} catch {}
-					void sendTerminalHeaderAction({ action: 'sync' }).catch(
-						() => undefined,
-					);
 				})();
 				if (!startupRestoreDone) {
 					startupRestoreDone = true;
 					void Promise.all([
 						listenersReady,
-						suspendReady,
-						layoutReady,
+						activeReady,
 						poppedReady,
 						deepLinkCheck,
-					]).then(([, , , , hasDeepLink]) => {
+					]).then(([, , , hasDeepLink]) => {
 						if (disposed) return;
 						const target = shouldRestoreDockedScreen({
 							saved: initialSavedScreen,
@@ -539,8 +489,6 @@
 				window.removeEventListener('keydown', onKeydown, true);
 				window.removeEventListener('keyup', onKeyup, true);
 				window.removeEventListener('blur', onBlur);
-				window.removeEventListener('resize', scheduleLayout);
-				clearTimeout(layoutTimer);
 				stops.splice(0).forEach((stop) => stop());
 				document.documentElement.style.removeProperty('--rail-w');
 			});

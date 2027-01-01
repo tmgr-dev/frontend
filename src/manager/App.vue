@@ -1,5 +1,39 @@
 <template>
-	<div class="manager app-shell" :style="shellStyle">
+	<div
+		class="manager app-shell"
+		:class="{ 'manager-embedded': embedded }"
+		:style="shellStyle"
+	>
+		<Teleport
+			v-if="embedded && active && topbarRightReady"
+			to="#shell-topbar-right"
+		>
+			<button
+				type="button"
+				data-testid="embedded-screen-pop-out"
+				class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-transparent px-2.5 py-1 text-[12px] text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden disabled:opacity-50"
+				:disabled="popping"
+				:title="$t('desktop.rail.popOut')"
+				:aria-label="$t('desktop.rail.popOut')"
+				@click="popOutManager"
+			>
+				<svg
+					class="h-3.5 w-3.5"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					<path d="M15 3h6v6" />
+					<path d="M10 14 21 3" />
+					<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+				</svg>
+				<span class="max-lg:hidden">{{ $t('desktop.rail.popOut') }}</span>
+			</button>
+		</Teleport>
 		<template v-if="!sidebarCollapsed">
 			<aside class="side">
 				<div
@@ -10,7 +44,11 @@
 				<div class="top" data-tauri-drag-region>
 					<b data-tauri-drag-region>{{ $t('manager.list.label') }}</b>
 					<div class="top-actions">
-						<DockBackButton v-if="!popoutMode" screen="manager" icon-only />
+						<DockBackButton
+							v-if="!popoutMode && !embedded"
+							screen="manager"
+							icon-only
+						/>
 						<button
 							type="button"
 							class="btn pri sm"
@@ -906,7 +944,7 @@
 		desktopWindowLabel,
 		isDesktopApp,
 	} from '@/utils/desktop';
-	import { defineComponent } from 'vue';
+	import { computed, defineComponent, ref } from 'vue';
 	import { currentLocale } from '../i18n';
 	import { onDecisionsChanged } from '../decisions/api';
 	import {
@@ -1153,7 +1191,25 @@
 			VoiceCallPanel,
 			WelcomeState,
 		},
-		setup() {
+		setup(_props, { attrs }) {
+			const embedded = computed(
+				() => attrs.embedded !== undefined && attrs.embedded !== false,
+			);
+			const active = computed(() => attrs.active !== false);
+			const topbarRightReady = ref(false);
+			const popping = ref(false);
+			const popOutManager = async (): Promise<void> => {
+				if (popping.value) return;
+				popping.value = true;
+				try {
+					const { invoke } = await import('@tauri-apps/api/core');
+					await invoke('screen_pop_out', { screen: 'manager' });
+				} catch (error) {
+					console.error('Could not pop out manager', error);
+				} finally {
+					popping.value = false;
+				}
+			};
 			const trust = useTrustStore();
 			const pairing = usePairingStore();
 			const store = useManagerStore();
@@ -1183,6 +1239,11 @@
 				},
 			});
 			return {
+				embedded,
+				active,
+				topbarRightReady,
+				popping,
+				popOutManager,
 				store,
 				voiceCall,
 				talk: talkMode.state,
@@ -1775,6 +1836,18 @@
 			},
 		},
 		mounted() {
+			this.topbarRightReady = Boolean(
+				document.getElementById('shell-topbar-right'),
+			);
+			this.$watch('active', (now: boolean) => {
+				if (!this.embedded) return;
+				this.syncTalkWindowFocus();
+				if (now) {
+					this.scheduleComposerFocus();
+				} else {
+					talkMode.endPtt();
+				}
+			});
 			this.unlistenResync = bindManagerResync(onManagerResync, () => {
 				void this.store.refreshActive();
 				void this.pairing.refreshMachines();
@@ -2268,12 +2341,14 @@
 			},
 			syncTalkWindowFocus() {
 				const focused =
-					typeof document === 'undefined'
+					(!this.embedded || this.active) &&
+					(typeof document === 'undefined'
 						? true
-						: document.hasFocus() && document.visibilityState !== 'hidden';
+						: document.hasFocus() && document.visibilityState !== 'hidden');
 				talkMode.setWindowFocused(focused);
 			},
 			onGlobalKey(e: KeyboardEvent) {
+				if (this.embedded && !this.active) return;
 				if (e.isComposing) return;
 				if (!e.repeat && isPtyToggleShortcut(e)) {
 					if (this.viewMode === 'pty' || this.canPty) {
@@ -2327,6 +2402,7 @@
 				}
 			},
 			onGlobalKeyUp(e: KeyboardEvent) {
+				if (this.embedded && !this.active) return;
 				const released = isPttRelease(this.sttSettings.settings.pttHotkey, e);
 				if (released) {
 					talkMode.endPtt();
@@ -3378,6 +3454,7 @@
 				this.store.error = message;
 			},
 			preventWindowFileDrop(e: DragEvent) {
+				if (this.embedded && !this.active) return;
 				if (hasDraggedFiles(e.dataTransfer)) {
 					e.preventDefault();
 				}

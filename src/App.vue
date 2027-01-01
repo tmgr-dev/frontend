@@ -31,29 +31,46 @@
 				<template #rail>
 					<DesktopRail />
 				</template>
-				<template #docked>
-					<DockedScreenBar :tasks="shownActiveTasks" />
-				</template>
 				<CustomSidebar :active-tasks="shownActiveTasks">
-					<template v-if="embeddedScreen">
-						<PoppedOutPlaceholder
-							v-if="isEmbeddedPopped"
-							data-embedded-screen
-							:screen="embeddedScreen"
-						/>
+					<PoppedOutPlaceholder
+						v-if="embeddedScreen && isEmbeddedPopped"
+						data-embedded-screen
+						:screen="embeddedScreen"
+					/>
+					<KeepAlive>
 						<EmbeddedDecisions
-							v-else-if="embeddedScreen === 'decisions'"
+							v-if="embeddedScreen === 'decisions' && !isEmbeddedPopped"
 							data-embedded-screen
 							embedded
 						/>
 						<EmbeddedOutbox
-							v-else-if="embeddedScreen === 'outbox'"
+							v-else-if="embeddedScreen === 'outbox' && !isEmbeddedPopped"
 							data-embedded-screen
 							embedded
 						/>
-					</template>
+					</KeepAlive>
+					<EmbeddedManager
+						v-if="mountedManager && !poppedScreens.includes('manager')"
+						v-show="embeddedScreen === 'manager' && !isEmbeddedPopped"
+						:data-embedded-screen="
+							embeddedScreen === 'manager' && !isEmbeddedPopped ? '' : undefined
+						"
+						embedded
+						:active="embeddedScreen === 'manager' && !isEmbeddedPopped"
+					/>
+					<EmbeddedTerminal
+						v-if="mountedTerminal && !poppedScreens.includes('terminal')"
+						v-show="embeddedScreen === 'terminal' && !isEmbeddedPopped"
+						:data-embedded-screen="
+							embeddedScreen === 'terminal' && !isEmbeddedPopped
+								? ''
+								: undefined
+						"
+						embedded
+						:active="embeddedScreen === 'terminal' && !isEmbeddedPopped"
+					/>
 					<div
-						v-else-if="showAccountBootLoading"
+						v-if="!embeddedScreen && showAccountBootLoading"
 						role="status"
 						aria-live="polite"
 						class="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-ink-subtle"
@@ -66,7 +83,10 @@
 							{{ $t('common.states.loadingAccount') }}
 						</p>
 					</div>
-					<router-view v-else v-slot="{ Component, route }">
+					<router-view
+						v-else-if="!embeddedScreen"
+						v-slot="{ Component, route }"
+					>
 						<SettingsLayout v-if="route.meta.settingsLayout">
 							<component :is="Component" :key="routeViewKey(route)" />
 						</SettingsLayout>
@@ -80,25 +100,8 @@
 
 			<div v-else class="flex min-h-screen">
 				<CustomSidebar :active-tasks="shownActiveTasks">
-					<template v-if="embeddedScreen">
-						<PoppedOutPlaceholder
-							v-if="isEmbeddedPopped"
-							data-embedded-screen
-							:screen="embeddedScreen"
-						/>
-						<EmbeddedDecisions
-							v-else-if="embeddedScreen === 'decisions'"
-							data-embedded-screen
-							embedded
-						/>
-						<EmbeddedOutbox
-							v-else-if="embeddedScreen === 'outbox'"
-							data-embedded-screen
-							embedded
-						/>
-					</template>
 					<div
-						v-else-if="showAccountBootLoading"
+						v-if="showAccountBootLoading"
 						role="status"
 						aria-live="polite"
 						class="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-ink-subtle"
@@ -199,7 +202,6 @@
 	import DesktopDownloads from '@/components/desktop/DesktopDownloads.vue';
 	import DesktopHotkeys from '@/components/desktop/DesktopHotkeys.vue';
 	import DesktopRail from '@/components/desktop/DesktopRail.vue';
-	import DockedScreenBar from '@/components/desktop/DockedScreenBar.vue';
 	import PoppedOutPlaceholder from '@/components/desktop/PoppedOutPlaceholder.vue';
 	import {
 		activeScreen,
@@ -276,6 +278,12 @@
 	const EmbeddedOutbox = defineAsyncComponent(
 		() => import('@/outbox/components/App.vue'),
 	);
+	const EmbeddedManager = defineAsyncComponent(
+		() => import('@/manager/App.vue'),
+	);
+	const EmbeddedTerminal = defineAsyncComponent(
+		() => import('@/terminal/TerminalScreen.vue'),
+	);
 
 	const DEFAULT_TRANSITION = 'fade';
 
@@ -294,10 +302,11 @@
 			DesktopDownloads,
 			DesktopHotkeys,
 			DesktopRail,
-			DockedScreenBar,
 			PoppedOutPlaceholder,
 			EmbeddedDecisions,
 			EmbeddedOutbox,
+			EmbeddedManager,
+			EmbeddedTerminal,
 			DesktopTray,
 			DesktopUpdateCheck,
 			DesktopWhatsNew,
@@ -355,9 +364,22 @@
 				onBeforeUnmount(stopRoutineScheduler);
 			}
 
+			const mountedManager = ref(false);
+			const mountedTerminal = ref(false);
+			watch(
+				activeScreen,
+				(screen) => {
+					if (screen === 'manager') mountedManager.value = true;
+					if (screen === 'terminal') mountedTerminal.value = true;
+				},
+				{ immediate: true },
+			);
+
 			return {
 				activeScreen,
 				poppedScreens,
+				mountedManager,
+				mountedTerminal,
 				routeViewKey,
 				pagesImport: pagesImportRequest,
 				closePagesImport,

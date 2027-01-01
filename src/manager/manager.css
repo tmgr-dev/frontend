@@ -2934,6 +2934,10 @@ html.dark .manager .qt[role='button']:hover {
 	height: 100vh;
 	min-height: 0;
 }
+.manager.app-shell.manager-embedded {
+	height: 100%;
+	width: 100%;
+}
 .manager .side .side-titlebar {
 	display: none;
 }
@@ -3194,8 +3198,8 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 	font-weight: 600;
 	cursor: pointer;
 }
-html:has(.manager.app-shell),
-body:has(.manager.app-shell) {
+html:has(.manager.app-shell:not(.manager-embedded)),
+body:has(.manager.app-shell:not(.manager-embedded)) {
 	margin: 0;
 }
 
@@ -7793,7 +7797,8 @@ html.dark .manager .reply-chip {
 }
 
 html.embedded .manager .side .side-titlebar,
-html.embedded.mac-overlay .manager .side .side-titlebar {
+html.embedded.mac-overlay .manager .side .side-titlebar,
+.manager.manager-embedded .side .side-titlebar {
 	display: none;
 }
 .manager .gl.gh {

@@ -24,6 +24,14 @@ pub fn require_label(label: &str, allowed: &str) -> Result<(), String> {
   }
 }
 
+pub fn require_terminal_webview(label: &str) -> Result<(), String> {
+  if label == LABEL || label == "main" {
+    Ok(())
+  } else {
+    Err(NOT_ALLOWED.to_owned())
+  }
+}
+
 fn remote_target(machine: &Option<String>) -> Result<Option<String>, String> {
   match machine.as_deref() {
     None | Some("local") => Ok(None),
@@ -33,15 +41,6 @@ fn remote_target(machine: &Option<String>) -> Result<Option<String>, String> {
 
 pub fn is_terminal_page(url: &url::Url, dev: Option<&url::Url>) -> bool {
   is_page_url(url, dev, PAGE)
-}
-
-#[cfg(target_os = "macos")]
-pub fn docked_builder<R: Runtime>(app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
-  let dev = crate::configured_dev_url(app);
-  crate::screens::child_builder(LABEL, "terminal.html")
-    .disable_drag_drop_handler()
-    .on_navigation(move |url| is_terminal_page(url, dev.as_ref()))
-    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
 }
 
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
@@ -75,16 +74,16 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
   if matches!(event, WindowEvent::Destroyed) && (window.label() == LABEL || (cfg!(target_os = "macos") && window.label() == "main")) {
-    release_attachments(window);
+    release_attachments(window, window.label());
   }
 }
 
-pub fn release_attachments<M: Manager<R>, R: Runtime>(manager: &M) {
+pub fn release_attachments<M: Manager<R>, R: Runtime>(manager: &M, label: &str) {
   if let Some(remote) = manager.try_state::<RemoteShells>() {
-    remote.window_destroyed(LABEL);
+    remote.window_destroyed(label);
   }
   if let Some(runner) = manager.try_state::<Runner>() {
-    runner.shell_window_destroyed(LABEL);
+    runner.shell_window_destroyed(label);
   }
 }
 
@@ -105,7 +104,7 @@ pub(crate) fn sanitize_title(raw: &str) -> String {
 
 #[tauri::command]
 pub fn terminal_set_title<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, title: String) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   app.emit_to(EventTarget::webview("main"), "screens://title", serde_json::json!({ "screen": "terminal", "title": sanitize_title(&title) })).map_err(|e| e.to_string())
 }
 
@@ -118,14 +117,14 @@ pub fn terminal_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Resu
 
 #[tauri::command]
 pub async fn shell_machines<R: Runtime>(webview: Webview<R>, remote: State<'_, RemoteShells>) -> Result<Vec<ShellMachine>, String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let remote = remote.inner().clone();
   blocking(move || Ok(remote.machines())).await
 }
 
 #[tauri::command]
 pub async fn shell_caps<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, machine: Option<String>) -> Result<ShellCaps, String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   if let Some(m) = remote_target(&machine)? {
     let remote = remote.inner().clone();
     return blocking(move || {
@@ -140,7 +139,7 @@ pub async fn shell_caps<R: Runtime>(webview: Webview<R>, runner: State<'_, Runne
 
 #[tauri::command]
 pub async fn shell_list<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, machine: Option<String>) -> Result<Vec<ShellSession>, String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   if let Some(m) = remote_target(&machine)? {
     let remote = remote.inner().clone();
     return blocking(move || remote.list(&m)).await;
@@ -164,7 +163,7 @@ pub async fn shell_create<R: Runtime>(
   rows: u32,
   pin: Option<String>,
 ) -> Result<ShellSession, String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let pin = pin.map(Zeroizing::new);
   if let Some(m) = remote_target(&machine)? {
     let remote = remote.inner().clone();
@@ -195,7 +194,7 @@ pub async fn shell_attach<R: Runtime>(
   rows: u32,
   on_frame: Channel<TermFrame>,
 ) -> Result<ShellAttach, String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let label = webview.label().to_owned();
   if let Some(m) = remote_target(&machine)? {
     let remote = remote.inner().clone();
@@ -207,7 +206,7 @@ pub async fn shell_attach<R: Runtime>(
 
 #[tauri::command]
 pub async fn shell_input<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, data: String, binary: Option<bool>) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let label = webview.label().to_owned();
   let binary = binary.unwrap_or(false);
   if remote.owns(&handle) {
@@ -223,7 +222,7 @@ pub async fn shell_input<R: Runtime>(webview: Webview<R>, runner: State<'_, Runn
 
 #[tauri::command]
 pub async fn shell_resize<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, cols: u32, rows: u32) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let label = webview.label().to_owned();
   if remote.owns(&handle) {
     let remote = remote.inner().clone();
@@ -235,7 +234,7 @@ pub async fn shell_resize<R: Runtime>(webview: Webview<R>, runner: State<'_, Run
 
 #[tauri::command]
 pub async fn shell_scroll<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, offset: u32) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let label = webview.label().to_owned();
   if remote.owns(&handle) {
     let remote = remote.inner().clone();
@@ -247,7 +246,7 @@ pub async fn shell_scroll<R: Runtime>(webview: Webview<R>, runner: State<'_, Run
 
 #[tauri::command]
 pub async fn shell_ack<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, seq: u64) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   if remote.owns(&handle) {
     return remote.ack(webview.label(), &handle, seq);
   }
@@ -256,7 +255,7 @@ pub async fn shell_ack<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner
 
 #[tauri::command]
 pub async fn shell_detach<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let label = webview.label().to_owned();
   let (remote, runner) = (remote.inner().clone(), runner.inner().clone());
   blocking(move || {
@@ -276,7 +275,7 @@ pub async fn shell_kill<R: Runtime>(
   session: String,
   force: Option<bool>,
 ) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   if let Some(m) = remote_target(&machine)? {
     let remote = remote.inner().clone();
     return blocking(move || remote.kill(&m, &session, force.unwrap_or(false))).await;
@@ -287,7 +286,7 @@ pub async fn shell_kill<R: Runtime>(
 
 #[tauri::command]
 pub async fn shell_open_link<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
-  require_label(webview.label(), LABEL)?;
+  require_terminal_webview(webview.label())?;
   let url = validate_link(&url)?;
   app.opener().open_url(url.as_str(), None::<&str>).map_err(|e| e.to_string())
 }
@@ -341,6 +340,15 @@ mod tests {
   }
 
   #[test]
+  fn terminal_webview_allows_terminal_and_main_only() {
+    assert!(require_terminal_webview("terminal").is_ok());
+    assert!(require_terminal_webview("main").is_ok());
+    for bad in ["plugin-demo", "task-1", "page-1", "runner-s_abcdefghij", "terminal2", "Terminal", "", "terminal ", "outbox", "manager", "decisions"] {
+      assert_eq!(require_terminal_webview(bad).unwrap_err(), "not allowed", "{bad}");
+    }
+  }
+
+  #[test]
   fn only_the_terminal_capability_grants_shell_commands() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
     for entry in std::fs::read_dir(&dir).unwrap() {
@@ -355,11 +363,19 @@ mod tests {
         assert!(perms.iter().all(|p| p.starts_with("core:window:") || p == "allow-screen-dock-back"), "{perms:?}");
       } else if name == "terminal.json" {
         assert_eq!(windows, ["terminal"]);
-        assert_eq!(cap["webviews"], serde_json::json!(["terminal"]));
+        assert_eq!(cap["webviews"], serde_json::json!(["terminal", "main"]));
         let voice = ["allow-manager-stt-settings-get", "allow-manager-stt-transcribe", "allow-manager-stt-llm-chat"];
+        let chat = ["allow-manager-rooms", "allow-manager-send", "allow-manager-stage-draft", "allow-manager-spawn-profiles", "allow-manager-spawn-session", "allow-manager-focus-room"];
         for p in &perms {
           assert!(
-            p.starts_with("allow-shell-") || p == "allow-terminal-set-title" || p == "allow-terminal-llm-suggest" || p == "allow-terminal-header-state" || p == "allow-screens-trace" || p.starts_with("core:event:") || voice.contains(&p.as_str()),
+            p.starts_with("allow-shell-")
+              || p == "allow-terminal-set-title"
+              || p == "allow-terminal-llm-suggest"
+              || p == "allow-terminal-ai-generate"
+              || p == "allow-screens-trace"
+              || p.starts_with("core:event:")
+              || voice.contains(&p.as_str())
+              || chat.contains(&p.as_str()),
             "{p}"
           );
         }

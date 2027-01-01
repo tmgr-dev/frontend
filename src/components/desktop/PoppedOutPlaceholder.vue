@@ -40,19 +40,35 @@
 
 <script setup lang="ts">
 	import { t } from '@/i18n';
-	import { ClipboardCheck, ExternalLink, Send, Undo2 } from 'lucide-vue-next';
+	import {
+		ClipboardCheck,
+		ExternalLink,
+		MessageSquare,
+		Send,
+		SquareTerminal,
+		Undo2,
+	} from 'lucide-vue-next';
 	import { computed, ref } from 'vue';
-	import type { EmbeddedMainScreen } from './rail/railState';
+	import type { DockedScreen } from './rail/railState';
 	import { showScreen } from './rail/screenCommands';
 
 	const props = defineProps<{
-		screen: EmbeddedMainScreen;
+		screen: DockedScreen;
 	}>();
 
 	const returning = ref(false);
-	const icon = computed(() =>
-		props.screen === 'decisions' ? ClipboardCheck : Send,
-	);
+	const icon = computed(() => {
+		switch (props.screen) {
+			case 'decisions':
+				return ClipboardCheck;
+			case 'manager':
+				return MessageSquare;
+			case 'terminal':
+				return SquareTerminal;
+			default:
+				return Send;
+		}
+	});
 	const label = computed(() => t(`desktop.rail.${props.screen}`));
 	const title = computed(() =>
 		t('desktop.rail.poppedPlaceholderTitle', { screen: label.value }),

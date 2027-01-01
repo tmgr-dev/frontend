@@ -22,6 +22,7 @@
 		activeScreen,
 		pendingDecisions,
 		pendingOutbox,
+		terminalTitle,
 	} from '@/components/desktop/rail/activeScreen';
 	import {
 		dockedScreenTitle,
@@ -155,6 +156,7 @@
 					decisions: pendingDecisions.value,
 					outbox: pendingOutbox.value,
 				},
+				terminalTitle.value,
 			);
 		}
 		return store.state.metaTitle || '';

@@ -464,7 +464,6 @@ pub fn show_main_keep_docked<R: Runtime>(app: &AppHandle<R>) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
-    crate::screens::focus_active_docked(app);
   }
 }
 

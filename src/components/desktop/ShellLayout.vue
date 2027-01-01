@@ -6,7 +6,6 @@
 	>
 		<div class="flex min-h-0 min-w-0 overflow-hidden">
 			<slot name="rail" />
-			<slot name="docked" />
 			<div
 				data-testid="desktop-shell-main"
 				class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"

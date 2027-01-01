@@ -1,9 +1,9 @@
 {
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "terminal",
-	"description": "Terminal: the shell commands, event listening, and voice dictation.",
+	"description": "Terminal (standalone window and embedded in main): the shell commands, event listening, and voice dictation.",
 	"windows": ["terminal"],
-	"webviews": ["terminal"],
+	"webviews": ["terminal", "main"],
 	"permissions": [
 		"allow-screens-trace",
 		"core:event:allow-listen",
@@ -26,7 +26,6 @@
 		"allow-manager-stt-llm-chat",
 		"allow-terminal-llm-suggest",
 		"allow-terminal-ai-generate",
-		"allow-terminal-header-state",
 		"allow-manager-rooms",
 		"allow-manager-send",
 		"allow-manager-stage-draft",
