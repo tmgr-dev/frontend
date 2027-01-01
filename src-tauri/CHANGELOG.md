@@ -1,3 +1,7 @@
+## 0.9.378 — 2027-01-01
+
+- Unified Desktop Sidebar Width & Chrome Polish: align left sidebar width across Tasks, Pages, Manager, Decisions, Outbox, and Terminal to a shared resizable `300px` (`240–440px`) width, hide duplicate bottom status bars inside embedded Manager and Decisions, show the active embedded screen in `StatusBar.vue`, and prevent deactivated `<KeepAlive>` Decisions/Outbox controls from leaking into the TopBar (#1445).
+
 ## 0.9.377 — 2027-01-01
 
 - Desktop Single-WebView App Shell (Steps 2–4): embed Outbox, Decisions, Manager, and Terminal directly in the `main` WebView, remove all `add_child` child-webview plumbing (`DockedScreenBar`, `screen_header.rs`, `screens_suspend`), keep standalone Pop-out windows (`↗`) working cleanly, and add the resizable Right Context Drawer (`◫` / `⌘.`) plus unified `⌘K` Command Palette desktop navigation (#1443, #1444).
