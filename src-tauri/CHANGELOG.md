@@ -1,3 +1,7 @@
+## 0.9.376 — 2027-01-01
+
+- Desktop App Shell Step 1: add `ShellLayout` CSS Grid foundation, in-flow `StatusBar` with Local/Cloud mode dot, unified TopBar Teleport slots + `⌘K` search pill, and reusable `DesktopSplitPane` (#1441).
+
 ## 0.9.374 — 2027-01-01
 
 - Manager Hierarchy Active vs Expired Subagents: keep live and recently active (<15m) subagents at the top sorted newest-first and collapse older/historical subagents under a default-collapsed `Expired (N)` / `Неактивные (N)` toggle (#1434).
