@@ -1,3 +1,9 @@
+## 0.9.373 — 2027-01-01
+
+- 2026 Year in Review Stories & Exporter: interactive 7-slide Year in Review (`/recap/2026`, Dashboard banner & UserMenu entry) with animated counters, 7-day rhythm chart, 2026 mini-heatmap, persona card, per-slide `1080×1920` PNG export, and full `1080×1920` 30 FPS MP4/WebM video export (#1432).
+- Attachment Upload Proxy Fallback: add 8s timeout on direct S3 `PUT` uploads and automatically fall back to `POST /api/tasks/{id}/files/upload` via `api.tmgr.dev` when direct object storage is unreachable, remembering the fallback per session (#1430).
+- API Freeze UX Resilience: show profile loading state while `/api/user` is in flight, surface inline timeout/network errors with `Retry`, cancel stale in-flight requests on navigation via `AbortController`, stop post-unmount Dashboard retries, and add a loading indicator on Board (#1428).
+
 ## 0.9.372 — 2026-12-26
 
 - Voice Call Auth & Direct WebRTC CSP Fix: allow `https://api.tmgr.dev` and `https://api.openai.com` in `manager.html` & `tauri.conf.json` CSP `connect-src` and add cross-window token refresh bridge so Manager Chat Voice Calls connect directly over WebRTC without HTTP 401 errors (#1423).
