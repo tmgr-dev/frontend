@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "Panel kontekstowy",
+		"toggle": "Przełącz panel kontekstowy",
+		"toggleWithHint": "Przełącz panel kontekstowy ({hint})",
+		"close": "Zamknij panel kontekstowy",
+		"resize": "Zmień szerokość panelu kontekstowego",
+		"tabs": {
+			"decisions": "Decyzje",
+			"task": "Zadanie",
+			"notes": "Szybkie notatki"
+		},
+		"decisions": {
+			"loading": "Ładowanie decyzji…",
+			"empty": "Brak otwartych decyzji.",
+			"unavailable": "Skrzynka decyzji jest dostępna na macOS i Linux.",
+			"error": "Nie udało się załadować decyzji.",
+			"retry": "Ponów",
+			"openFull": "Otwórz Decyzje"
+		},
+		"task": {
+			"activeTimers": "Aktywne timery",
+			"empty": "Żaden timer nie działa.",
+			"emptyHint": "Uruchom timer na zadaniu, aby mieć je pod ręką na każdym ekranie.",
+			"openTask": "Otwórz zadanie",
+			"stopTimer": "Zatrzymaj timer",
+			"goToTasks": "Przejdź do Zadań"
+		},
+		"notes": {
+			"placeholder": "Szybkie notatki dla tej przestrzeni…",
+			"savedLocally": "Zapisywane lokalnie dla {workspace}",
+			"savedLocallyDefault": "Zapisywane lokalnie",
+			"clear": "Wyczyść",
+			"chars": "{count} znaków"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "Pulpit",
+		"switchTo": "Przełącz na {screen}",
+		"toggleRightDrawer": "Przełącz prawy panel kontekstowy"
 	}
 }

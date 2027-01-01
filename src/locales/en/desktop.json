@@ -889,5 +889,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "Context drawer",
+		"toggle": "Toggle context drawer",
+		"toggleWithHint": "Toggle context drawer ({hint})",
+		"close": "Close context drawer",
+		"resize": "Resize context drawer",
+		"tabs": {
+			"decisions": "Decisions",
+			"task": "Task",
+			"notes": "Quick Notes"
+		},
+		"decisions": {
+			"loading": "Loading decisions…",
+			"empty": "No open decisions right now.",
+			"unavailable": "Decisions inbox is available on macOS and Linux.",
+			"error": "Could not load decisions.",
+			"retry": "Retry",
+			"openFull": "Open Decisions"
+		},
+		"task": {
+			"activeTimers": "Active timers",
+			"empty": "No running timer right now.",
+			"emptyHint": "Start a timer on a task to keep it pinned here while you work across screens.",
+			"openTask": "Open task",
+			"stopTimer": "Stop timer",
+			"goToTasks": "Go to Tasks"
+		},
+		"notes": {
+			"placeholder": "Jot quick notes for this workspace…",
+			"savedLocally": "Saved locally for {workspace}",
+			"savedLocallyDefault": "Saved locally",
+			"clear": "Clear",
+			"chars": "{count} chars"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "Desktop",
+		"switchTo": "Switch to {screen}",
+		"toggleRightDrawer": "Toggle Right Context Drawer"
 	}
 }

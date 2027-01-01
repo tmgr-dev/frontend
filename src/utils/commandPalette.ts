@@ -1,3 +1,5 @@
+import { railKeysFor, type RailKey } from '@/components/desktop/rail/railState';
+import { rightDrawerShortcutHint } from '@/components/desktop/rightDrawerState';
 import { t } from '@/i18n';
 import { ref } from 'vue';
 
@@ -186,6 +188,36 @@ export const navTargets = (code: string, flags: NavFlags): NavTarget[] =>
 			to: '/settings',
 		},
 	].filter((item): item is NavTarget => !!item);
+
+export type DesktopCommandKind = 'screen' | 'toggle-right-drawer';
+
+export interface DesktopCommandTarget {
+	key: string;
+	kind: DesktopCommandKind;
+	label: string;
+	screen?: RailKey;
+	badge?: string;
+}
+
+export const desktopCommandTargets = (
+	platform: 'macos' | 'windows' | 'linux' | null,
+	isMac: boolean,
+): DesktopCommandTarget[] => [
+	...railKeysFor(platform).map((screen) => ({
+		key: `screen:${screen}`,
+		kind: 'screen' as const,
+		screen,
+		label: t('desktop.commandPalette.switchTo', {
+			screen: t(`desktop.rail.${screen}`),
+		}),
+	})),
+	{
+		key: 'drawer:toggle',
+		kind: 'toggle-right-drawer' as const,
+		label: t('desktop.commandPalette.toggleRightDrawer'),
+		badge: rightDrawerShortcutHint(isMac),
+	},
+];
 
 export interface RecentEntry {
 	kind: 'task' | 'page';

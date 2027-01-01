@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "Panel de contexto",
+		"toggle": "Alternar panel de contexto",
+		"toggleWithHint": "Alternar panel de contexto ({hint})",
+		"close": "Cerrar panel de contexto",
+		"resize": "Cambiar ancho del panel de contexto",
+		"tabs": {
+			"decisions": "Decisiones",
+			"task": "Tarea",
+			"notes": "Notas rápidas"
+		},
+		"decisions": {
+			"loading": "Cargando decisiones…",
+			"empty": "No hay decisiones abiertas ahora mismo.",
+			"unavailable": "La bandeja de decisiones está disponible en macOS y Linux.",
+			"error": "No se pudieron cargar las decisiones.",
+			"retry": "Reintentar",
+			"openFull": "Abrir Decisiones"
+		},
+		"task": {
+			"activeTimers": "Temporizadores activos",
+			"empty": "No hay ningún temporizador activo.",
+			"emptyHint": "Inicia un temporizador en una tarea para mantenerla visible mientras cambias de pantalla.",
+			"openTask": "Abrir tarea",
+			"stopTimer": "Detener temporizador",
+			"goToTasks": "Ir a Tareas"
+		},
+		"notes": {
+			"placeholder": "Anota ideas rápidas para este espacio…",
+			"savedLocally": "Guardado localmente para {workspace}",
+			"savedLocallyDefault": "Guardado localmente",
+			"clear": "Limpiar",
+			"chars": "{count} caracteres"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "Escritorio",
+		"switchTo": "Cambiar a {screen}",
+		"toggleRightDrawer": "Alternar panel de contexto derecho"
 	}
 }

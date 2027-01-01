@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "コンテキストドロワー",
+		"toggle": "コンテキストドロワーを切り替え",
+		"toggleWithHint": "コンテキストドロワーを切り替え ({hint})",
+		"close": "コンテキストドロワーを閉じる",
+		"resize": "コンテキストドロワーの幅を変更",
+		"tabs": {
+			"decisions": "決定",
+			"task": "タスク",
+			"notes": "クイックメモ"
+		},
+		"decisions": {
+			"loading": "決定を読み込み中…",
+			"empty": "現在未処理の決定はありません。",
+			"unavailable": "決定インボックスは macOS と Linux で利用できます。",
+			"error": "決定を読み込めませんでした。",
+			"retry": "再試行",
+			"openFull": "決定を開く"
+		},
+		"task": {
+			"activeTimers": "実行中のタイマー",
+			"empty": "現在実行中のタイマーはありません。",
+			"emptyHint": "タスクでタイマーを開始すると、他の画面でもここに表示されます。",
+			"openTask": "タスクを開く",
+			"stopTimer": "タイマーを停止",
+			"goToTasks": "タスクへ移動"
+		},
+		"notes": {
+			"placeholder": "このワークスペースのメモを入力…",
+			"savedLocally": "{workspace} 用にローカル保存されます",
+			"savedLocallyDefault": "ローカル保存されます",
+			"clear": "クリア",
+			"chars": "{count} 文字"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "デスクトップ",
+		"switchTo": "{screen} に切り替え",
+		"toggleRightDrawer": "右コンテキストドロワーを切り替え"
 	}
 }

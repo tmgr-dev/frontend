@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "Kontextleiste",
+		"toggle": "Kontextleiste umschalten",
+		"toggleWithHint": "Kontextleiste umschalten ({hint})",
+		"close": "Kontextleiste schließen",
+		"resize": "Breite der Kontextleiste ändern",
+		"tabs": {
+			"decisions": "Entscheidungen",
+			"task": "Aufgabe",
+			"notes": "Kurznotizen"
+		},
+		"decisions": {
+			"loading": "Entscheidungen werden geladen…",
+			"empty": "Derzeit keine offenen Entscheidungen.",
+			"unavailable": "Der Entscheidungs-Posteingang ist unter macOS und Linux verfügbar.",
+			"error": "Entscheidungen konnten nicht geladen werden.",
+			"retry": "Erneut versuchen",
+			"openFull": "Entscheidungen öffnen"
+		},
+		"task": {
+			"activeTimers": "Aktive Timer",
+			"empty": "Derzeit läuft kein Timer.",
+			"emptyHint": "Starte einen Timer für eine Aufgabe, um sie über alle Ansichten hinweg griffbereit zu halten.",
+			"openTask": "Aufgabe öffnen",
+			"stopTimer": "Timer stoppen",
+			"goToTasks": "Zu Aufgaben"
+		},
+		"notes": {
+			"placeholder": "Schnelle Notizen für diesen Workspace…",
+			"savedLocally": "Lokal gespeichert für {workspace}",
+			"savedLocallyDefault": "Lokal gespeichert",
+			"clear": "Leeren",
+			"chars": "{count} Zeichen"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "Desktop",
+		"switchTo": "Wechseln zu {screen}",
+		"toggleRightDrawer": "Rechte Kontextleiste umschalten"
 	}
 }

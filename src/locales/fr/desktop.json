@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "Panneau contextuel",
+		"toggle": "Afficher ou masquer le panneau contextuel",
+		"toggleWithHint": "Panneau contextuel ({hint})",
+		"close": "Fermer le panneau contextuel",
+		"resize": "Redimensionner le panneau contextuel",
+		"tabs": {
+			"decisions": "Décisions",
+			"task": "Tâche",
+			"notes": "Notes rapides"
+		},
+		"decisions": {
+			"loading": "Chargement des décisions…",
+			"empty": "Aucune décision ouverte pour le moment.",
+			"unavailable": "La boîte de décisions est disponible sur macOS et Linux.",
+			"error": "Impossible de charger les décisions.",
+			"retry": "Réessayer",
+			"openFull": "Ouvrir Décisions"
+		},
+		"task": {
+			"activeTimers": "Minuteurs actifs",
+			"empty": "Aucun minuteur en cours.",
+			"emptyHint": "Lancez un minuteur sur une tâche pour la garder à portée de main sur chaque écran.",
+			"openTask": "Ouvrir la tâche",
+			"stopTimer": "Arrêter le minuteur",
+			"goToTasks": "Aller aux Tâches"
+		},
+		"notes": {
+			"placeholder": "Prenez des notes rapides pour cet espace…",
+			"savedLocally": "Enregistré localement pour {workspace}",
+			"savedLocallyDefault": "Enregistré localement",
+			"clear": "Effacer",
+			"chars": "{count} car."
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "Bureau",
+		"switchTo": "Aller à {screen}",
+		"toggleRightDrawer": "Afficher/masquer le panneau contextuel droit"
 	}
 }

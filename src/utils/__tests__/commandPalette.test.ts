@@ -1,5 +1,6 @@
 import {
 	commandPaletteOpen,
+	desktopCommandTargets,
 	hotkeyHint,
 	isCommandPaletteHotkey,
 	loadRecent,
@@ -313,5 +314,35 @@ describe('openCommandPalette', () => {
 		setCommandPaletteAvailability(() => true);
 		openCommandPalette();
 		expect(commandPaletteOpen.value).toBe(true);
+	});
+});
+
+describe('desktopCommandTargets', () => {
+	it('lists all 6 desktop screens plus right drawer toggle on macOS', () => {
+		const targets = desktopCommandTargets('macos', true);
+		expect(targets.map((item) => item.key)).toEqual([
+			'screen:tasks',
+			'screen:pages',
+			'screen:manager',
+			'screen:decisions',
+			'screen:outbox',
+			'screen:terminal',
+			'drawer:toggle',
+		]);
+		const drawer = targets.find((item) => item.key === 'drawer:toggle');
+		expect(drawer?.badge).toBe('⌘.');
+	});
+
+	it('omits unavailable screens on Windows and uses Ctrl . hint', () => {
+		const targets = desktopCommandTargets('windows', false);
+		expect(targets.map((item) => item.key)).toEqual([
+			'screen:tasks',
+			'screen:pages',
+			'screen:manager',
+			'screen:terminal',
+			'drawer:toggle',
+		]);
+		const drawer = targets.find((item) => item.key === 'drawer:toggle');
+		expect(drawer?.badge).toBe('Ctrl .');
 	});
 });

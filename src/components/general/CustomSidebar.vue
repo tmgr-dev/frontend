@@ -11,26 +11,36 @@
 		isDesktopApp,
 	} from '@/utils/desktop';
 
+	import { listChats } from '@/actions/tmgr/chats';
 	import SidebarCategoriesSection from '@/components/categories/SidebarCategoriesSection.vue';
 	import ActiveCursorAgents from '@/components/cursor/ActiveCursorAgents.vue';
 	import DesktopAppBar from '@/components/desktop/DesktopAppBar.vue';
+	import DesktopScreenSidebar from '@/components/desktop/DesktopScreenSidebar.vue';
 	import LocalMoveBanner from '@/components/desktop/LocalMoveBanner.vue';
 	import LocalOnlyBanner from '@/components/desktop/LocalOnlyBanner.vue';
 	import LocalUpgradeHost from '@/components/desktop/LocalUpgradeHost.vue';
-	import DesktopScreenSidebar from '@/components/desktop/DesktopScreenSidebar.vue';
+	import MoveToCloudHost from '@/components/desktop/MoveToCloudHost.vue';
 	import {
 		activeScreen,
 		pendingDecisions,
 		pendingOutbox,
 		terminalTitle,
 	} from '@/components/desktop/rail/activeScreen';
+	import RailBottom from '@/components/desktop/rail/RailBottom.vue';
+	import { railBottomEl } from '@/components/desktop/rail/railHost';
 	import {
 		dockedScreenTitle,
 		isEmbeddedMainScreen,
-		screenForRoute,
 		SCREEN_SIDEBAR_WIDTH,
+		screenForRoute,
 	} from '@/components/desktop/rail/railState';
-	import MoveToCloudHost from '@/components/desktop/MoveToCloudHost.vue';
+	import RightContextDrawer from '@/components/desktop/RightContextDrawer.vue';
+	import {
+		installRightDrawerHotkey,
+		rightDrawer,
+		rightDrawerShortcutHint,
+		toggleRightDrawer,
+	} from '@/components/desktop/rightDrawerState';
 	import Confirm from '@/components/general/Confirm.vue';
 	import EmailVerifyBanner from '@/components/general/EmailVerifyBanner.vue';
 	import GlobalSearch from '@/components/general/GlobalSearch.vue';
@@ -68,30 +78,34 @@
 	} from '@/components/ui/sidebar';
 	import AddTaskModalTrigger from '@/components/ui/sidebar/AddTaskModalTrigger.vue';
 	import SidebarMobileCloser from '@/components/ui/sidebar/SidebarMobileCloser.vue';
-	import { useWorkspaceSwitcher } from '@/composable/useWorkspaceSwitcher';
 	import { setDocumentTitle } from '@/composable/useDocumentTitle';
 	import { useFeatureToggles } from '@/composable/useFeatureToggles';
-	import { usePusher } from '@/composable/usePusher';
-	import { listChats } from '@/actions/tmgr/chats';
 	import { useNavHistory } from '@/composable/useNavHistory';
-	import { isLocalWorkspaceId } from '@/local/classify';
+	import { usePusher } from '@/composable/usePusher';
+	import { useWorkspaceSwitcher } from '@/composable/useWorkspaceSwitcher';
 	import { t } from '@/i18n';
+	import { isLocalWorkspaceId } from '@/local/classify';
 	import store from '@/store';
 	import HelpMenu from '@/tours/ui/HelpMenu.vue';
 	import { pagesAvailable } from '@/utils/pagesTree';
 	import { useDebounceFn, useEventListener, useMediaQuery } from '@vueuse/core';
-	import { ArrowLeft, ArrowRight, Search, Sparkles } from 'lucide-vue-next';
+	import {
+		ArrowLeft,
+		ArrowRight,
+		PanelRight,
+		Search,
+		Sparkles,
+	} from 'lucide-vue-next';
 	import {
 		computed,
 		defineAsyncComponent,
 		onBeforeUnmount,
+		onMounted,
 		ref,
 		watch,
 	} from 'vue';
 	import { useRoute } from 'vue-router';
 	import MainNavGroup from './nav/MainNavGroup.vue';
-	import RailBottom from '@/components/desktop/rail/RailBottom.vue';
-	import { railBottomEl } from '@/components/desktop/rail/railHost';
 	import ToolsNavList from './nav/ToolsNavList.vue';
 	import UserMenu from './nav/UserMenu.vue';
 	import WorkspaceMenu from './nav/WorkspaceMenu.vue';
@@ -120,6 +134,8 @@
 	const isMac = desktopPlatform() === 'macos';
 	const commandPaletteHint = hotkeyHint(isMac);
 	const commandPaletteShortcut = isMac ? 'Meta+K' : 'Control+K';
+	const rightDrawerHint = rightDrawerShortcutHint(isMac);
+	const rightDrawerShortcut = isMac ? 'Meta+.' : 'Control+.';
 	const navHistory = useNavHistory();
 	const { canBack, canForward } = navHistory;
 	const isLocalOnly = computed(() => store.getters.isLocalOnly === true);
@@ -234,7 +250,17 @@
 		},
 		{ immediate: true },
 	);
+	let stopRightDrawerHotkey: (() => void) | null = null;
+	onMounted(() => {
+		if (isDesktop) {
+			stopRightDrawerHotkey = installRightDrawerHotkey(isMac);
+		}
+	});
 	onBeforeUnmount(() => {
+		if (stopRightDrawerHotkey) {
+			stopRightDrawerHotkey();
+			stopRightDrawerHotkey = null;
+		}
 		if (chatsChannel && chatsSubscription) {
 			usePusher().unsubscribeHandler(chatsChannel, chatsSubscription);
 		}
@@ -448,6 +474,28 @@
 							}}</kbd>
 						</button>
 						<ActiveTimersTop v-if="isDesktop" :tasks="activeTasks" />
+						<button
+							v-if="isDesktop"
+							type="button"
+							data-testid="shell-topbar-right-drawer"
+							:aria-pressed="rightDrawer.open ? 'true' : 'false'"
+							:aria-label="$t('desktop.rightDrawer.toggle')"
+							:aria-keyshortcuts="rightDrawerShortcut"
+							:title="
+								$t('desktop.rightDrawer.toggleWithHint', {
+									hint: rightDrawerHint,
+								})
+							"
+							class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors hover:bg-surface-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+							:class="
+								rightDrawer.open
+									? 'border-border bg-sidebar-accent text-ink'
+									: 'border-transparent text-ink-subtle'
+							"
+							@click="toggleRightDrawer()"
+						>
+							<PanelRight class="h-4 w-4 shrink-0" aria-hidden="true" />
+						</button>
 						<div
 							data-tauri-drag-region
 							class="flex shrink-0 items-center gap-2"
@@ -475,13 +523,25 @@
 				</header>
 
 				<div
-					:class="
-						isEmbeddedScreen
-							? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-							: 'flex min-h-max flex-1 flex-col gap-4 max-sm:overflow-x-clip'
-					"
+					class="flex min-h-0 min-w-0 flex-1"
+					:class="isEmbeddedScreen ? 'overflow-hidden' : ''"
 				>
-					<slot />
+					<div
+						:class="
+							isEmbeddedScreen
+								? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+								: 'flex min-h-max min-w-0 flex-1 flex-col gap-4 max-sm:overflow-x-clip'
+						"
+					>
+						<slot />
+					</div>
+					<RightContextDrawer
+						v-if="isDesktop"
+						:active-tasks="activeTasks"
+						:workspace-id="activeWorkspace?.id ?? null"
+						:workspace-code="activeWorkspace?.code ?? null"
+						:workspace-name="activeWorkspace?.name ?? null"
+					/>
 				</div>
 			</SidebarInset>
 			<LocalAgentPanel

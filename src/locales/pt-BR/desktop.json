@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "Painel de contexto",
+		"toggle": "Alternar painel de contexto",
+		"toggleWithHint": "Alternar painel de contexto ({hint})",
+		"close": "Fechar painel de contexto",
+		"resize": "Redimensionar painel de contexto",
+		"tabs": {
+			"decisions": "Decisões",
+			"task": "Tarefa",
+			"notes": "Notas rápidas"
+		},
+		"decisions": {
+			"loading": "Carregando decisões…",
+			"empty": "Nenhuma decisão aberta no momento.",
+			"unavailable": "A caixa de decisões está disponível no macOS e Linux.",
+			"error": "Não foi possível carregar as decisões.",
+			"retry": "Tentar novamente",
+			"openFull": "Abrir Decisões"
+		},
+		"task": {
+			"activeTimers": "Cronômetros ativos",
+			"empty": "Nenhum cronômetro em execução.",
+			"emptyHint": "Inicie um cronômetro em uma tarefa para mantê-la acessível em qualquer tela.",
+			"openTask": "Abrir tarefa",
+			"stopTimer": "Parar cronômetro",
+			"goToTasks": "Ir para Tarefas"
+		},
+		"notes": {
+			"placeholder": "Anote ideias rápidas para este workspace…",
+			"savedLocally": "Salvo localmente para {workspace}",
+			"savedLocallyDefault": "Salvo localmente",
+			"clear": "Limpar",
+			"chars": "{count} caracteres"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "Desktop",
+		"switchTo": "Mudar para {screen}",
+		"toggleRightDrawer": "Alternar painel de contexto direito"
 	}
 }

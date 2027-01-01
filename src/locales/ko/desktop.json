@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "컨텍스트 서랍",
+		"toggle": "컨텍스트 서랍 전환",
+		"toggleWithHint": "컨텍스트 서랍 전환 ({hint})",
+		"close": "컨텍스트 서랍 닫기",
+		"resize": "컨텍스트 서랍 너비 조절",
+		"tabs": {
+			"decisions": "결정",
+			"task": "작업",
+			"notes": "빠른 메모"
+		},
+		"decisions": {
+			"loading": "결정 불러오는 중…",
+			"empty": "현재 열린 결정이 없습니다.",
+			"unavailable": "결정 보관함은 macOS와 Linux에서 사용할 수 있습니다.",
+			"error": "결정을 불러오지 못했습니다.",
+			"retry": "다시 시도",
+			"openFull": "결정 열기"
+		},
+		"task": {
+			"activeTimers": "실행 중인 타이머",
+			"empty": "현재 실행 중인 타이머가 없습니다.",
+			"emptyHint": "작업에서 타이머를 시작하면 다른 화면에서도 여기에 고정됩니다.",
+			"openTask": "작업 열기",
+			"stopTimer": "타이머 중지",
+			"goToTasks": "작업으로 이동"
+		},
+		"notes": {
+			"placeholder": "이 워크스페이스에 대한 빠른 메모를 남겨보세요…",
+			"savedLocally": "{workspace}에 로컬 저장됨",
+			"savedLocallyDefault": "로컬 저장됨",
+			"clear": "지우기",
+			"chars": "{count}자"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "데스크톱",
+		"switchTo": "{screen}(으)로 전환",
+		"toggleRightDrawer": "오른쪽 컨텍스트 서랍 전환"
 	}
 }

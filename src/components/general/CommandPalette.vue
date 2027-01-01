@@ -88,9 +88,20 @@
 </template>
 
 <script lang="ts">
-	import { t } from '@/i18n';
 	import { searchPages, type PageSearchHit } from '@/actions/tmgr/pages';
 	import { getTasks, type Task } from '@/actions/tmgr/tasks';
+	import { activeScreen } from '@/components/desktop/rail/activeScreen';
+	import {
+		holdDockedSuspend,
+		useDockedSuspend,
+	} from '@/components/desktop/rail/dockedSuspend';
+	import {
+		railRoute,
+		writeLastScreen,
+		type RailKey,
+	} from '@/components/desktop/rail/railState';
+	import { showScreen } from '@/components/desktop/rail/screenCommands';
+	import { toggleRightDrawer } from '@/components/desktop/rightDrawerState';
 	import {
 		Command,
 		CommandGroup,
@@ -105,8 +116,10 @@
 		DialogTitle,
 	} from '@/components/ui/dialog';
 	import { useFeatureToggles } from '@/composable/useFeatureToggles';
+	import { t } from '@/i18n';
 	import {
 		commandPaletteOpen,
+		desktopCommandTargets,
 		isCommandPaletteHotkey,
 		loadRecent,
 		navTargets,
@@ -119,12 +132,6 @@
 		takeReturnFocus,
 		type RecentEntry,
 	} from '@/utils/commandPalette';
-	import { activeScreen } from '@/components/desktop/rail/activeScreen';
-	import {
-		holdDockedSuspend,
-		useDockedSuspend,
-	} from '@/components/desktop/rail/dockedSuspend';
-	import { showScreen } from '@/components/desktop/rail/screenCommands';
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { openPageWindow, pageWindowTarget } from '@/utils/pageWindow';
 	import {
@@ -140,10 +147,16 @@
 	import { generateTaskUrl } from '@/utils/url';
 	import {
 		Briefcase,
+		ClipboardCheck,
 		ClipboardList,
 		Compass,
 		FileText,
 		History,
+		LayoutGrid,
+		MessageSquare,
+		PanelRight,
+		Send,
+		SquareTerminal,
 	} from 'lucide-vue-next';
 	import type { ComboboxItemEmits } from 'radix-vue';
 	import {
@@ -171,7 +184,7 @@
 		is_local?: boolean;
 	}
 
-	type ItemKind = 'task' | 'page' | 'nav' | 'workspace';
+	type ItemKind = 'task' | 'page' | 'nav' | 'workspace' | 'desktop';
 
 	interface PaletteItem {
 		value: string;
@@ -183,7 +196,18 @@
 		to?: string;
 		recent?: RecentEntry;
 		workspace?: Workspace;
+		desktopAction?: 'toggle-right-drawer';
+		desktopScreen?: RailKey;
 	}
+
+	const DESKTOP_SCREEN_ICONS: Record<RailKey, Component> = {
+		tasks: LayoutGrid,
+		pages: FileText,
+		manager: MessageSquare,
+		decisions: ClipboardCheck,
+		outbox: Send,
+		terminal: SquareTerminal,
+	};
 
 	type SelectEvent = ComboboxItemEmits['select'][0];
 
@@ -206,7 +230,8 @@
 			const router = useRouter();
 			const route = useRoute();
 			const { isFeatureEnabled, showSurface } = useFeatureToggles();
-			const isMac = desktopPlatform() === 'macos';
+			const platform = desktopPlatform();
+			const isMac = platform === 'macos';
 			const isDesktop = isDesktopApp();
 
 			const open = commandPaletteOpen;
@@ -234,6 +259,28 @@
 				pagesAvailable(workspace.value, isFeatureEnabled('pages')),
 			);
 			const trimmed = computed(() => normalizeQuery(query.value));
+
+			const desktopItems = computed<PaletteItem[]>(() => {
+				if (!isDesktop) return [];
+				const targets = desktopCommandTargets(platform, isMac);
+				return rankByLabel(targets, trimmed.value, (item) => item.label).map(
+					(target) => ({
+						value: `desktop:${target.key}`,
+						kind: 'desktop' as const,
+						label: target.label,
+						icon:
+							target.kind === 'toggle-right-drawer'
+								? PanelRight
+								: DESKTOP_SCREEN_ICONS[target.screen!],
+						badge: target.badge,
+						desktopAction:
+							target.kind === 'toggle-right-drawer'
+								? 'toggle-right-drawer'
+								: undefined,
+						desktopScreen: target.screen,
+					}),
+				);
+			});
 
 			const navItems = computed<PaletteItem[]>(() => {
 				if (!workspace.value) return [];
@@ -338,6 +385,13 @@
 							})),
 						});
 					}
+				}
+				if (isDesktop) {
+					list.push({
+						key: 'desktop',
+						heading: t('desktop.commandPalette.groupDesktop'),
+						items: desktopItems.value,
+					});
 				}
 				list.push({
 					key: 'navigation',
@@ -480,6 +534,39 @@
 			const activate = async (item: PaletteItem, newTab: boolean) => {
 				const leaveDocked = isDesktop && !!activeScreen.value;
 				open.value = false;
+				if (item.desktopAction === 'toggle-right-drawer') {
+					toggleRightDrawer();
+					return;
+				}
+				if (item.desktopScreen) {
+					const screen = item.desktopScreen;
+					if (screen === 'tasks' || screen === 'pages') {
+						const path = railRoute(screen, workspace.value?.code);
+						if (!path) return;
+						if (!leaveDocked) {
+							await router.push(path);
+							writeLastScreen(screen);
+							await showScreen(screen);
+							return;
+						}
+						await holdDockedSuspend('command-palette-nav', async () => {
+							const failure = await router.push(path);
+							if (
+								isNavigationFailure(failure, NavigationFailureType.aborted) ||
+								isNavigationFailure(failure, NavigationFailureType.cancelled)
+							) {
+								return;
+							}
+							await nextTick();
+							writeLastScreen(screen);
+							await showScreen(screen);
+						});
+						return;
+					}
+					writeLastScreen(screen);
+					await showScreen(screen);
+					return;
+				}
 				if (item.workspace) {
 					if (leaveDocked) {
 						await holdDockedSuspend('command-palette-nav', async () => {

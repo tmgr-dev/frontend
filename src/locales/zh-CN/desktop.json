@@ -794,5 +794,45 @@
 	"terminal": {
 		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
 		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+	},
+	"rightDrawer": {
+		"title": "上下文侧栏",
+		"toggle": "切换上下文侧栏",
+		"toggleWithHint": "切换上下文侧栏 ({hint})",
+		"close": "关闭上下文侧栏",
+		"resize": "调整上下文侧栏宽度",
+		"tabs": {
+			"decisions": "决策",
+			"task": "任务",
+			"notes": "快速笔记"
+		},
+		"decisions": {
+			"loading": "正在加载决策…",
+			"empty": "当前没有待处理的决策。",
+			"unavailable": "决策收件箱仅在 macOS 和 Linux 上可用。",
+			"error": "无法加载决策。",
+			"retry": "重试",
+			"openFull": "打开决策"
+		},
+		"task": {
+			"activeTimers": "运行中的计时器",
+			"empty": "当前没有运行中的计时器。",
+			"emptyHint": "为任务启动计时器后，可在切换页面时随时查看。",
+			"openTask": "打开任务",
+			"stopTimer": "停止计时器",
+			"goToTasks": "前往任务"
+		},
+		"notes": {
+			"placeholder": "为此工作区记录快速笔记…",
+			"savedLocally": "已本地保存至 {workspace}",
+			"savedLocallyDefault": "已本地保存",
+			"clear": "清空",
+			"chars": "{count} 字符"
+		}
+	},
+	"commandPalette": {
+		"groupDesktop": "桌面",
+		"switchTo": "切换到 {screen}",
+		"toggleRightDrawer": "切换右侧上下文侧栏"
 	}
 }
