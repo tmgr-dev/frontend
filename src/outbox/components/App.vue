@@ -1,6 +1,9 @@
 <template>
 	<div class="ob-shell" :class="{ 'ob-embedded': embedded }">
-		<Teleport v-if="embedded && topbarLeftReady" to="#shell-topbar-left">
+		<Teleport
+			v-if="embedded && !isDeactivated && topbarLeftReady"
+			to="#shell-topbar-left"
+		>
 			<div
 				data-testid="embedded-outbox-progress"
 				data-tauri-drag-region
@@ -35,7 +38,10 @@
 			</div>
 		</Teleport>
 
-		<Teleport v-if="embedded && topbarRightReady" to="#shell-topbar-right">
+		<Teleport
+			v-if="embedded && !isDeactivated && topbarRightReady"
+			to="#shell-topbar-right"
+		>
 			<button
 				type="button"
 				data-testid="outbox-focus-toggle"
@@ -213,6 +219,16 @@
 						{{ $t(`outbox.empty.${tab}`) }}
 					</div>
 				</div>
+				<div
+					v-if="embedded"
+					class="ob-resize"
+					role="separator"
+					aria-orientation="vertical"
+					aria-label="Resize sidebar"
+					data-testid="outbox-sidebar-resize"
+					@pointerdown="startShellSidebarResize"
+					@dblclick="resetShellSidebarWidth"
+				/>
 			</aside>
 
 			<main class="ob-main">
@@ -285,8 +301,12 @@
 								>
 									{{
 										isContextOpen
-											? `▴ ${$t('outbox.context.hide', { count: current.contextMessages.length })}`
-											: `▾ ${$t('outbox.context.show', { count: current.contextMessages.length })}`
+											? `▴ ${$t('outbox.context.hide', {
+													count: current.contextMessages.length,
+												})}`
+											: `▾ ${$t('outbox.context.show', {
+													count: current.contextMessages.length,
+												})}`
 									}}
 								</button>
 							</div>
@@ -526,6 +546,10 @@
 
 <script lang="ts">
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
+	import {
+		resetShellSidebarWidth,
+		startShellSidebarResize,
+	} from '@/components/desktop/sidebarWidth';
 	import { i18n, t } from '@/i18n';
 	import { desktopPlatform } from '@/utils/desktop';
 	import { isEmbedded } from '@/utils/embedded';
@@ -535,7 +559,6 @@
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { ExternalLink } from 'lucide-vue-next';
 	import { defineComponent } from 'vue';
-	import { fallbackTab, OUTBOX_PLACE_KEY, parseLastPlace } from '../lastPlace';
 	import {
 		copyAndOpenOutboxDraft,
 		onOutboxChanged,
@@ -546,6 +569,7 @@
 		outboxSnooze,
 		outboxUpdateDraft,
 	} from '../api';
+	import { fallbackTab, OUTBOX_PLACE_KEY, parseLastPlace } from '../lastPlace';
 	import {
 		channelBadgeCode,
 		channelDisplayName,
@@ -812,6 +836,8 @@
 			if (this.draftSaveTimer) clearTimeout(this.draftSaveTimer);
 		},
 		methods: {
+			startShellSidebarResize,
+			resetShellSidebarWidth,
 			flushOnHide(event: Event) {
 				if (event.type !== 'pagehide' && document.visibilityState !== 'hidden')
 					return;

@@ -16,9 +16,9 @@
 			<button
 				type="button"
 				:data-testid="`desktop-rail-${item.key}`"
-				class="relative flex flex-col items-center gap-1 rounded-[10px] px-0.5 py-2 text-[10px] font-semibold text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+				class="relative flex flex-col items-center gap-1 rounded-[10px] px-0.5 py-2 text-[10px] font-semibold transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
 				:class="[
-					item.active ? 'bg-sidebar-accent text-ink' : '',
+					item.active ? 'bg-sidebar-accent text-ink' : 'text-ink-muted',
 					item.popped ? 'opacity-45' : '',
 				]"
 				:data-popped="item.popped ? 'true' : undefined"

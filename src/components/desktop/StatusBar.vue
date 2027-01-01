@@ -166,6 +166,16 @@
 <script>
 	import ActiveCursorAgents from '@/components/cursor/ActiveCursorAgents.vue';
 	import {
+		activeScreen,
+		pendingDecisions,
+		pendingOutbox,
+		terminalTitle,
+	} from '@/components/desktop/rail/activeScreen';
+	import {
+		dockedScreenTitle,
+		isEmbeddedMainScreen,
+	} from '@/components/desktop/rail/railState';
+	import {
 		DropdownMenu,
 		DropdownMenuContent,
 		DropdownMenuItem,
@@ -344,12 +354,27 @@
 				return t('desktop.statusBar.cloud');
 			});
 
+			const title = computed(() => {
+				if (isDesktop && isEmbeddedMainScreen(activeScreen.value)) {
+					return dockedScreenTitle(
+						activeScreen.value,
+						t(`desktop.rail.${activeScreen.value}`),
+						{
+							decisions: pendingDecisions.value,
+							outbox: pendingOutbox.value,
+						},
+						terminalTitle.value,
+					);
+				}
+				return store.state.metaTitle || '';
+			});
+
 			return {
 				localOnly,
 				workspace,
 				isLocalMode,
 				modeTooltip,
-				title: computed(() => store.state.metaTitle || ''),
+				title,
 				aiPanelOpen: computed(() => store.state.aiPanelOpen),
 				aiEnabled: computed(() =>
 					store.getters['featureToggles/isFeatureEnabled']('ai.assistant'),

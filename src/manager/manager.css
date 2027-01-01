@@ -2935,6 +2935,7 @@ html.dark .manager .qt[role='button']:hover {
 	min-height: 0;
 }
 .manager.app-shell.manager-embedded {
+	grid-template-rows: minmax(0, 1fr);
 	height: 100%;
 	width: 100%;
 }

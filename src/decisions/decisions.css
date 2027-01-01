@@ -1911,6 +1911,10 @@ html.dark .decisions-root {
 		flex: 1;
 		min-height: 0;
 	}
+	&.decisions-embedded .sidebar {
+		width: var(--shell-sidebar-w, 300px);
+		max-width: max(240px, min(50%, calc(100% - 688px)));
+	}
 	&.decisions-embedded .statusbar {
 		position: relative;
 		bottom: auto;

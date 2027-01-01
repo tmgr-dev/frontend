@@ -188,7 +188,12 @@
 	min-height: 0;
 }
 
-.ob-body.focus {
+.ob-shell.ob-embedded .ob-body {
+	grid-template-columns: var(--shell-sidebar-w, 300px) minmax(0, 1fr);
+}
+
+.ob-body.focus,
+.ob-shell.ob-embedded .ob-body.focus {
 	grid-template-columns: minmax(0, 1fr);
 }
 
@@ -197,11 +202,29 @@
 }
 
 .ob-list {
+	position: relative;
 	border-right: 1px solid var(--ob-line);
 	background: var(--ob-sunken);
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
+}
+
+.ob-resize {
+	position: absolute;
+	top: 0;
+	right: -2px;
+	bottom: 0;
+	width: 4px;
+	z-index: 5;
+	cursor: col-resize;
+	touch-action: none;
+	transition: background 0.15s ease;
+}
+
+.ob-resize:hover,
+.ob-resize:active {
+	background: color-mix(in srgb, var(--ob-brand) 45%, transparent);
 }
 
 .ob-tabs {

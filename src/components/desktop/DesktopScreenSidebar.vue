@@ -1,9 +1,7 @@
 <script lang="ts">
 	import AsyncContent from '@/components/async/AsyncContent.vue';
-	import {
-		screenForRoute,
-		SCREEN_SIDEBAR_WIDTH,
-	} from '@/components/desktop/rail/railState';
+	import { screenForRoute } from '@/components/desktop/rail/railState';
+	import { shellSidebarWidth } from '@/components/desktop/sidebarWidth';
 	import TasksScreenList from '@/components/general/nav/TasksScreenList.vue';
 	import SidebarPagesSection from '@/components/pagesNav/SidebarPagesSection.vue';
 	import { Button } from '@/components/ui/button';
@@ -51,7 +49,7 @@
 			const width = computed(() =>
 				props.hidden || !open.value || isMobile.value
 					? '0px'
-					: SCREEN_SIDEBAR_WIDTH,
+					: `${shellSidebarWidth.value}px`,
 			);
 			watch(
 				width,

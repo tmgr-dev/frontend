@@ -43,6 +43,8 @@ describe('Decisions App header', () => {
 	it('drops the sidebar brand row', () => {
 		expect(template('QueueList.vue')).not.toMatch(/class="ws"|class="badge"/);
 		expect(app).not.toContain(':subtitle=');
-		expect(app).toMatch(/<footer class="statusbar">[\s\S]*?doom-sub/);
+		expect(app).toMatch(
+			/<footer v-if="!embedded" class="statusbar">[\s\S]*?doom-sub/,
+		);
 	});
 });
