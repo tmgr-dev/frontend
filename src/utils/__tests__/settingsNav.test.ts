@@ -38,7 +38,7 @@ const item = (key: string): SettingsNavItem =>
 describe('settingsNavGroups', () => {
 	it('shows every group and item when all flags are on', () => {
 		expect(shape(ALL_ON)).toEqual({
-			Account: ['Profile', 'Notifications', 'Smart Devices', 'Privacy'],
+			Account: ['Profile', 'Notifications', 'Tokens & access', 'Privacy'],
 			Workspace: [
 				'General',
 				'Modules',
@@ -54,7 +54,7 @@ describe('settingsNavGroups', () => {
 
 	it('cloud web user with every optional flag off keeps the cloud items', () => {
 		expect(shape(ALL_OFF)).toEqual({
-			Account: ['Profile', 'Notifications', 'Smart Devices', 'Privacy'],
+			Account: ['Profile', 'Notifications', 'Tokens & access', 'Privacy'],
 			Workspace: ['General', 'Modules'],
 			Agents: ['Agent work'],
 			App: ['Theme', 'About'],
@@ -69,7 +69,7 @@ describe('settingsNavGroups', () => {
 		});
 	});
 
-	it('local-only hides Notifications, Smart Devices, Agent work and Agent alerts', () => {
+	it('local-only hides Notifications, Tokens & access, Agent work and Agent alerts', () => {
 		const visible = keys({ ...ALL_ON, isLocalOnly: true });
 		for (const key of [
 			'notification',

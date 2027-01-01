@@ -1,4 +1,10 @@
 {
+	"defaultStatuses": {
+		"backlog": "Backlog",
+		"inProgress": "In progress",
+		"done": "Done",
+		"archived": "Archived"
+	},
 	"taskCount": {
 		"label": "{n} task | {n} tasks",
 		"inProgress": "{n} in progress",

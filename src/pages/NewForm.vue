@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { formatStatusName } from '@/utils/statusLabel';
 	import {
 		Category,
 		getCategories,
@@ -2798,7 +2799,7 @@
 										class="mr-3 inline-block size-2 shrink-0 rounded-full"
 										:style="{ backgroundColor: status.color }"
 									/>
-									{{ status.name }}
+									{{ formatStatusName(status.name) }}
 								</SelectItem>
 							</SelectContent>
 						</Select>

@@ -1,4 +1,4 @@
-import { t, te } from '@/i18n';
+import { currentLocale, t, te } from '@/i18n';
 import { humanizeGroupName, humanizeKey } from '@/utils/featureToggleCopy';
 import { moduleNeedsAccount } from '@/utils/localOnly';
 
@@ -413,6 +413,16 @@ export const presetNotes = (
 
 const PRESET_SUMMARY_KEYS = [
 	'personal',
+	'business',
+	'team',
+	'developer',
+	'everything',
+	'minimal',
+];
+
+const PRESET_TITLE_KEYS = [
+	'personal',
+	'business',
 	'team',
 	'developer',
 	'everything',
@@ -422,7 +432,14 @@ const PRESET_SUMMARY_KEYS = [
 export const presetCard = (
 	preset: Pick<ModulePreset, 'key' | 'name' | 'description'>,
 ): { title: string; summary: string } => {
-	const title = preset.name || humanizeKey(preset.key);
+	const hasTitle = PRESET_TITLE_KEYS.includes(preset.key);
+	const title =
+		hasTitle && currentLocale() !== 'en'
+			? t(`general.helpers.modules.presetTitle.${preset.key}`)
+			: preset.name ||
+				(hasTitle
+					? t(`general.helpers.modules.presetTitle.${preset.key}`)
+					: humanizeKey(preset.key));
 	const description = preset.description || '';
 	const summary = PRESET_SUMMARY_KEYS.includes(preset.key)
 		? t(`general.helpers.modules.presetSummary.${preset.key}`)

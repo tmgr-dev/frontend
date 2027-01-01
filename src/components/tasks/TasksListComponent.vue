@@ -620,6 +620,7 @@
 		isTaskDone,
 		openTarget,
 	} from '@/utils/simpleStatus';
+	import { formatStatusName } from '@/utils/statusLabel';
 	import { formatRelativeTime } from '@/utils/timeUtils';
 	import {
 		AlarmClock,
@@ -995,7 +996,7 @@
 			},
 			getStatusName(task: Task) {
 				const status = this.statuses.find((s: any) => s.id === task.status_id);
-				return status?.name || '';
+				return formatStatusName(status?.name);
 			},
 			visibleAssignees(task: Task): any[] {
 				return visibleHumanAssignees(task as any);

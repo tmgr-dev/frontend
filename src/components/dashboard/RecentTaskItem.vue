@@ -149,7 +149,7 @@
 									class="h-2 w-2 rounded-full"
 									:style="{ backgroundColor: status.color || '#6B7280' }"
 								></div>
-								<span>{{ status.name }}</span>
+								<span>{{ formatStatusName(status.name) }}</span>
 							</div>
 						</SelectItem>
 					</SelectContent>
@@ -186,6 +186,7 @@
 	import { cn } from '@/utils';
 	import { activityTime } from '@/utils/activityLines';
 	import { priorityOption } from '@/utils/priority';
+	import { formatStatusName } from '@/utils/statusLabel';
 	import {
 		doneDisabledTooltip,
 		isDone,

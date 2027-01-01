@@ -20,6 +20,7 @@
 	import EmptyState from '@/components/EmptyState.vue';
 	import Confirm from '@/components/general/Confirm.vue';
 	import WorkspaceUsers from '@/components/general/WorkspaceUsers.vue';
+	import RemoveSampleTasksButton from '@/components/onboarding/RemoveSampleTasksButton.vue';
 	import TasksListComponent from '@/components/tasks/TasksListComponent.vue';
 	import { Button } from '@/components/ui/button';
 	import {
@@ -79,6 +80,7 @@
 		filterTasksByStatusIds,
 		matchesStatusIds,
 	} from '@/utils/taskStatusFilter';
+	import { formatStatusName } from '@/utils/statusLabel';
 	import { formatTime } from '@/utils/timeUtils.js';
 	import {
 		AlertTriangle,
@@ -927,8 +929,9 @@
 		</template>
 		<template #action>
 			<div class="flex flex-col gap-2">
-				<div class="w-full py-2">
+				<div class="flex w-full flex-wrap items-center gap-3 py-2">
 					<WorkspaceUsers :users="workspaceUsers" :workspace-id="workspaceId" />
+					<RemoveSampleTasksButton :tasks="tasks" @removed="loadTasks" />
 				</div>
 				<div class="flex flex-col gap-3">
 					<transition name="fade">
@@ -1168,7 +1171,7 @@
 											"
 											@click="toggleStatus(Number(option.id))"
 										>
-											{{ option.name }}
+											{{ formatStatusName(option.name) }}
 										</button>
 									</div>
 								</div>

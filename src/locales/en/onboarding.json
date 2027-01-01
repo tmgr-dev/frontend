@@ -931,7 +931,7 @@
 		}
 	},
 	"removeSampleTasks": {
-		"button": "Remove sample tasks",
+		"button": "Clear examples",
 		"none": "No sample tasks to remove",
 		"removed": "Removed {n} sample task | Removed {n} sample tasks",
 		"failed": "Could not remove sample tasks"

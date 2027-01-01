@@ -1,4 +1,10 @@
 {
+	"defaultStatuses": {
+		"backlog": "В очереди",
+		"inProgress": "В работе",
+		"done": "Готово",
+		"archived": "Архив"
+	},
 	"taskCount": {
 		"label": "{n} задача | {n} задачи | {n} задач",
 		"inProgress": "в работе: {n}",

@@ -218,7 +218,9 @@
 									:style="{ backgroundColor: status.color || 'currentColor' }"
 									aria-hidden="true"
 								></span>
-								<span class="truncate">{{ status.name }}</span>
+								<span class="truncate">{{
+									formatStatusName(status.name)
+								}}</span>
 							</DropdownMenuItem>
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
@@ -360,6 +362,7 @@
 
 <script>
 	import { currentLocale, t } from '@/i18n';
+	import { formatStatusName } from '@/utils/statusLabel';
 	import { getAssignablePersonas } from '@/actions/tmgr/personas';
 	import {
 		assignPersonaToTask,
@@ -729,6 +732,7 @@
 			},
 		},
 		methods: {
+			formatStatusName,
 			truncateTitle(title) {
 				if (!title) return '';
 				return title.length > 60 ? title.substring(0, 60) + '...' : title;

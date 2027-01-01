@@ -706,6 +706,28 @@ describe('presetCard', () => {
 			summary: '',
 		});
 	});
+
+	it('localizes Personal and Business preset copy in Russian', async () => {
+		expect(presetCard(preset('business', 'Business', ''))).toEqual({
+			title: 'Business',
+			summary:
+				'For teams and companies: projects, statuses, board and collaboration',
+		});
+		await setLocale('ru', { persist: false });
+		try {
+			expect(presetCard(preset('personal', 'Personal', ''))).toEqual({
+				title: 'Личное',
+				summary: 'Только я: задачи и время, с флажком «Выполнено»',
+			});
+			expect(presetCard(preset('business', 'Business', ''))).toEqual({
+				title: 'Бизнес',
+				summary:
+					'Для бизнеса и команды: проекты, статусы, доска и совместная работа',
+			});
+		} finally {
+			await setLocale('en', { persist: false });
+		}
+	});
 });
 
 describe('module names and descriptions by key', () => {

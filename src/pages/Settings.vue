@@ -247,8 +247,8 @@
 										/>
 										<Button
 											v-if="tokenState === 'fresh'"
-											variant="outline"
 											size="sm"
+											data-testid="copy-device-token"
 											@click="copyToken"
 										>
 											<Check v-if="tokenCopied" class="text-status-done" />
@@ -276,7 +276,8 @@
 									</div>
 									<p
 										v-if="tokenState === 'fresh'"
-										class="text-xs text-ink-subtle"
+										class="text-xs font-medium text-amber-600 dark:text-amber-400"
+										role="alert"
 									>
 										{{ $t('settings.device.copyNow') }}
 									</p>
@@ -289,7 +290,11 @@
 									</p>
 								</div>
 								<template #footer>
-									<Button @click="generateSmartDeviceToken">
+									<Button
+										:disabled="generatingToken"
+										data-testid="generate-device-token"
+										@click="generateSmartDeviceToken"
+									>
 										{{
 											hasSmartDeviceToken
 												? $t('settings.device.generateNew')
@@ -563,6 +568,7 @@
 			showToken: false,
 			tokenCopied: false,
 			freshToken: null,
+			generatingToken: false,
 		}),
 		watch: {
 			'$route.query': {
@@ -935,31 +941,39 @@
 				};
 				this.freshToken = null;
 			},
+			async runGenerateSmartDeviceToken() {
+				if (this.generatingToken) return;
+				this.generatingToken = true;
+				let response;
+				try {
+					response = await generateSmartDeviceToken();
+				} catch (error) {
+					console.error('Failed to generate token:', error);
+					this.confirm = null;
+					this.generatingToken = false;
+					this.showAlert(
+						serverMessageFrom(error, t('settings.device.generateFailed')),
+						'error',
+					);
+					return;
+				}
+				this.freshToken = response?.data?.token ?? null;
+				this.showToken = true;
+				this.tokenCopied = false;
+				this.confirm = null;
+				this.generatingToken = false;
+				this.showAlert(t('settings.device.generated'));
+				await this.refreshUserAfterTokenChange();
+			},
 			async generateSmartDeviceToken() {
+				if (!this.hasSmartDeviceToken) {
+					await this.runGenerateSmartDeviceToken();
+					return;
+				}
 				this.showConfirm(
 					t('settings.device.generateTitle'),
-					this.hasSmartDeviceToken
-						? t('settings.device.regenerateBody')
-						: t('settings.device.generateBody'),
-					async () => {
-						let response;
-						try {
-							response = await generateSmartDeviceToken();
-						} catch (error) {
-							console.error('Failed to generate token:', error);
-							this.confirm = null;
-							this.showAlert(
-								serverMessageFrom(error, t('settings.device.generateFailed')),
-								'error',
-							);
-							return;
-						}
-						this.freshToken = response?.data?.token ?? null;
-						this.showToken = false;
-						this.confirm = null;
-						this.showAlert(t('settings.device.generated'));
-						await this.refreshUserAfterTokenChange();
-					},
+					t('settings.device.regenerateBody'),
+					() => this.runGenerateSmartDeviceToken(),
 				);
 			},
 

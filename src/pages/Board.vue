@@ -325,7 +325,7 @@
 																				column.status.color || 'currentColor',
 																		}"
 																	></span>
-																	{{ column.title }}
+																	{{ formatStatusName(column.title) }}
 																</span>
 
 																<span
@@ -828,7 +828,9 @@
 													}"
 												>
 													<div class="flex items-center justify-between">
-														<span class="text-ink">{{ column.title }}</span>
+														<span class="text-ink">{{
+															formatStatusName(column.title)
+														}}</span>
 														<span class="text-xs text-ink-subtle"
 															>({{ column.taskCount }})</span
 														>
@@ -898,7 +900,7 @@
 														</div>
 														<div class="flex-1">
 															<span class="font-medium text-ink">{{
-																column.title
+																formatStatusName(column.title)
 															}}</span>
 														</div>
 													</div>
@@ -995,6 +997,7 @@
 	import { usePusher } from '@/composable/usePusher';
 	import { createCardBadgeFeed } from '@/pluginSystem/cardBadges';
 	import { pluginState } from '@/pluginSystem/state';
+	import { formatStatusName } from '@/utils/statusLabel';
 	import {
 		formatApiError,
 		isAbortError,
@@ -1462,6 +1465,7 @@
 			},
 		},
 		methods: {
+			formatStatusName,
 			offerOutcome(task, source, target, scope) {
 				if (
 					!scope ||

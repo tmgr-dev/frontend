@@ -324,8 +324,17 @@
 			"workflowOffConfirm": "Tasks get a Done checkbox instead of statuses; the Board is hidden. Statuses and their tasks stay and come back when you turn it on.",
 			"workflowOn": "Workflow: Done checkbox → statuses",
 			"workflowOff": "Workflow: statuses → Done checkbox",
+			"presetTitle": {
+				"personal": "Personal",
+				"business": "Business",
+				"team": "Team",
+				"developer": "Developer",
+				"everything": "Everything",
+				"minimal": "Minimal"
+			},
 			"presetSummary": {
 				"personal": "Just me: tasks and time, with a Done checkbox",
+				"business": "For teams and companies: projects, statuses, board and collaboration",
 				"team": "Work together with statuses and a board",
 				"developer": "Me and my AI agents, with statuses and a board",
 				"everything": "Every module turned on",
