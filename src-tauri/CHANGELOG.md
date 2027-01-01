@@ -1,3 +1,7 @@
+## 0.9.377 — 2027-01-01
+
+- Desktop Single-WebView App Shell (Steps 2–4): embed Outbox, Decisions, Manager, and Terminal directly in the `main` WebView, remove all `add_child` child-webview plumbing (`DockedScreenBar`, `screen_header.rs`, `screens_suspend`), keep standalone Pop-out windows (`↗`) working cleanly, and add the resizable Right Context Drawer (`◫` / `⌘.`) plus unified `⌘K` Command Palette desktop navigation (#1443, #1444).
+
 ## 0.9.376 — 2027-01-01
 
 - Desktop App Shell Step 1: add `ShellLayout` CSS Grid foundation, in-flow `StatusBar` with Local/Cloud mode dot, unified TopBar Teleport slots + `⌘K` search pill, and reusable `DesktopSplitPane` (#1441).
