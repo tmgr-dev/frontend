@@ -110,3 +110,24 @@ export const dismissRecapBanner = (year: number): void => {
 		// ignore storage errors in private mode
 	}
 };
+
+export const recapSeenStorageKey = (year: number): string =>
+	`tmgr:recap:seen:${year}`;
+
+export const isRecapSeen = (year: number): boolean => {
+	try {
+		if (typeof localStorage === 'undefined') return false;
+		return localStorage.getItem(recapSeenStorageKey(year)) === '1';
+	} catch {
+		return false;
+	}
+};
+
+export const markRecapSeen = (year: number): void => {
+	try {
+		if (typeof localStorage === 'undefined') return;
+		localStorage.setItem(recapSeenStorageKey(year), '1');
+	} catch {
+		// ignore storage errors in private mode
+	}
+};

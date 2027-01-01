@@ -2,8 +2,8 @@
 	import BaseLayout from '@/components/layouts/BaseLayout.vue';
 	import store from '@/store';
 	import { toggleDay } from '@/utils/dashboard/activityDayFilter';
-	import { dashboardStatisticTarget, taskTarget } from '@/utils/dashboardLinks';
 	import { isTaskActivity, modifierLabel } from '@/utils/dashboardHelpers';
+	import { dashboardStatisticTarget, taskTarget } from '@/utils/dashboardLinks';
 	import { desktopPlatform } from '@/utils/desktop';
 	import type { Component } from 'vue';
 	import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -64,17 +64,21 @@
 
 	// Icons
 	import {
+		DEFAULT_RECAP_YEAR,
+		dismissRecapBanner,
+		getYearRecap,
+		isRecapBannerDismissed,
+		isRecapSeen,
+		markRecapSeen,
+		type YearRecap,
+	} from '@/actions/tmgr/recap';
+	import YearRecapStories from '@/components/recap/YearRecapStories.vue';
+	import {
 		ArrowPathIcon,
 		ExclamationTriangleIcon,
 		SignalSlashIcon,
 		WifiIcon,
 	} from '@heroicons/vue/24/outline';
-	import {
-		DEFAULT_RECAP_YEAR,
-		dismissRecapBanner,
-		getYearRecap,
-		isRecapBannerDismissed,
-	} from '@/actions/tmgr/recap';
 	import {
 		Activity as ActivityIcon,
 		CircleCheck,
@@ -896,9 +900,16 @@
 
 	// Lifecycle hooks
 	const showRecapBanner = ref(false);
+	const showRecapModal = ref(false);
+	const recapData = ref<YearRecap | null>(null);
 	const recapYear = DEFAULT_RECAP_YEAR;
 
 	const openRecap = () => {
+		if (recapData.value) {
+			markRecapSeen(recapYear);
+			showRecapModal.value = true;
+			return;
+		}
 		router.push(`/recap/${recapYear}`);
 	};
 
@@ -908,10 +919,20 @@
 	};
 
 	const probeRecapAvailability = async () => {
-		if (store.getters.isLocalOnly || isRecapBannerDismissed(recapYear)) return;
+		if (store.getters.isLocalOnly) return;
+		const dismissed = isRecapBannerDismissed(recapYear);
+		const seen = isRecapSeen(recapYear);
+		if (dismissed && seen) return;
 		const recap = await getYearRecap(recapYear);
 		if (!disposed && recap?.available) {
-			showRecapBanner.value = true;
+			recapData.value = recap;
+			if (!dismissed) {
+				showRecapBanner.value = true;
+			}
+			if (!seen) {
+				markRecapSeen(recapYear);
+				showRecapModal.value = true;
+			}
 		}
 	};
 
@@ -1609,6 +1630,11 @@
 				</template>
 			</BaseLayout>
 		</FeatureGate>
+		<YearRecapStories
+			v-if="showRecapModal && recapData"
+			:recap="recapData"
+			@close="showRecapModal = false"
+		/>
 	</div>
 </template>
 

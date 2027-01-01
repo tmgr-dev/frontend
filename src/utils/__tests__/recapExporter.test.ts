@@ -7,14 +7,26 @@ jest.mock('@/plugins/axios', () => ({
 	},
 }));
 
-import { getYearRecap, type YearRecap } from '@/actions/tmgr/recap';
+import {
+	getYearRecap,
+	isRecapSeen,
+	markRecapSeen,
+	recapSeenStorageKey,
+	type YearRecap,
+} from '@/actions/tmgr/recap';
 import {
 	buildRecapSlides,
+	loadManulSpriteSheet,
 	pickSupportedVideoMimeType,
 	RECAP_CANVAS_HEIGHT,
 	RECAP_CANVAS_WIDTH,
 	renderRecapSlideToCanvas,
 } from '@/utils/recapExporter';
+import {
+	createRecapExportAudioStream,
+	createRecapMusicPlayer,
+	isWebAudioSupported,
+} from '@/utils/recapMusic';
 
 const makeRecap = (overrides: Partial<YearRecap> = {}): YearRecap => ({
 	year: 2026,
@@ -84,6 +96,7 @@ const createMockCanvasContext = () => {
 		closePath: jest.fn(),
 		fill: jest.fn(),
 		stroke: jest.fn(),
+		drawImage: jest.fn(),
 		measureText: jest.fn((text: string) => ({ width: text.length * 14 })),
 		createLinearGradient: jest.fn(() => gradient),
 		createRadialGradient: jest.fn(() => gradient),
@@ -93,6 +106,7 @@ const createMockCanvasContext = () => {
 		font: '',
 		textAlign: 'left',
 		globalAlpha: 1,
+		imageSmoothingEnabled: true,
 	};
 	return ctx as unknown as CanvasRenderingContext2D & typeof ctx;
 };
@@ -102,18 +116,20 @@ beforeEach(() => {
 });
 
 describe('buildRecapSlides', () => {
-	it('returns all 7 slides when focus and routines are present', () => {
+	it('returns all 9 slides when focus, routines, and heatmap are present', () => {
 		const slides = buildRecapSlides(makeRecap());
 		expect(slides.map((s) => s.id)).toEqual([
 			'intro',
 			'tasks',
 			'focus',
 			'rhythm',
+			'weekdays',
 			'routines',
 			'top',
+			'heatmap',
 			'finale',
 		]);
-		expect(slides.every((s, idx) => s.index === idx && s.total === 7)).toBe(
+		expect(slides.every((s, idx) => s.index === idx && s.total === 9)).toBe(
 			true,
 		);
 	});
@@ -133,13 +149,15 @@ describe('buildRecapSlides', () => {
 			'tasks',
 			'focus',
 			'rhythm',
+			'weekdays',
 			'top',
+			'heatmap',
 			'finale',
 		]);
 		expect(slides[slides.length - 1]).toEqual({
 			id: 'finale',
-			index: 5,
-			total: 6,
+			index: 7,
+			total: 8,
 		});
 	});
 
@@ -158,13 +176,36 @@ describe('buildRecapSlides', () => {
 			'intro',
 			'tasks',
 			'rhythm',
+			'weekdays',
+			'routines',
+			'top',
+			'heatmap',
+			'finale',
+		]);
+	});
+
+	it('skips heatmap slide when heatmap is empty', () => {
+		const recap = makeRecap({
+			top: {
+				workspace: { id: 7, name: 'TMGR Core', tasks_completed: 410 },
+				categories: [],
+				heatmap: [],
+			},
+		});
+		const slides = buildRecapSlides(recap);
+		expect(slides.map((s) => s.id)).toEqual([
+			'intro',
+			'tasks',
+			'focus',
+			'rhythm',
+			'weekdays',
 			'routines',
 			'top',
 			'finale',
 		]);
 	});
 
-	it('skips both focus and routines when both are empty', () => {
+	it('skips focus, routines, and heatmap when all three are empty', () => {
 		const recap = makeRecap({
 			focus: {
 				total_seconds: 0,
@@ -179,16 +220,22 @@ describe('buildRecapSlides', () => {
 				longest_streak_days: 0,
 				top_routine_title: null,
 			},
+			top: {
+				workspace: { id: 7, name: 'TMGR Core', tasks_completed: 410 },
+				categories: [],
+				heatmap: [],
+			},
 		});
 		const slides = buildRecapSlides(recap);
 		expect(slides.map((s) => s.id)).toEqual([
 			'intro',
 			'tasks',
 			'rhythm',
+			'weekdays',
 			'top',
 			'finale',
 		]);
-		expect(slides.every((s) => s.total === 5)).toBe(true);
+		expect(slides.every((s) => s.total === 6)).toBe(true);
 	});
 });
 
@@ -225,6 +272,60 @@ describe('renderRecapSlideToCanvas', () => {
 		const drawnTexts = ctx.fillText.mock.calls.map((call) => String(call[0]));
 		expect(drawnTexts.some((text) => text.includes('Полуночный'))).toBe(true);
 		expect(drawnTexts.some((text) => text.includes('ИТОГИ 2026'))).toBe(true);
+	});
+
+	it('draws animated 16-bit Manul sprite frame on intro and finale when sheet is provided', () => {
+		const recap = makeRecap();
+		const slides = buildRecapSlides(recap);
+		const fakeSheet = {
+			naturalWidth: 528,
+			naturalHeight: 640,
+		} as HTMLImageElement;
+
+		const introCtx = createMockCanvasContext();
+		renderRecapSlideToCanvas(introCtx, recap, slides[0], 1, 'en', {
+			manulSheet: fakeSheet,
+			manulFrame: 7, // col 1, row 1
+		});
+		expect(introCtx.drawImage).toHaveBeenCalledWith(
+			fakeSheet,
+			88,
+			128,
+			88,
+			128,
+			expect.any(Number),
+			expect.any(Number),
+			expect.any(Number),
+			expect.any(Number),
+		);
+
+		const finaleCtx = createMockCanvasContext();
+		renderRecapSlideToCanvas(
+			finaleCtx,
+			recap,
+			slides[slides.length - 1],
+			1,
+			'en',
+			{
+				manulSheet: fakeSheet,
+				manulFrame: 0,
+			},
+		);
+		expect(finaleCtx.drawImage).toHaveBeenCalledWith(
+			fakeSheet,
+			0,
+			0,
+			88,
+			128,
+			expect.any(Number),
+			expect.any(Number),
+			expect.any(Number),
+			expect.any(Number),
+		);
+	});
+
+	it('resolves loadManulSpriteSheet to null safely in Jest/jsdom', async () => {
+		expect(await loadManulSpriteSheet()).toBeNull();
 	});
 });
 
@@ -279,5 +380,58 @@ describe('getYearRecap action', () => {
 
 		axiosGet.mockRejectedValueOnce(new Error('Network Error'));
 		expect(await getYearRecap(2026, 'UTC')).toBeNull();
+	});
+});
+
+describe('isRecapSeen / markRecapSeen', () => {
+	const originalLocalStorage = (globalThis as any).localStorage;
+
+	afterEach(() => {
+		if (originalLocalStorage === undefined) {
+			delete (globalThis as any).localStorage;
+		} else {
+			(globalThis as any).localStorage = originalLocalStorage;
+		}
+	});
+
+	it('returns false safely when localStorage is unavailable', () => {
+		delete (globalThis as any).localStorage;
+		expect(isRecapSeen(2026)).toBe(false);
+		expect(() => markRecapSeen(2026)).not.toThrow();
+	});
+
+	it('tracks seen state per year in localStorage', () => {
+		const backing = new Map<string, string>();
+		(globalThis as any).localStorage = {
+			getItem: (key: string) => backing.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				backing.set(key, String(value));
+			},
+		};
+
+		expect(recapSeenStorageKey(2026)).toBe('tmgr:recap:seen:2026');
+		expect(isRecapSeen(2026)).toBe(false);
+		markRecapSeen(2026);
+		expect(isRecapSeen(2026)).toBe(true);
+		expect(backing.get('tmgr:recap:seen:2026')).toBe('1');
+		expect(isRecapSeen(2025)).toBe(false);
+	});
+});
+
+describe('recapMusic safe guards', () => {
+	it('handles missing AudioContext safely without throwing', () => {
+		expect(isWebAudioSupported()).toBe(false);
+		const player = createRecapMusicPlayer();
+		expect(player.isMuted()).toBe(false);
+		expect(() => {
+			player.start();
+			player.resume();
+			player.pause();
+			player.setMuted(true);
+			player.stop();
+		}).not.toThrow();
+		expect(player.isMuted()).toBe(true);
+		expect(createRecapExportAudioStream()).toBeNull();
+		expect(createRecapExportAudioStream({ muted: true })).toBeNull();
 	});
 });

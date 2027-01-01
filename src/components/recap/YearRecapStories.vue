@@ -61,6 +61,17 @@
 						type="button"
 						class="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[#f4f4f5] transition hover:bg-white/20"
 						:aria-label="
+							isMuted ? $t('recap.controls.unmute') : $t('recap.controls.mute')
+						"
+						@click="toggleMute"
+					>
+						<VolumeX v-if="isMuted" class="h-4 w-4" />
+						<Volume2 v-else class="h-4 w-4" />
+					</button>
+					<button
+						type="button"
+						class="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[#f4f4f5] transition hover:bg-white/20"
+						:aria-label="
 							isPaused ? $t('recap.controls.play') : $t('recap.controls.pause')
 						"
 						@click="togglePause"
@@ -92,34 +103,7 @@
 					<div
 						class="mb-6 flex h-32 w-32 items-center justify-center rounded-[28px] border border-[#f75e54]/45 bg-[#f75e54]/12 shadow-[0_0_50px_rgba(247,94,84,0.22)]"
 					>
-						<svg
-							viewBox="0 0 12 12"
-							class="h-20 w-20"
-							shape-rendering="crispEdges"
-							aria-hidden="true"
-						>
-							<rect x="2" y="0" width="2" height="1" fill="#09090b" />
-							<rect x="8" y="0" width="2" height="1" fill="#09090b" />
-							<rect x="1" y="1" width="1" height="1" fill="#09090b" />
-							<rect x="2" y="1" width="2" height="1" fill="#71717a" />
-							<rect x="4" y="1" width="1" height="1" fill="#09090b" />
-							<rect x="7" y="1" width="1" height="1" fill="#09090b" />
-							<rect x="8" y="1" width="2" height="1" fill="#71717a" />
-							<rect x="10" y="1" width="1" height="1" fill="#09090b" />
-							<rect x="1" y="2" width="10" height="1" fill="#71717a" />
-							<rect x="0" y="3" width="12" height="3" fill="#71717a" />
-							<rect x="3" y="3" width="1" height="1" fill="#f4f4f5" />
-							<rect x="8" y="3" width="1" height="1" fill="#f4f4f5" />
-							<rect x="3" y="4" width="6" height="2" fill="#18181b" />
-							<rect x="4" y="4" width="1" height="1" fill="#ffa096" />
-							<rect x="6" y="5" width="2" height="1" fill="#ffa096" />
-							<rect x="1" y="6" width="10" height="1" fill="#71717a" />
-							<rect x="5" y="6" width="2" height="1" fill="#ffa096" />
-							<rect x="2" y="7" width="8" height="4" fill="#f75e54" />
-							<rect x="1" y="8" width="10" height="3" fill="#f75e54" />
-							<rect x="3" y="9" width="6" height="1" fill="#f4f4f5" />
-							<rect x="2" y="11" width="8" height="1" fill="#09090b" />
-						</svg>
+						<RecapManulSprite :height="112" />
 					</div>
 
 					<h1 class="text-4xl font-extrabold tracking-tight text-[#f4f4f5]">
@@ -280,7 +264,7 @@
 					</div>
 				</div>
 
-				<!-- SLIDE 4: YOUR RHYTHM -->
+				<!-- SLIDE 4: YOUR RHYTHM (PEAK HOUR + 24H ENERGY) -->
 				<div
 					v-else-if="currentSlide.id === 'rhythm'"
 					:key="'rhythm'"
@@ -295,38 +279,82 @@
 						{{ $t(`recap.slides.archetypes.${recap.rhythm.archetype}`) }}
 					</div>
 
-					<div class="mt-5 grid grid-cols-2 gap-3">
+					<div
+						class="mt-5 rounded-2xl border border-[#f75e54]/40 bg-[#f75e54]/12 p-4"
+					>
 						<div
-							class="rounded-2xl border border-[#f75e54]/40 bg-[#f75e54]/12 p-3.5"
+							class="font-mono text-[10px] font-bold tracking-wider text-[#ffa096] uppercase"
 						>
-							<div
-								class="font-mono text-[10px] font-bold tracking-wider text-[#ffa096] uppercase"
-							>
-								{{ $t('recap.slides.peakHourLabel') }}
-							</div>
-							<div
-								class="mt-1 font-mono text-2xl font-extrabold text-[#f4f4f5]"
-							>
-								{{ formatHour(recap.rhythm.peak_hour) }}
-							</div>
+							{{ $t('recap.slides.peakHourLabel') }}
 						</div>
-						<div class="rounded-2xl border border-white/10 bg-[#19191c] p-3.5">
-							<div
-								class="font-mono text-[10px] font-bold tracking-wider text-[#f4f4f5]/50 uppercase"
-							>
-								{{ $t('recap.slides.favoriteDayLabel') }}
-							</div>
-							<div class="mt-1 truncate text-xl font-extrabold text-[#f4f4f5]">
-								{{ favoriteWeekdayFull }}
-							</div>
+						<div
+							class="mt-1 font-mono text-4xl font-black text-[#f4f4f5] tabular-nums"
+						>
+							{{ formatHour(recap.rhythm.peak_hour) }}
 						</div>
 					</div>
 
+					<!-- 24-hour energy bar chart -->
+					<div
+						class="mt-5 rounded-2xl border border-white/10 bg-[#19191c] px-3.5 pt-4 pb-3.5"
+					>
+						<div
+							class="mb-3 font-mono text-[10px] font-bold tracking-wider text-[#f4f4f5]/50 uppercase"
+						>
+							{{ $t('recap.slides.energy24hLabel') }}
+						</div>
+						<div class="flex h-36 items-end justify-between gap-[3px]">
+							<div
+								v-for="bar in hourBars"
+								:key="bar.hour"
+								class="flex h-full flex-1 items-end"
+							>
+								<div
+									class="w-full rounded-t transition-all duration-700"
+									:class="
+										bar.isPeak
+											? 'bg-gradient-to-t from-[#df312f] to-[#f75e54] shadow-[0_0_16px_rgba(247,94,84,0.5)]'
+											: 'bg-white/20'
+									"
+									:style="{ height: `${bar.heightPct}%` }"
+								/>
+							</div>
+						</div>
+						<div
+							class="mt-2 flex items-center justify-between font-mono text-[10px] font-bold text-[#f4f4f5]/50"
+						>
+							<span>00</span>
+							<span>06</span>
+							<span>12</span>
+							<span>18</span>
+							<span>23</span>
+						</div>
+					</div>
+				</div>
+
+				<!-- SLIDE 5: FAVORITE WEEKDAY (7-DAY BAR CHART) -->
+				<div
+					v-else-if="currentSlide.id === 'weekdays'"
+					:key="'weekdays'"
+					class="recap-slide-enter flex flex-col"
+				>
+					<span
+						class="font-mono text-xs font-bold tracking-widest text-[#f75e54] uppercase"
+					>
+						{{ $t('recap.slides.weekdaysEyebrow') }}
+					</span>
+					<div class="mt-2 text-5xl font-black tracking-tight text-[#f4f4f5]">
+						{{ favoriteWeekdayFull }}
+					</div>
+					<p class="mt-2 text-sm text-[#f4f4f5]/65">
+						{{ $t('recap.slides.weekdaysSubtitle') }}
+					</p>
+
 					<!-- 7-day vertical bar chart -->
 					<div
-						class="mt-5 rounded-2xl border border-white/10 bg-[#19191c] px-4 pt-5 pb-4"
+						class="mt-7 rounded-2xl border border-white/10 bg-[#19191c] px-4 pt-6 pb-4"
 					>
-						<div class="flex h-40 items-end justify-between gap-2">
+						<div class="flex h-48 items-end justify-between gap-2">
 							<div
 								v-for="bar in weekdayBars"
 								:key="bar.label"
@@ -334,7 +362,7 @@
 							>
 								<div class="flex w-full flex-1 items-end justify-center">
 									<div
-										class="w-full max-w-[30px] rounded-t-lg transition-all duration-700"
+										class="w-full max-w-[32px] rounded-t-lg transition-all duration-700"
 										:class="
 											bar.isFavorite
 												? 'bg-gradient-to-t from-[#df312f] to-[#f75e54] shadow-[0_0_20px_rgba(247,94,84,0.45)]'
@@ -407,11 +435,11 @@
 					</div>
 				</div>
 
-				<!-- SLIDE 6: TOP WORKSPACE, PROJECTS & MINI-HEATMAP -->
+				<!-- SLIDE 7: TOP WORKSPACE & PROJECTS -->
 				<div
 					v-else-if="currentSlide.id === 'top'"
 					:key="'top'"
-					class="recap-slide-enter flex flex-col gap-3.5"
+					class="recap-slide-enter flex flex-col gap-4"
 				>
 					<span
 						class="font-mono text-xs font-bold tracking-widest text-[#f75e54] uppercase"
@@ -421,33 +449,33 @@
 
 					<div
 						v-if="recap.top.workspace"
-						class="rounded-2xl border border-[#f75e54]/40 bg-[#f75e54]/12 p-4"
+						class="rounded-2xl border border-[#f75e54]/40 bg-[#f75e54]/12 p-5"
 					>
 						<div
 							class="font-mono text-[10px] font-bold tracking-wider text-[#ffa096] uppercase"
 						>
 							{{ $t('recap.slides.topWorkspaceLabel') }}
 						</div>
-						<div class="mt-1 truncate text-2xl font-extrabold text-[#f4f4f5]">
+						<div class="mt-1.5 truncate text-3xl font-extrabold text-[#f4f4f5]">
 							{{ recap.top.workspace.name }}
 						</div>
-						<div class="mt-0.5 text-xs font-semibold text-[#f4f4f5]/70">
+						<div class="mt-1 text-xs font-semibold text-[#f4f4f5]/70">
 							{{ formatInt(recap.top.workspace.tasks_completed) }}
 							{{ $t('recap.slides.tasksUnit') }}
 						</div>
 					</div>
 
-					<div class="rounded-2xl border border-white/10 bg-[#19191c] p-4">
+					<div class="rounded-2xl border border-white/10 bg-[#19191c] p-5">
 						<div
 							class="font-mono text-[10px] font-bold tracking-wider text-[#f4f4f5]/50 uppercase"
 						>
 							{{ $t('recap.slides.topProjectsLabel') }}
 						</div>
-						<div class="mt-3 space-y-2.5">
+						<div class="space-y-3 mt-3.5">
 							<div
 								v-for="(cat, idx) in topCategories"
 								:key="cat.id"
-								class="space-y-1"
+								class="space-y-1.5"
 							>
 								<div
 									class="flex items-center justify-between text-xs font-bold"
@@ -460,7 +488,7 @@
 									}}</span>
 								</div>
 								<div
-									class="h-2 w-full overflow-hidden rounded-full bg-white/10"
+									class="h-2.5 w-full overflow-hidden rounded-full bg-white/10"
 								>
 									<div
 										class="h-full rounded-full transition-all duration-700"
@@ -471,30 +499,105 @@
 							</div>
 						</div>
 					</div>
+				</div>
 
-					<div class="rounded-2xl border border-white/10 bg-[#19191c] p-4">
-						<div
-							class="mb-2.5 font-mono text-[10px] font-bold tracking-wider text-[#f4f4f5]/50 uppercase"
-						>
-							{{ $t('recap.slides.heatmapLabel', { year: recap.year }) }}
-						</div>
-						<div class="grid grid-flow-col grid-rows-7 gap-[3px]">
+				<!-- SLIDE 8: DEDICATED ACTIVITY HEATMAP -->
+				<div
+					v-else-if="currentSlide.id === 'heatmap'"
+					:key="'heatmap'"
+					class="recap-slide-enter flex flex-col gap-3.5"
+				>
+					<span
+						class="font-mono text-xs font-bold tracking-widest text-[#f75e54] uppercase"
+					>
+						{{ $t('recap.slides.heatmapEyebrow') }}
+					</span>
+					<h2 class="text-3xl font-black tracking-tight text-[#f4f4f5]">
+						{{ $t('recap.slides.heatmapLabel', { year: recap.year }) }}
+					</h2>
+
+					<div
+						class="space-y-3 rounded-2xl border border-white/10 bg-[#19191c] p-4"
+					>
+						<div>
 							<div
-								v-for="(cell, idx) in miniHeatmapCells"
-								:key="idx"
-								class="aspect-square rounded-[3px]"
-								:style="{ backgroundColor: cell.color }"
-							/>
+								v-if="heatmapSecondHalfCells.length > 0"
+								class="mb-1.5 font-mono text-[10px] font-bold tracking-wider text-[#f4f4f5]/45 uppercase"
+							>
+								{{ $t('recap.slides.heatmapFirstHalf') }}
+							</div>
+							<div class="grid grid-flow-col grid-rows-7 gap-[3px]">
+								<div
+									v-for="(cell, idx) in heatmapFirstHalfCells"
+									:key="`h1-${idx}`"
+									class="aspect-square rounded-[3px]"
+									:style="{ backgroundColor: cell.color }"
+								/>
+							</div>
+						</div>
+
+						<div v-if="heatmapSecondHalfCells.length > 0">
+							<div
+								class="mb-1.5 font-mono text-[10px] font-bold tracking-wider text-[#f4f4f5]/45 uppercase"
+							>
+								{{ $t('recap.slides.heatmapSecondHalf') }}
+							</div>
+							<div class="grid grid-flow-col grid-rows-7 gap-[3px]">
+								<div
+									v-for="(cell, idx) in heatmapSecondHalfCells"
+									:key="`h2-${idx}`"
+									class="aspect-square rounded-[3px]"
+									:style="{ backgroundColor: cell.color }"
+								/>
+							</div>
+						</div>
+					</div>
+
+					<div class="grid grid-cols-2 gap-3">
+						<div
+							class="rounded-2xl border border-[#f75e54]/40 bg-[#f75e54]/12 p-4"
+						>
+							<div
+								class="font-mono text-[10px] font-bold tracking-wider text-[#ffa096] uppercase"
+							>
+								{{ $t('recap.slides.activeDays') }}
+							</div>
+							<div
+								class="mt-1.5 text-3xl font-black text-[#f4f4f5] tabular-nums"
+							>
+								{{ formatInt(animatedActiveDays) }}
+							</div>
+						</div>
+
+						<div class="rounded-2xl border border-white/10 bg-[#19191c] p-4">
+							<div
+								class="font-mono text-[10px] font-bold tracking-wider text-[#f4f4f5]/50 uppercase"
+							>
+								{{ $t('recap.slides.busiestDay') }}
+							</div>
+							<div
+								class="mt-1.5 truncate text-xl font-extrabold text-[#f4f4f5]"
+							>
+								{{ busiestDayLabel }}
+							</div>
+							<div
+								v-if="recap.tasks.busiest_day"
+								class="mt-0.5 text-xs font-bold text-[#f75e54]"
+							>
+								{{ formatInt(recap.tasks.busiest_day.count) }}
+								{{ $t('recap.slides.tasksUnit') }}
+							</div>
 						</div>
 					</div>
 				</div>
 
-				<!-- SLIDE 7: FINALE PERSONA CARD -->
+				<!-- SLIDE 9: FINALE PERSONA CARD -->
 				<div
 					v-else-if="currentSlide.id === 'finale'"
 					:key="'finale'"
 					class="recap-slide-enter flex flex-col items-center text-center"
 				>
+					<RecapManulSprite :height="88" class="mb-3" />
 					<span
 						class="font-mono text-xs font-bold tracking-widest text-[#f75e54] uppercase"
 					>
@@ -645,6 +748,7 @@
 
 <script lang="ts">
 	import type { YearRecap } from '@/actions/tmgr/recap';
+	import RecapManulSprite from '@/components/recap/RecapManulSprite.vue';
 	import { currentLocale, t } from '@/i18n';
 	import {
 		buildRecapSlides,
@@ -656,6 +760,7 @@
 		shareOrDownloadBlob,
 		type RecapExportResult,
 	} from '@/utils/recapExporter';
+	import { createRecapMusicPlayer } from '@/utils/recapMusic';
 	import {
 		Download,
 		Film,
@@ -663,6 +768,8 @@
 		Pause,
 		Play,
 		Sparkles,
+		Volume2,
+		VolumeX,
 		X,
 	} from 'lucide-vue-next';
 	import {
@@ -735,7 +842,10 @@
 			ImageDown,
 			Pause,
 			Play,
+			RecapManulSprite,
 			Sparkles,
+			Volume2,
+			VolumeX,
 			X,
 		},
 		props: {
@@ -764,9 +874,12 @@
 			);
 
 			const isPaused = ref(false);
+			const isMuted = ref(false);
 			const isHolding = ref(false);
 			const elapsedMs = ref(0);
 			const animProgress = ref(0);
+
+			const musicPlayer = createRecapMusicPlayer();
 
 			const savingSlide = ref(false);
 			const exportingVideo = ref(false);
@@ -853,6 +966,21 @@
 					],
 			);
 
+			const hourBars = computed(() => {
+				const buckets = Array.from(
+					{ length: 24 },
+					(_, h) => props.recap.rhythm.hour_buckets[h] ?? 0,
+				);
+				const max = Math.max(1, ...buckets);
+				const peakHour =
+					((Math.round(props.recap.rhythm.peak_hour) % 24) + 24) % 24;
+				return buckets.map((count, hour) => ({
+					hour,
+					isPeak: hour === peakHour,
+					heightPct: Math.max(8, Math.round((count / max) * 100)),
+				}));
+			});
+
 			const weekdayBars = computed(() => {
 				const labels =
 					locale.value === 'ru' ? WEEKDAYS_SHORT_RU : WEEKDAYS_SHORT_EN;
@@ -869,7 +997,7 @@
 			});
 
 			const topCategories = computed(() => {
-				const cats = props.recap.top.categories.slice(0, 3);
+				const cats = props.recap.top.categories.slice(0, 5);
 				const max = Math.max(1, ...cats.map((c) => c.tasks_completed));
 				return cats.map((c) => ({
 					...c,
@@ -877,13 +1005,13 @@
 				}));
 			});
 
-			const miniHeatmapCells = computed(() => {
+			const buildHeatmapCells = (
+				entries: YearRecap['top']['heatmap'],
+				max: number,
+			) => {
 				const total = 26 * 7;
-				const raw = props.recap.top.heatmap;
-				const recent = raw.length > total ? raw.slice(raw.length - total) : raw;
-				const max = Math.max(1, ...recent.map((d) => d.count));
 				return Array.from({ length: total }, (_, idx) => {
-					const count = recent[idx]?.count ?? 0;
+					const count = entries[idx]?.count ?? 0;
 					const intensity = count === 0 ? 0 : Math.min(1, count / max);
 					const color =
 						intensity === 0
@@ -895,6 +1023,19 @@
 									: '#f75e54';
 					return { color };
 				});
+			};
+
+			const heatmapFirstHalfCells = computed(() => {
+				const raw = props.recap.top.heatmap;
+				const max = Math.max(1, ...raw.map((d) => d.count));
+				return buildHeatmapCells(raw.slice(0, 26 * 7), max);
+			});
+
+			const heatmapSecondHalfCells = computed(() => {
+				const raw = props.recap.top.heatmap;
+				if (raw.length <= 26 * 7) return [];
+				const max = Math.max(1, ...raw.map((d) => d.count));
+				return buildHeatmapCells(raw.slice(26 * 7, 52 * 7), max);
 			});
 
 			const personaTitle = computed(() =>
@@ -918,7 +1059,9 @@
 				props.recap.focus.total_seconds > 0
 					? {
 							label: t('recap.slides.statFocus'),
-							value: `${formatDecimal(props.recap.focus.total_hours)}${t('recap.slides.focusHoursUnit')}`,
+							value: `${formatDecimal(props.recap.focus.total_hours)}${t(
+								'recap.slides.focusHoursUnit',
+							)}`,
 							accent: false,
 						}
 					: {
@@ -934,7 +1077,9 @@
 				props.recap.routines.available
 					? {
 							label: t('recap.slides.statStreak'),
-							value: `${formatInt(props.recap.routines.longest_streak_days)} ${t('recap.slides.daysUnit')}`,
+							value: `${formatInt(
+								props.recap.routines.longest_streak_days,
+							)} ${t('recap.slides.daysUnit')}`,
 							accent: false,
 						}
 					: {
@@ -988,6 +1133,20 @@
 				}
 			};
 
+			const ensureMusicPlaying = () => {
+				if (!isPaused.value && !exportingVideo.value) {
+					musicPlayer.resume();
+				}
+			};
+
+			const toggleMute = () => {
+				isMuted.value = !isMuted.value;
+				musicPlayer.setMuted(isMuted.value);
+				if (!isMuted.value) {
+					ensureMusicPlaying();
+				}
+			};
+
 			const togglePause = () => {
 				if (
 					isPaused.value &&
@@ -997,9 +1156,13 @@
 					goToSlide(0);
 				}
 				isPaused.value = !isPaused.value;
+				if (!isPaused.value) {
+					ensureMusicPlaying();
+				}
 			};
 
 			const handleStagePointerDown = (event: PointerEvent) => {
+				ensureMusicPlaying();
 				const rect = (
 					event.currentTarget as HTMLElement
 				).getBoundingClientRect();
@@ -1039,6 +1202,7 @@
 			};
 
 			const handleKeyDown = (event: KeyboardEvent) => {
+				ensureMusicPlaying();
 				if (event.key === 'ArrowRight') {
 					event.preventDefault();
 					nextSlide();
@@ -1129,6 +1293,7 @@
 							videoProgress.value = pct;
 						},
 						signal: videoAbortController.signal,
+						muted: isMuted.value,
 					});
 					try {
 						await shareOrDownloadBlob(
@@ -1175,6 +1340,17 @@
 				},
 			);
 
+			watch(
+				() => [isPaused.value, exportingVideo.value] as const,
+				([paused, exporting]) => {
+					if (paused || exporting) {
+						musicPlayer.pause();
+					} else {
+						musicPlayer.resume();
+					}
+				},
+			);
+
 			onMounted(() => {
 				window.addEventListener('keydown', handleKeyDown);
 				lastFrameTime = performance.now();
@@ -1186,6 +1362,8 @@
 				} else if (props.autoExport === 'slide') {
 					isPaused.value = true;
 					void handleSaveSlide();
+				} else {
+					musicPlayer.start();
 				}
 			});
 
@@ -1194,6 +1372,7 @@
 				if (rafId !== null) cancelAnimationFrame(rafId);
 				if (holdTimer) clearTimeout(holdTimer);
 				videoAbortController?.abort();
+				musicPlayer.stop();
 			});
 
 			return {
@@ -1201,6 +1380,7 @@
 				activeIndex,
 				currentSlide,
 				isPaused,
+				isMuted,
 				savingSlide,
 				exportingVideo,
 				videoProgress,
@@ -1216,9 +1396,11 @@
 				busiestMonthLabel,
 				busiestDayLabel,
 				favoriteWeekdayFull,
+				hourBars,
 				weekdayBars,
 				topCategories,
-				miniHeatmapCells,
+				heatmapFirstHalfCells,
+				heatmapSecondHalfCells,
 				personaTitle,
 				personaTagline,
 				finalePills,
@@ -1230,6 +1412,7 @@
 				segmentFill,
 				goToSlide,
 				togglePause,
+				toggleMute,
 				handleStagePointerDown,
 				handleStagePointerUp,
 				handleStagePointerCancel,

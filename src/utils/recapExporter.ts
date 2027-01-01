@@ -1,9 +1,16 @@
 import type { RecapRhythmArchetype, YearRecap } from '@/actions/tmgr/recap';
+import { createRecapExportAudioStream } from '@/utils/recapMusic';
 
 export const RECAP_CANVAS_WIDTH = 1080;
 export const RECAP_CANVAS_HEIGHT = 1920;
 export const RECAP_VIDEO_FPS = 30;
 export const RECAP_SLIDE_VIDEO_DURATION_MS = 3200;
+
+const MANUL_SHEET_URL = '/manul-idle-sheet.png';
+const MANUL_COLS = 6;
+const MANUL_FRAME_COUNT = 30;
+const MANUL_CELL_W = 88;
+const MANUL_CELL_H = 128;
 
 export const RECAP_SUPPORTED_MIME_TYPES = [
 	'video/mp4;codecs=avc1',
@@ -15,7 +22,15 @@ export const RECAP_SUPPORTED_MIME_TYPES = [
 export type RecapLocale = 'en' | 'ru';
 
 export type RecapSlideId =
-	'intro' | 'tasks' | 'focus' | 'rhythm' | 'routines' | 'top' | 'finale';
+	| 'intro'
+	| 'tasks'
+	| 'focus'
+	| 'rhythm'
+	| 'weekdays'
+	| 'routines'
+	| 'top'
+	| 'heatmap'
+	| 'finale';
 
 export interface RecapSlideDescriptor {
 	id: RecapSlideId;
@@ -39,7 +54,43 @@ export interface VideoExportOptions {
 	signal?: AbortSignal;
 	fps?: number;
 	slideDurationMs?: number;
+	muted?: boolean;
 }
+
+export interface RenderSlideOptions {
+	manulSheet?: HTMLImageElement | null;
+	manulFrame?: number;
+}
+
+let cachedManulSheetPromise: Promise<HTMLImageElement | null> | null = null;
+
+export const loadManulSpriteSheet = (): Promise<HTMLImageElement | null> => {
+	if (cachedManulSheetPromise) return cachedManulSheetPromise;
+	if (
+		typeof window === 'undefined' ||
+		typeof Image === 'undefined' ||
+		/jsdom/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : '')
+	) {
+		return Promise.resolve(null);
+	}
+
+	cachedManulSheetPromise = new Promise<HTMLImageElement | null>((resolve) => {
+		const img = new Image();
+		img.crossOrigin = 'anonymous';
+		const timeout = setTimeout(() => resolve(null), 4000);
+		img.onload = () => {
+			clearTimeout(timeout);
+			resolve(img.naturalWidth > 0 ? img : null);
+		};
+		img.onerror = () => {
+			clearTimeout(timeout);
+			resolve(null);
+		};
+		img.src = MANUL_SHEET_URL;
+	});
+
+	return cachedManulSheetPromise;
+};
 
 export const resolveRecapLocale = (locale?: string | null): RecapLocale =>
 	typeof locale === 'string' && locale.toLowerCase().startsWith('ru')
@@ -51,11 +102,15 @@ export const buildRecapSlides = (recap: YearRecap): RecapSlideDescriptor[] => {
 	if (recap.focus.total_seconds > 0) {
 		ids.push('focus');
 	}
-	ids.push('rhythm');
+	ids.push('rhythm', 'weekdays');
 	if (recap.routines.available) {
 		ids.push('routines');
 	}
-	ids.push('top', 'finale');
+	ids.push('top');
+	if (recap.top.heatmap.length > 0) {
+		ids.push('heatmap');
+	}
+	ids.push('finale');
 	return ids.map((id, index) => ({
 		id,
 		index,
@@ -120,6 +175,9 @@ const COPY: Record<
 		workWeeksLabel: (weeks: string) => string;
 		rhythmEyebrow: string;
 		peakHourLabel: string;
+		energy24hLabel: string;
+		weekdaysEyebrow: string;
+		weekdaysSubtitle: string;
 		favoriteDayLabel: string;
 		routinesEyebrow: string;
 		routinesLabel: string;
@@ -129,7 +187,10 @@ const COPY: Record<
 		topEyebrow: string;
 		topWorkspaceLabel: string;
 		topProjectsLabel: string;
+		heatmapEyebrow: string;
 		heatmapLabel: (year: number) => string;
+		heatmapFirstHalf: string;
+		heatmapSecondHalf: string;
 		finaleEyebrow: string;
 		statTasks: string;
 		statFocus: string;
@@ -164,6 +225,9 @@ const COPY: Record<
 		workWeeksLabel: (weeks) => `≈ ${weeks} full 40h work weeks`,
 		rhythmEyebrow: 'YOUR RHYTHM',
 		peakHourLabel: 'PEAK HOUR',
+		energy24hLabel: '24-HOUR ENERGY',
+		weekdaysEyebrow: 'WEEKLY PULSE',
+		weekdaysSubtitle: 'Your strongest day of the week',
 		favoriteDayLabel: 'STRONGEST DAY',
 		routinesEyebrow: 'CONSISTENCY',
 		routinesLabel: 'routine completions',
@@ -173,7 +237,10 @@ const COPY: Record<
 		topEyebrow: 'HIGHLIGHTS',
 		topWorkspaceLabel: 'TOP WORKSPACE',
 		topProjectsLabel: 'TOP PROJECTS',
+		heatmapEyebrow: 'YEAR IN PIXELS',
 		heatmapLabel: (year) => `${year} ACTIVITY`,
+		heatmapFirstHalf: 'JAN – JUN',
+		heatmapSecondHalf: 'JUL – DEC',
 		finaleEyebrow: 'YOUR 2026 PERSONA',
 		statTasks: 'TASKS DONE',
 		statFocus: 'FOCUS HOURS',
@@ -234,6 +301,9 @@ const COPY: Record<
 		workWeeksLabel: (weeks) => `≈ ${weeks} полных рабочих недель (40ч)`,
 		rhythmEyebrow: 'ТВОЙ РИТМ',
 		peakHourLabel: 'ПИКОВЫЙ ЧАС',
+		energy24hLabel: 'ЭНЕРГИЯ ПО ЧАСАМ',
+		weekdaysEyebrow: 'НЕДЕЛЬНЫЙ РИТМ',
+		weekdaysSubtitle: 'Твой самый продуктивный день недели',
 		favoriteDayLabel: 'СИЛЬНЫЙ ДЕНЬ',
 		routinesEyebrow: 'СТАБИЛЬНОСТЬ',
 		routinesLabel: 'выполнений рутин',
@@ -243,7 +313,10 @@ const COPY: Record<
 		topEyebrow: 'ГЛАВНОЕ ЗА ГОД',
 		topWorkspaceLabel: 'ТОП ПРОСТРАНСТВО',
 		topProjectsLabel: 'ТОП ПРОЕКТЫ',
+		heatmapEyebrow: 'ГОД В ПИКСЕЛЯХ',
 		heatmapLabel: (year) => `АКТИВНОСТЬ ${year}`,
+		heatmapFirstHalf: 'ЯНВ – ИЮН',
+		heatmapSecondHalf: 'ИЮЛ – ДЕК',
 		finaleEyebrow: 'ТВОЙ АРХЕТИП ГОДА',
 		statTasks: 'ЗАДАЧ ГОТОВО',
 		statFocus: 'ЧАСОВ ФОКУСА',
@@ -409,6 +482,42 @@ const drawPixelManul = (
 	);
 };
 
+const drawManulSprite = (
+	ctx: CanvasRenderingContext2D,
+	centerX: number,
+	topY: number,
+	targetHeight: number,
+	sheet: HTMLImageElement | null | undefined,
+	manulFrame: number = 0,
+) => {
+	if (sheet && typeof ctx.drawImage === 'function') {
+		const idx =
+			((Math.floor(manulFrame) % MANUL_FRAME_COUNT) + MANUL_FRAME_COUNT) %
+			MANUL_FRAME_COUNT;
+		const col = idx % MANUL_COLS;
+		const row = Math.floor(idx / MANUL_COLS);
+		const drawW = Math.round((targetHeight * MANUL_CELL_W) / MANUL_CELL_H);
+		ctx.save();
+		ctx.imageSmoothingEnabled = false;
+		ctx.drawImage(
+			sheet,
+			col * MANUL_CELL_W,
+			row * MANUL_CELL_H,
+			MANUL_CELL_W,
+			MANUL_CELL_H,
+			Math.round(centerX - drawW / 2),
+			Math.round(topY),
+			drawW,
+			Math.round(targetHeight),
+		);
+		ctx.restore();
+		return;
+	}
+	const fallbackPixel = Math.max(8, Math.round(targetHeight / 15));
+	const fallbackTop = topY + (targetHeight - fallbackPixel * 12) / 2;
+	drawPixelManul(ctx, centerX, fallbackTop, fallbackPixel);
+};
+
 const wrapLines = (
 	ctx: CanvasRenderingContext2D,
 	text: string,
@@ -529,6 +638,7 @@ export const renderRecapSlideToCanvas = (
 	slide: RecapSlideDescriptor,
 	progress01: number,
 	localeInput: string = 'en',
+	options: RenderSlideOptions = {},
 ): void => {
 	const locale = resolveRecapLocale(localeInput);
 	const copy = COPY[locale];
@@ -547,13 +657,20 @@ export const renderRecapSlideToCanvas = (
 		drawCard(
 			ctx,
 			RECAP_CANVAS_WIDTH / 2 - 140,
-			340 + yOffset,
+			330 + yOffset,
 			280,
 			280,
 			64,
 			true,
 		);
-		drawPixelManul(ctx, RECAP_CANVAS_WIDTH / 2, 396 + yOffset, 14);
+		drawManulSprite(
+			ctx,
+			RECAP_CANVAS_WIDTH / 2,
+			354 + yOffset,
+			232,
+			options.manulSheet,
+			options.manulFrame ?? 0,
+		);
 
 		ctx.textAlign = 'center';
 		ctx.fillStyle = PALETTE.ink;
@@ -637,7 +754,9 @@ export const renderRecapSlideToCanvas = (
 			ctx.font =
 				'600 32px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 			ctx.fillText(
-				`${formatInt(recap.tasks.busiest_month.count, locale)} ${copy.tasksUnit}`,
+				`${formatInt(recap.tasks.busiest_month.count, locale)} ${
+					copy.tasksUnit
+				}`,
 				padX + 36,
 				cardY + 236,
 			);
@@ -673,7 +792,9 @@ export const renderRecapSlideToCanvas = (
 		ctx.fillStyle = PALETTE.ink;
 		ctx.font = '900 176px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 		ctx.fillText(
-			`${formatDecimal(recap.focus.total_hours * t, locale)}${copy.focusHoursUnit}`,
+			`${formatDecimal(recap.focus.total_hours * t, locale)}${
+				copy.focusHoursUnit
+			}`,
 			padX,
 			546 + yOffset,
 		);
@@ -715,7 +836,9 @@ export const renderRecapSlideToCanvas = (
 		ctx.fillStyle = PALETTE.coral;
 		ctx.font = '800 82px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 		ctx.fillText(
-			`${formatInt(recap.focus.avg_session_minutes * t, locale)} ${copy.minutesUnit}`,
+			`${formatInt(recap.focus.avg_session_minutes * t, locale)} ${
+				copy.minutesUnit
+			}`,
 			rightX + 36,
 			statY + 190,
 		);
@@ -731,29 +854,74 @@ export const renderRecapSlideToCanvas = (
 		ctx.font = '900 88px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 		ctx.fillText(archetypeLabel, padX, 462 + yOffset);
 
-		const halfW = (contentW - 28) / 2;
 		const metaY = 530 + yOffset;
-		drawCard(ctx, padX, metaY, halfW, 200, 32, true);
+		drawCard(ctx, padX, metaY, contentW, 200, 36, true);
 		ctx.fillStyle = PALETTE.glow;
 		ctx.font = '700 24px "JetBrains Mono", monospace';
-		ctx.fillText(copy.peakHourLabel, padX + 34, metaY + 58);
+		ctx.fillText(copy.peakHourLabel, padX + 38, metaY + 62);
 		ctx.fillStyle = PALETTE.ink;
-		ctx.font = '800 68px "JetBrains Mono", monospace';
-		ctx.fillText(formatHour(recap.rhythm.peak_hour), padX + 34, metaY + 150);
+		ctx.font = '800 84px "JetBrains Mono", monospace';
+		ctx.fillText(formatHour(recap.rhythm.peak_hour), padX + 38, metaY + 158);
 
-		const rightX = padX + halfW + 28;
-		drawCard(ctx, rightX, metaY, halfW, 200, 32, false);
+		// 24-hour energy bar chart
+		const chartY = 790 + yOffset;
+		const chartH = 660;
+		drawCard(ctx, padX, chartY, contentW, chartH, 40, false);
+
 		ctx.fillStyle = PALETTE.inkSubtle;
 		ctx.font = '700 24px "JetBrains Mono", monospace';
-		ctx.fillText(copy.favoriteDayLabel, rightX + 34, metaY + 58);
+		ctx.fillText(copy.energy24hLabel, padX + 42, chartY + 64);
+
+		const buckets = Array.from(
+			{ length: 24 },
+			(_, h) => recap.rhythm.hour_buckets[h] ?? 0,
+		);
+		const maxBucket = Math.max(1, ...buckets);
+		const peakHour = ((Math.round(recap.rhythm.peak_hour) % 24) + 24) % 24;
+		const barAreaX = padX + 42;
+		const barAreaW = contentW - 84;
+		const barSlotW = barAreaW / 24;
+		const barW = Math.max(14, Math.floor(barSlotW * 0.68));
+		const maxBarH = 400;
+		const baselineY = chartY + chartH - 110;
+
+		for (let h = 0; h < 24; h++) {
+			const ratio = (buckets[h] / maxBucket) * t;
+			const barH = Math.max(14, Math.round(maxBarH * ratio));
+			const x = barAreaX + h * barSlotW + (barSlotW - barW) / 2;
+			const y = baselineY - barH;
+			const isPeak = h === peakHour;
+
+			drawRoundedRect(ctx, x, y, barW, barH, 8);
+			ctx.fillStyle = isPeak ? PALETTE.coral : 'rgba(244, 244, 245, 0.22)';
+			ctx.fill();
+
+			if (h === 0 || h === 6 || h === 12 || h === 18 || h === 23) {
+				ctx.textAlign = 'center';
+				ctx.fillStyle = isPeak ? PALETTE.glow : PALETTE.inkMuted;
+				ctx.font = '700 24px "JetBrains Mono", monospace';
+				ctx.fillText(String(h).padStart(2, '0'), x + barW / 2, baselineY + 52);
+			}
+		}
+		ctx.textAlign = 'left';
+	} else if (slide.id === 'weekdays') {
+		ctx.textAlign = 'left';
+		ctx.fillStyle = PALETTE.coral;
+		ctx.font = '700 28px "JetBrains Mono", monospace';
+		ctx.fillText(copy.weekdaysEyebrow, padX, 340 + yOffset);
+
 		const favIdx = Math.max(0, Math.min(6, recap.rhythm.favorite_weekday - 1));
 		ctx.fillStyle = PALETTE.ink;
-		ctx.font = '800 50px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-		ctx.fillText(copy.weekdaysFull[favIdx], rightX + 34, metaY + 146);
+		ctx.font = '900 96px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+		ctx.fillText(copy.weekdaysFull[favIdx], padX, 470 + yOffset);
+
+		ctx.fillStyle = PALETTE.inkMuted;
+		ctx.font = '500 36px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+		ctx.fillText(copy.weekdaysSubtitle, padX, 540 + yOffset);
 
 		// 7-day vertical bar chart
-		const chartY = 800 + yOffset;
-		const chartH = 660;
+		const chartY = 650 + yOffset;
+		const chartH = 760;
 		drawCard(ctx, padX, chartY, contentW, chartH, 40, false);
 
 		const counts = Array.from(
@@ -764,18 +932,18 @@ export const renderRecapSlideToCanvas = (
 		const barAreaX = padX + 54;
 		const barAreaW = contentW - 108;
 		const barSlotW = barAreaW / 7;
-		const barW = 72;
-		const maxBarH = 420;
-		const baselineY = chartY + chartH - 110;
+		const barW = 76;
+		const maxBarH = 490;
+		const baselineY = chartY + chartH - 120;
 
 		for (let i = 0; i < 7; i++) {
 			const ratio = (counts[i] / maxCount) * t;
-			const h = Math.max(18, Math.round(maxBarH * ratio));
+			const h = Math.max(20, Math.round(maxBarH * ratio));
 			const x = barAreaX + i * barSlotW + (barSlotW - barW) / 2;
 			const y = baselineY - h;
 			const isFav = i === favIdx;
 
-			drawRoundedRect(ctx, x, y, barW, h, 20);
+			drawRoundedRect(ctx, x, y, barW, h, 22);
 			ctx.fillStyle = isFav ? PALETTE.coral : 'rgba(244, 244, 245, 0.20)';
 			ctx.fill();
 
@@ -783,7 +951,7 @@ export const renderRecapSlideToCanvas = (
 			ctx.fillStyle = isFav ? PALETTE.glow : PALETTE.inkMuted;
 			ctx.font =
 				'700 28px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-			ctx.fillText(copy.weekdaysShort[i], x + barW / 2, baselineY + 52);
+			ctx.fillText(copy.weekdaysShort[i], x + barW / 2, baselineY + 56);
 		}
 		ctx.textAlign = 'left';
 	} else if (slide.id === 'routines') {
@@ -811,7 +979,9 @@ export const renderRecapSlideToCanvas = (
 		ctx.fillStyle = PALETTE.ink;
 		ctx.font = '900 108px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 		ctx.fillText(
-			`${formatInt(recap.routines.longest_streak_days * t, locale)} ${copy.daysUnit}`,
+			`${formatInt(recap.routines.longest_streak_days * t, locale)} ${
+				copy.daysUnit
+			}`,
 			padX + 42,
 			966 + yOffset,
 		);
@@ -838,45 +1008,48 @@ export const renderRecapSlideToCanvas = (
 		ctx.textAlign = 'left';
 		ctx.fillStyle = PALETTE.coral;
 		ctx.font = '700 28px "JetBrains Mono", monospace';
-		ctx.fillText(copy.topEyebrow, padX, 320 + yOffset);
+		ctx.fillText(copy.topEyebrow, padX, 340 + yOffset);
 
-		let cursorY = 368 + yOffset;
+		let cursorY = 400 + yOffset;
 		if (recap.top.workspace) {
-			drawCard(ctx, padX, cursorY, contentW, 220, 36, true);
+			drawCard(ctx, padX, cursorY, contentW, 250, 36, true);
 			ctx.fillStyle = PALETTE.glow;
 			ctx.font = '700 24px "JetBrains Mono", monospace';
-			ctx.fillText(copy.topWorkspaceLabel, padX + 38, cursorY + 58);
+			ctx.fillText(copy.topWorkspaceLabel, padX + 38, cursorY + 62);
 			ctx.fillStyle = PALETTE.ink;
 			ctx.font =
-				'800 54px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+				'800 58px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 			ctx.fillText(
 				truncateText(recap.top.workspace.name, 22),
 				padX + 38,
-				cursorY + 132,
+				cursorY + 146,
 			);
 			ctx.fillStyle = PALETTE.inkMuted;
 			ctx.font =
-				'600 30px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+				'600 32px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 			ctx.fillText(
-				`${formatInt(recap.top.workspace.tasks_completed, locale)} ${copy.tasksUnit}`,
+				`${formatInt(recap.top.workspace.tasks_completed, locale)} ${
+					copy.tasksUnit
+				}`,
 				padX + 38,
-				cursorY + 186,
+				cursorY + 206,
 			);
-			cursorY += 256;
+			cursorY += 290;
 		}
 
-		const topCategories = recap.top.categories.slice(0, 3);
-		drawCard(ctx, padX, cursorY, contentW, 410, 36, false);
+		const topCategories = recap.top.categories.slice(0, 5);
+		const listH = Math.max(380, 120 + topCategories.length * 116);
+		drawCard(ctx, padX, cursorY, contentW, listH, 36, false);
 		ctx.fillStyle = PALETTE.inkSubtle;
 		ctx.font = '700 24px "JetBrains Mono", monospace';
-		ctx.fillText(copy.topProjectsLabel, padX + 38, cursorY + 58);
+		ctx.fillText(copy.topProjectsLabel, padX + 38, cursorY + 62);
 
 		const maxCat = Math.max(1, ...topCategories.map((c) => c.tasks_completed));
 		topCategories.forEach((cat, idx) => {
-			const rowY = cursorY + 114 + idx * 96;
+			const rowY = cursorY + 130 + idx * 112;
 			ctx.fillStyle = PALETTE.ink;
 			ctx.font =
-				'700 34px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+				'700 36px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 			ctx.fillText(
 				`${idx + 1}. ${truncateText(cat.name, 24)}`,
 				padX + 38,
@@ -885,7 +1058,7 @@ export const renderRecapSlideToCanvas = (
 
 			ctx.textAlign = 'right';
 			ctx.fillStyle = PALETTE.glow;
-			ctx.font = '700 30px "JetBrains Mono", monospace';
+			ctx.font = '700 32px "JetBrains Mono", monospace';
 			ctx.fillText(
 				formatInt(cat.tasks_completed, locale),
 				padX + contentW - 38,
@@ -894,66 +1067,140 @@ export const renderRecapSlideToCanvas = (
 			ctx.textAlign = 'left';
 
 			const barTrackW = contentW - 76;
-			drawRoundedRect(ctx, padX + 38, rowY + 18, barTrackW, 14, 7);
+			drawRoundedRect(ctx, padX + 38, rowY + 22, barTrackW, 16, 8);
 			ctx.fillStyle = PALETTE.track;
 			ctx.fill();
 
 			const barFillW = Math.max(
-				16,
+				18,
 				barTrackW * (cat.tasks_completed / maxCat) * t,
 			);
-			drawRoundedRect(ctx, padX + 38, rowY + 18, barFillW, 14, 7);
+			drawRoundedRect(ctx, padX + 38, rowY + 22, barFillW, 16, 8);
 			ctx.fillStyle = idx === 0 ? PALETTE.coral : PALETTE.glow;
 			ctx.fill();
 		});
-		cursorY += 446;
+	} else if (slide.id === 'heatmap') {
+		ctx.textAlign = 'left';
+		ctx.fillStyle = PALETTE.coral;
+		ctx.font = '700 28px "JetBrains Mono", monospace';
+		ctx.fillText(copy.heatmapEyebrow, padX, 330 + yOffset);
 
-		// Mini-heatmap grid (26 columns x 7 rows = last 182 days or year sample)
-		drawCard(ctx, padX, cursorY, contentW, 350, 36, false);
-		ctx.fillStyle = PALETTE.inkSubtle;
-		ctx.font = '700 24px "JetBrains Mono", monospace';
-		ctx.fillText(copy.heatmapLabel(recap.year), padX + 38, cursorY + 58);
+		ctx.fillStyle = PALETTE.ink;
+		ctx.font = '900 84px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+		ctx.fillText(copy.heatmapLabel(recap.year), padX, 444 + yOffset);
 
+		const heatmap = recap.top.heatmap;
+		const maxHeat = Math.max(1, ...heatmap.map((d) => d.count));
 		const cols = 26;
 		const rows = 7;
-		const totalCells = cols * rows;
-		const heatmap = recap.top.heatmap;
-		const recent =
-			heatmap.length > totalCells
-				? heatmap.slice(heatmap.length - totalCells)
-				: heatmap;
-		const maxHeat = Math.max(1, ...recent.map((d) => d.count));
-		const cellGap = 6;
+		const halfCells = cols * rows;
+		const hasSecondHalf = heatmap.length > halfCells;
+
+		const cardY = 510 + yOffset;
+		const cardH = hasSecondHalf ? 690 : 380;
+		drawCard(ctx, padX, cardY, contentW, cardH, 40, false);
+
+		const cellGap = 7;
 		const gridW = contentW - 76;
 		const cellSize = Math.floor((gridW - cellGap * (cols - 1)) / cols);
 		const startX = padX + 38;
-		const startY = cursorY + 92;
 
-		for (let i = 0; i < totalCells; i++) {
-			const col = Math.floor(i / rows);
-			const row = i % rows;
-			const count = recent[i]?.count ?? 0;
-			const intensity = count === 0 ? 0 : Math.min(1, count / maxHeat);
-			ctx.fillStyle =
-				intensity === 0
-					? 'rgba(244, 244, 245, 0.07)'
-					: intensity < 0.35
-						? 'rgba(247, 94, 84, 0.35)'
-						: intensity < 0.7
-							? 'rgba(247, 94, 84, 0.70)'
-							: PALETTE.coral;
-			drawRoundedRect(
-				ctx,
-				startX + col * (cellSize + cellGap),
-				startY + row * (cellSize + cellGap),
-				cellSize,
-				cellSize,
-				6,
+		const drawHeatBlock = (
+			entries: typeof heatmap,
+			blockTopY: number,
+			label?: string,
+		) => {
+			let gridTop = blockTopY;
+			if (label) {
+				ctx.fillStyle = PALETTE.inkSubtle;
+				ctx.font = '700 22px "JetBrains Mono", monospace';
+				ctx.fillText(label, startX, blockTopY + 22);
+				gridTop += 44;
+			}
+			for (let i = 0; i < halfCells; i++) {
+				const col = Math.floor(i / rows);
+				const row = i % rows;
+				const count = entries[i]?.count ?? 0;
+				const intensity = count === 0 ? 0 : Math.min(1, count / maxHeat);
+				ctx.fillStyle =
+					intensity === 0
+						? 'rgba(244, 244, 245, 0.08)'
+						: intensity < 0.35
+							? 'rgba(247, 94, 84, 0.35)'
+							: intensity < 0.7
+								? 'rgba(247, 94, 84, 0.72)'
+								: PALETTE.coral;
+				drawRoundedRect(
+					ctx,
+					startX + col * (cellSize + cellGap),
+					gridTop + row * (cellSize + cellGap),
+					cellSize,
+					cellSize,
+					6,
+				);
+				ctx.fill();
+			}
+		};
+
+		if (hasSecondHalf) {
+			drawHeatBlock(
+				heatmap.slice(0, halfCells),
+				cardY + 38,
+				copy.heatmapFirstHalf,
 			);
-			ctx.fill();
+			drawHeatBlock(
+				heatmap.slice(halfCells, halfCells * 2),
+				cardY + 360,
+				copy.heatmapSecondHalf,
+			);
+		} else {
+			drawHeatBlock(heatmap, cardY + 56);
+		}
+
+		const statY = cardY + cardH + 36;
+		const halfW = (contentW - 28) / 2;
+		drawCard(ctx, padX, statY, halfW, 250, 36, true);
+		ctx.fillStyle = PALETTE.glow;
+		ctx.font = '700 24px "JetBrains Mono", monospace';
+		ctx.fillText(copy.activeDays, padX + 36, statY + 64);
+		ctx.fillStyle = PALETTE.ink;
+		ctx.font = '900 92px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+		ctx.fillText(
+			formatInt(recap.active_days * t, locale),
+			padX + 36,
+			statY + 186,
+		);
+
+		const rightX = padX + halfW + 28;
+		drawCard(ctx, rightX, statY, halfW, 250, 36, false);
+		ctx.fillStyle = PALETTE.inkSubtle;
+		ctx.font = '700 24px "JetBrains Mono", monospace';
+		ctx.fillText(copy.busiestDay, rightX + 36, statY + 64);
+		const dayLabel = recap.tasks.busiest_day
+			? formatDateShort(recap.tasks.busiest_day.date, locale)
+			: '—';
+		ctx.fillStyle = PALETTE.ink;
+		ctx.font = '800 52px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+		ctx.fillText(dayLabel, rightX + 36, statY + 148);
+		if (recap.tasks.busiest_day) {
+			ctx.fillStyle = PALETTE.coral;
+			ctx.font =
+				'700 32px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+			ctx.fillText(
+				`${formatInt(recap.tasks.busiest_day.count, locale)} ${copy.tasksUnit}`,
+				rightX + 36,
+				statY + 210,
+			);
 		}
 	} else if (slide.id === 'finale') {
-		drawPixelManul(ctx, RECAP_CANVAS_WIDTH / 2, 270 + yOffset, 10);
+		drawManulSprite(
+			ctx,
+			RECAP_CANVAS_WIDTH / 2,
+			236 + yOffset,
+			196,
+			options.manulSheet,
+			options.manulFrame ?? 0,
+		);
 
 		ctx.textAlign = 'center';
 		ctx.fillStyle = PALETTE.coral;
@@ -994,7 +1241,9 @@ export const renderRecapSlideToCanvas = (
 			recap.focus.total_seconds > 0
 				? {
 						label: copy.statFocus,
-						value: `${formatDecimal(recap.focus.total_hours, locale)}${copy.focusHoursUnit}`,
+						value: `${formatDecimal(recap.focus.total_hours, locale)}${
+							copy.focusHoursUnit
+						}`,
 					}
 				: {
 						label: copy.statActiveDays,
@@ -1007,7 +1256,9 @@ export const renderRecapSlideToCanvas = (
 			recap.routines.available
 				? {
 						label: copy.statStreak,
-						value: `${formatInt(recap.routines.longest_streak_days, locale)} ${copy.daysUnit}`,
+						value: `${formatInt(recap.routines.longest_streak_days, locale)} ${
+							copy.daysUnit
+						}`,
 					}
 				: {
 						label: copy.statWorkspace,
@@ -1097,7 +1348,11 @@ export const renderRecapSlideToPngBlob = async (
 	const ctx = canvas.getContext('2d');
 	if (!ctx) throw new Error('Canvas 2D context is unavailable');
 
-	renderRecapSlideToCanvas(ctx, recap, slide, 1, locale);
+	const manulSheet = await loadManulSpriteSheet();
+	renderRecapSlideToCanvas(ctx, recap, slide, 1, locale, {
+		manulSheet,
+		manulFrame: 0,
+	});
 
 	const blob = await new Promise<Blob>((resolve, reject) => {
 		canvas.toBlob(
@@ -1153,11 +1408,37 @@ export const renderRecapVideoBlob = async (
 		throw new Error('Canvas captureStream is unavailable');
 	}
 
-	const stream = canvas.captureStream(fps);
-	const recorder = new MediaRecorder(stream, {
-		mimeType: selection.mimeType,
-		videoBitsPerSecond: 6_000_000,
-	});
+	const manulSheet = await loadManulSpriteSheet();
+	const canvasStream = canvas.captureStream(fps);
+	let exportAudio = createRecapExportAudioStream({ muted: options.muted });
+
+	let stream: MediaStream = canvasStream;
+	let recorder: MediaRecorder;
+	if (exportAudio) {
+		const combined = new MediaStream([
+			...canvasStream.getVideoTracks(),
+			...exportAudio.stream.getAudioTracks(),
+		]);
+		try {
+			recorder = new MediaRecorder(combined, {
+				mimeType: selection.mimeType,
+				videoBitsPerSecond: 6_000_000,
+			});
+			stream = combined;
+		} catch {
+			exportAudio.stop();
+			exportAudio = null;
+			recorder = new MediaRecorder(canvasStream, {
+				mimeType: selection.mimeType,
+				videoBitsPerSecond: 6_000_000,
+			});
+		}
+	} else {
+		recorder = new MediaRecorder(canvasStream, {
+			mimeType: selection.mimeType,
+			videoBitsPerSecond: 6_000_000,
+		});
+	}
 
 	const chunks: BlobPart[] = [];
 	recorder.ondataavailable = (event) => {
@@ -1179,11 +1460,14 @@ export const renderRecapVideoBlob = async (
 			for (let f = 0; f < framesPerSlide; f++) {
 				if (options.signal?.aborted) {
 					recorder.stop();
-					stream.getTracks().forEach((track) => track.stop());
 					throw new DOMException('Video export cancelled', 'AbortError');
 				}
+				const globalFrameIdx = s * framesPerSlide + f;
 				const progress01 = framesPerSlide <= 1 ? 1 : f / (framesPerSlide - 1);
-				renderRecapSlideToCanvas(ctx, recap, slide, progress01, locale);
+				renderRecapSlideToCanvas(ctx, recap, slide, progress01, locale, {
+					manulSheet,
+					manulFrame: Math.floor(globalFrameIdx / 2.4) % MANUL_FRAME_COUNT,
+				});
 
 				// Subtle fade-out transition on final 6 frames of each slide
 				if (s < slides.length - 1 && f >= framesPerSlide - 6) {
@@ -1194,7 +1478,7 @@ export const renderRecapVideoBlob = async (
 					ctx.restore();
 				}
 
-				const rendered = s * framesPerSlide + f + 1;
+				const rendered = globalFrameIdx + 1;
 				options.onProgress?.(
 					Math.min(99, Math.round((rendered / totalFrames) * 100)),
 				);
@@ -1209,6 +1493,8 @@ export const renderRecapVideoBlob = async (
 		await stopped;
 		options.onProgress?.(100);
 	} finally {
+		exportAudio?.stop();
+		canvasStream.getTracks().forEach((track) => track.stop());
 		stream.getTracks().forEach((track) => track.stop());
 	}
 
