@@ -29,7 +29,7 @@ pub fn find<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<Surface<R>> {
 impl<R: Runtime> Surface<R> {
   pub fn is_visible(&self) -> bool {
     match self {
-      Self::Docked(w) => w.window().is_visible().unwrap_or(false) && active_screen(w.app_handle()).and_then(Screen::docked_label) == Some(w.label()),
+      Self::Docked(w) => w.window().is_visible().unwrap_or(false) && active_screen(w.app_handle()).and_then(Screen::child_label) == Some(w.label()),
       Self::Standalone(w) => w.is_visible().unwrap_or(false),
     }
   }
@@ -98,7 +98,7 @@ impl Screen {
   }
 
   #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-  fn docked_label(self) -> Option<&'static str> {
+  fn window_label(self) -> Option<&'static str> {
     match self {
       Self::Manager => Some(crate::manager::LABEL),
       Self::Terminal => Some(crate::terminal::LABEL),
@@ -106,6 +106,15 @@ impl Screen {
       Self::Decisions => Some(crate::decisions::LABEL),
       #[cfg(unix)]
       Self::Outbox => Some(crate::outbox::LABEL),
+      _ => None,
+    }
+  }
+
+  #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+  fn child_label(self) -> Option<&'static str> {
+    match self {
+      Self::Manager => Some(crate::manager::LABEL),
+      Self::Terminal => Some(crate::terminal::LABEL),
       _ => None,
     }
   }
@@ -311,7 +320,7 @@ fn focus_target(active: Option<Screen>, suspended: bool) -> Option<&'static str>
   if suspended {
     return None;
   }
-  active.and_then(Screen::docked_label)
+  active.and_then(Screen::child_label)
 }
 
 pub fn focus_active_docked<R: Runtime>(app: &AppHandle<R>) {
@@ -372,7 +381,7 @@ pub fn relayout<R: Runtime>(app: &AppHandle<R>) {
   #[cfg(target_os = "macos")]
   if let Some(main) = main_window(app) {
     let bounds = current_bounds(app, &main);
-    for label in DOCKED.iter().filter_map(|s| s.docked_label()) {
+    for label in DOCKED.iter().filter_map(|s| s.child_label()) {
       if let Some(webview) = app.get_webview(label) {
         place(&webview, bounds);
       }
@@ -385,7 +394,7 @@ pub fn relayout<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(target_os = "macos")]
 fn hide_docked_except<R: Runtime>(app: &AppHandle<R>, keep: Option<Screen>) {
   for screen in DOCKED.iter().copied().filter(|s| Some(*s) != keep) {
-    let Some(label) = screen.docked_label() else { continue };
+    let Some(label) = screen.child_label() else { continue };
     if let Some(webview) = app.get_webview(label) {
       let _ = webview.hide();
     }
@@ -404,7 +413,7 @@ fn reveal_suspended<R: Runtime>(app: &AppHandle<R>, screen: Screen) {
   if active_screen(app) != Some(screen) {
     return;
   }
-  let Some(webview) = screen.docked_label().and_then(|label| app.get_webview(label)) else { return };
+  let Some(webview) = screen.child_label().and_then(|label| app.get_webview(label)) else { return };
   if let Some(main) = main_window(app) {
     place(&webview, current_bounds(app, &main));
   }
@@ -424,7 +433,7 @@ fn resume_suspended<R: Runtime>(app: &AppHandle<R>) {
 fn suspend_active<R: Runtime>(app: &AppHandle<R>) {
   let Some(state) = app.try_state::<ScreensState>() else { return };
   let Some(screen) = active_screen(app) else { return };
-  let Some(webview) = screen.docked_label().and_then(|label| app.get_webview(label)) else { return };
+  let Some(webview) = screen.child_label().and_then(|label| app.get_webview(label)) else { return };
   let began = state.suspension.lock().unwrap_or_else(|e| e.into_inner()).begin(screen, Instant::now());
   if !began {
     return;
@@ -465,10 +474,51 @@ fn trace<R: Runtime>(app: &AppHandle<R>, who: &str, event: &str) {
 }
 
 #[cfg(target_os = "macos")]
+fn show_embedded_in_main<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
+  trace(app, "rust", &format!("show_embedded_in_main {} begin", screen.name()));
+  resume_suspended(app);
+  let Some(label) = screen.window_label() else { return };
+  if let Some(surface @ Surface::Standalone(_)) = find(app, label) {
+    surface.reveal();
+    if screen == Screen::Decisions {
+      if let Some(id) = card {
+        let _ = app.emit_to(label, "decisions://focus", json!({ "id": id }));
+      }
+    }
+    return;
+  }
+  if popped_set(app).contains(screen) {
+    open_standalone(app, screen, card);
+    if matches!(find(app, label), Some(Surface::Standalone(_))) {
+      return;
+    }
+    update_popped(app, |set| set.remove(screen));
+  }
+  let Some(main) = main_window(app) else {
+    open_standalone(app, screen, card);
+    return;
+  };
+  if !main.is_visible().unwrap_or(false) || main.is_minimized().unwrap_or(false) {
+    crate::tray::show_main_keep_docked(app);
+  }
+  clear_suspension(app);
+  hide_docked_except(app, None);
+  set_active(app, Some(screen));
+  if let Some(webview) = app.get_webview("main") {
+    let _ = webview.set_focus();
+  }
+  if screen == Screen::Decisions {
+    if let Some(id) = card {
+      let _ = app.emit_to(EventTarget::webview("main"), "decisions://focus", json!({ "id": id }));
+    }
+  }
+}
+
+#[cfg(target_os = "macos")]
 fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
   trace(app, "rust", &format!("show_docked {} begin", screen.name()));
   resume_suspended(app);
-  let Some(label) = screen.docked_label() else { return };
+  let Some(label) = screen.child_label() else { return };
   if let Some(surface @ Surface::Standalone(_)) = find(app, label) {
     surface.reveal();
     return;
@@ -497,9 +547,8 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
     None => {
       let builder = match screen {
         Screen::Manager => crate::manager::docked_builder(app),
-        Screen::Decisions => crate::decisions::docked_builder(app, card),
         Screen::Terminal => crate::terminal::docked_builder(app),
-        _ => crate::outbox::docked_builder(app),
+        _ => return,
       };
       match main.add_child(builder, LogicalPosition::new(bounds.0, bounds.1), LogicalSize::new(bounds.2, bounds.3)) {
         Ok(webview) => {
@@ -553,7 +602,8 @@ pub fn show_at<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
       hide_docked_except(app, None);
       set_active(app, None);
     }
-    _ => show_docked(app, screen, card),
+    Screen::Decisions | Screen::Outbox => show_embedded_in_main(app, screen, card),
+    Screen::Manager | Screen::Terminal => show_docked(app, screen, card),
   }
   #[cfg(not(target_os = "macos"))]
   {
@@ -593,7 +643,7 @@ fn dockable(name: &str) -> Result<Screen, String> {
 #[cfg(target_os = "macos")]
 fn pop_out<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String> {
   resume_suspended(app);
-  let label = screen.docked_label().ok_or_else(|| "not supported".to_owned())?;
+  let label = screen.window_label().ok_or_else(|| "not supported".to_owned())?;
   match find(app, label) {
     Some(Surface::Docked(child)) => {
       child.close().map_err(|e| e.to_string())?;
@@ -633,7 +683,7 @@ fn pop_out<R: Runtime>(_app: &AppHandle<R>, _screen: Screen) -> Result<(), Strin
 #[cfg(target_os = "macos")]
 fn dock_back<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String> {
   resume_suspended(app);
-  let label = screen.docked_label().ok_or_else(|| "not supported".to_owned())?;
+  let label = screen.window_label().ok_or_else(|| "not supported".to_owned())?;
   let Some(window) = app.get_webview_window(label) else { return Err("not a standalone window".to_owned()) };
   if let Some(state) = app.try_state::<ScreensState>() {
     let mut docking = state.docking.lock().unwrap_or_else(|e| e.into_inner());
@@ -706,64 +756,17 @@ pub fn screen_pop_out<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen
   pop_out(&app, dockable(&screen)?)
 }
 
+fn can_dock_back(webview_label: &str, window_label: &str, screen: Screen) -> bool {
+  webview_label == "main" || (webview_label == screen.name() && window_label == screen.name())
+}
+
 #[tauri::command]
 pub fn screen_dock_back<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen: String) -> Result<(), String> {
   let screen = dockable(&screen)?;
-  require_label(webview.label(), screen.name())?;
-  require_label(webview.window().label(), screen.name())?;
-  dock_back(&app, screen)
-}
-
-const TAB_SELECT_ACTIONS: [&str; 4] = ["diff", "checks", "chat", "sync"];
-const TABS: [&str; 3] = ["diff", "checks", "chat"];
-const MAX_TAB_COUNT: u32 = 999;
-
-fn parse_tab_action(action: &str) -> Result<&'static str, String> {
-  TAB_SELECT_ACTIONS.iter().copied().find(|a| *a == action).ok_or_else(|| format!("unknown tab action: {action}"))
-}
-
-fn parse_tab(tab: &str) -> Result<&'static str, String> {
-  TABS.iter().copied().find(|t| *t == tab).ok_or_else(|| format!("unknown tab: {tab}"))
-}
-
-fn clamp_count(n: u32) -> u32 {
-  n.min(MAX_TAB_COUNT)
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DecisionsTabsState {
-  visible: bool,
-  tab: String,
-  threads: u32,
-  checks: u32,
-}
-
-#[tauri::command]
-pub fn decisions_tabs_state<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state: DecisionsTabsState) -> Result<(), String> {
-  require_label(webview.label(), "decisions")?;
-  require_label(webview.window().label(), "main")?;
-  let tab = parse_tab(&state.tab)?;
-  app
-    .emit_to(
-      EventTarget::webview("main"),
-      "screens://decisions-tabs",
-      json!({ "visible": state.visible, "tab": tab, "threads": clamp_count(state.threads), "checks": clamp_count(state.checks) }),
-    )
-    .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn decisions_tab_select<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, action: String) -> Result<(), String> {
-  require_label(webview.label(), "main")?;
-  let action = parse_tab_action(&action)?;
-  app.emit_to(EventTarget::webview("decisions"), "decisions://tab-select", json!({ "action": action })).map_err(|e| e.to_string())?;
-  if action != "sync" {
-    if let Some(child) = app.get_webview("decisions") {
-      let _ = child.set_focus();
-    }
+  if !can_dock_back(webview.label(), webview.window().label(), screen) {
+    return Err("not authorized".to_owned());
   }
-  Ok(())
+  dock_back(&app, screen)
 }
 
 #[tauri::command]
@@ -850,30 +853,13 @@ mod tests {
   }
 
   #[test]
-  fn tab_actions_accept_the_five_and_reject_others() {
-    for a in ["diff", "checks", "chat", "sync"] {
-      assert_eq!(parse_tab_action(a), Ok(a));
-    }
-    for a in ["", "Diff", "close", "diff ", "sync;"] {
-      assert!(parse_tab_action(a).is_err(), "{a}");
-    }
-  }
-
-  #[test]
-  fn tabs_accept_only_the_three() {
-    for t in ["diff", "checks", "chat"] {
-      assert_eq!(parse_tab(t), Ok(t));
-    }
-    assert!(parse_tab("refresh").is_err());
-    assert!(parse_tab("").is_err());
-  }
-
-  #[test]
-  fn counts_clamp_to_999() {
-    assert_eq!(clamp_count(0), 0);
-    assert_eq!(clamp_count(999), 999);
-    assert_eq!(clamp_count(1000), 999);
-    assert_eq!(clamp_count(u32::MAX), 999);
+  fn can_dock_back_from_main_or_matching_standalone_window_only() {
+    assert!(can_dock_back("main", "main", Screen::Decisions));
+    assert!(can_dock_back("decisions", "decisions", Screen::Decisions));
+    assert!(can_dock_back("outbox", "outbox", Screen::Outbox));
+    assert!(!can_dock_back("outbox", "main", Screen::Outbox));
+    assert!(!can_dock_back("decisions", "decisions", Screen::Outbox));
+    assert!(!can_dock_back("plugin-foo", "plugin-foo", Screen::Decisions));
   }
 
   #[test]
@@ -968,29 +954,32 @@ mod tests {
   }
 
   #[test]
-  fn focus_target_returns_docked_label_only_when_active_and_not_suspended() {
+  fn focus_target_returns_child_label_only_when_active_and_not_suspended() {
     assert_eq!(focus_target(None, false), None);
     assert_eq!(focus_target(Some(Screen::Tasks), false), None);
     assert_eq!(focus_target(Some(Screen::Pages), false), None);
-    for screen in DOCKED {
-      assert_eq!(focus_target(Some(screen), false), screen.docked_label());
+    assert_eq!(focus_target(Some(Screen::Decisions), false), None);
+    assert_eq!(focus_target(Some(Screen::Outbox), false), None);
+    for screen in [Screen::Manager, Screen::Terminal] {
+      assert_eq!(focus_target(Some(screen), false), screen.child_label());
       assert_eq!(focus_target(Some(screen), true), None);
     }
   }
 
   #[test]
-  fn the_terminal_docks_under_its_own_label() {
-    assert_eq!(Screen::Terminal.docked_label(), Some("terminal"));
+  fn only_manager_and_terminal_use_child_webviews() {
+    assert_eq!(Screen::Manager.child_label(), Some("manager"));
+    assert_eq!(Screen::Terminal.child_label(), Some("terminal"));
+    for screen in [Screen::Tasks, Screen::Pages, Screen::Decisions, Screen::Outbox] {
+      assert_eq!(screen.child_label(), None);
+    }
     assert!(DOCKED.contains(&Screen::Terminal));
     assert!(should_release(Some(Screen::Terminal)));
-    for screen in [Screen::Tasks, Screen::Pages] {
-      assert_eq!(screen.docked_label(), None);
-    }
   }
 
   #[test]
-  fn docked_labels_are_unique() {
-    let labels: Vec<_> = DOCKED.iter().filter_map(|s| s.docked_label()).collect();
+  fn window_labels_are_unique() {
+    let labels: Vec<_> = DOCKED.iter().filter_map(|s| s.window_label()).collect();
     assert_eq!(labels.len(), DOCKED.len());
     for (i, a) in labels.iter().enumerate() {
       assert!(!labels[i + 1..].contains(a), "{a}");

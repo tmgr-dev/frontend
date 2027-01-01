@@ -1,5 +1,73 @@
 <template>
-	<div class="ob-shell">
+	<div class="ob-shell" :class="{ 'ob-embedded': embedded }">
+		<Teleport v-if="embedded && topbarLeftReady" to="#shell-topbar-left">
+			<div
+				data-testid="embedded-outbox-progress"
+				data-tauri-drag-region
+				class="flex items-center gap-2 rounded-full border border-line bg-sidebar-accent px-2.5 py-1 text-[12px]"
+			>
+				<div
+					data-tauri-drag-region
+					class="h-1.5 w-[84px] overflow-hidden rounded-full bg-line-strong max-lg:hidden"
+				>
+					<div
+						class="h-full rounded-full bg-emerald-500 transition-[width]"
+						:style="{ width: `${progressPct}%` }"
+					/>
+				</div>
+				<span
+					data-testid="outbox-progress-text"
+					data-tauri-drag-region
+					class="font-semibold whitespace-nowrap text-ink-muted"
+					:class="
+						pendingCount === 0 && items.length > 0 ? 'text-emerald-600' : ''
+					"
+				>
+					{{
+						pendingCount === 0 && items.length > 0
+							? $t('outbox.window.allClear')
+							: $t('outbox.window.progress', {
+									done: doneCount,
+									total: items.length,
+								})
+					}}
+				</span>
+			</div>
+		</Teleport>
+
+		<Teleport v-if="embedded && topbarRightReady" to="#shell-topbar-right">
+			<button
+				type="button"
+				data-testid="outbox-focus-toggle"
+				:aria-pressed="focusMode ? 'true' : 'false'"
+				class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong px-2.5 py-1 text-[12px] transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+				:class="
+					focusMode
+						? 'bg-sidebar-accent text-ink'
+						: 'bg-transparent text-ink-muted'
+				"
+				@click="focusMode = !focusMode"
+			>
+				{{ $t('outbox.window.focus') }}
+				<kbd
+					class="rounded border border-line px-1 font-mono text-[10px] leading-4 text-ink-muted max-lg:hidden"
+					>F</kbd
+				>
+			</button>
+			<button
+				type="button"
+				data-testid="embedded-screen-pop-out"
+				class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-transparent px-2.5 py-1 text-[12px] text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden disabled:opacity-50"
+				:disabled="popping"
+				:title="$t('desktop.rail.popOut')"
+				:aria-label="$t('desktop.rail.popOut')"
+				@click="popOut"
+			>
+				<ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+				<span class="max-lg:hidden">{{ $t('desktop.rail.popOut') }}</span>
+			</button>
+		</Teleport>
+
 		<header
 			v-if="!embedded"
 			class="ob-titlebar"
@@ -461,16 +529,16 @@
 	import { i18n, t } from '@/i18n';
 	import { desktopPlatform } from '@/utils/desktop';
 	import { isEmbedded } from '@/utils/embedded';
+	import { readPlace, writePlace } from '@/utils/placeMemory';
 	import { invoke } from '@tauri-apps/api/core';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
+	import { ExternalLink } from 'lucide-vue-next';
 	import { defineComponent } from 'vue';
-	import { readPlace, writePlace } from '@/utils/placeMemory';
 	import { fallbackTab, OUTBOX_PLACE_KEY, parseLastPlace } from '../lastPlace';
 	import {
 		copyAndOpenOutboxDraft,
 		onOutboxChanged,
-		onOutboxHeaderAction,
 		outboxDelete,
 		outboxList,
 		outboxMarkDone,
@@ -489,22 +557,21 @@
 		nextSelectedId,
 		stepSelectedId,
 	} from '../logic';
-	import { createHeaderSync } from '../headerSync';
 	import type { OutboxChannel, OutboxItem, OutboxState } from '../types';
-	import {
-		parseOutboxHeaderAction,
-		type OutboxHeaderState,
-	} from '../titlebarHeader';
 
-	const headerSync = createHeaderSync();
 	const lastPlace = readPlace(OUTBOX_PLACE_KEY, parseLastPlace);
 
 	export default defineComponent({
 		name: 'OutboxApp',
-		components: { DockBackButton },
+		components: { DockBackButton, ExternalLink },
+		props: {
+			embedded: { type: Boolean, default: () => isEmbedded() },
+		},
 		data() {
 			return {
-				embedded: isEmbedded(),
+				topbarLeftReady: false,
+				topbarRightReady: false,
+				popping: false,
 				items: [] as OutboxItem[],
 				tab: (lastPlace?.tab ?? 'pending') as OutboxState,
 				selectedId: (lastPlace?.id ?? null) as string | null,
@@ -526,7 +593,6 @@
 				unlistenOutbox: null as UnlistenFn | null,
 				unlistenDecisions: null as UnlistenFn | null,
 				unlistenClose: null as UnlistenFn | null,
-				unlistenHeaderAction: null as UnlistenFn | null,
 			};
 		},
 		computed: {
@@ -549,15 +615,6 @@
 			},
 			doneCount(): number {
 				return this.counts.done;
-			},
-			headerState(): OutboxHeaderState {
-				return {
-					visible: true,
-					done: this.doneCount,
-					total: this.items.length,
-					pending: this.pendingCount,
-					focus: this.focusMode,
-				};
 			},
 			progressPct(): number {
 				if (!this.items.length) return 0;
@@ -611,9 +668,6 @@
 			tab() {
 				this.persistPlace();
 			},
-			headerState(next: OutboxHeaderState, prev: OutboxHeaderState) {
-				if (this.embedded) headerSync.push(next, next.focus !== prev.focus);
-			},
 			selectedId: {
 				immediate: true,
 				handler(nextId: string | null) {
@@ -665,16 +719,12 @@
 				// Ignore in non-Tauri test environments
 			}
 			if (this.embedded) {
-				headerSync.push(this.headerState, true);
-				try {
-					this.unlistenHeaderAction = await onOutboxHeaderAction((payload) =>
-						this.onHeaderAction(parseOutboxHeaderAction(payload)),
-					);
-				} catch {
-					this.unlistenHeaderAction = null;
-				}
-			}
-			if (isEmbedded()) {
+				this.topbarLeftReady =
+					typeof document !== 'undefined' &&
+					Boolean(document.getElementById('shell-topbar-left'));
+				this.topbarRightReady =
+					typeof document !== 'undefined' &&
+					Boolean(document.getElementById('shell-topbar-right'));
 				window.addEventListener('pagehide', this.flushOnHide);
 				document.addEventListener('visibilitychange', this.flushOnHide);
 			} else
@@ -724,11 +774,13 @@
 			window.removeEventListener('click', this.onWindowClick);
 			window.removeEventListener('pagehide', this.flushOnHide);
 			document.removeEventListener('visibilitychange', this.flushOnHide);
+			if (this.embedded) {
+				this.cancelDraftSaveTimer();
+				void this.flushAllDirtyDrafts();
+			}
 			this.unlistenOutbox?.();
 			this.unlistenDecisions?.();
 			this.unlistenClose?.();
-			this.unlistenHeaderAction?.();
-			headerSync.dispose();
 			if (this.toastTimer) clearTimeout(this.toastTimer);
 			if (this.draftSaveTimer) clearTimeout(this.draftSaveTimer);
 		},
@@ -1062,9 +1114,16 @@
 			onWindowClick() {
 				this.snoozeMenuOpen = false;
 			},
-			onHeaderAction(action: ReturnType<typeof parseOutboxHeaderAction>) {
-				if (action === 'focus') this.focusMode = !this.focusMode;
-				else if (action === 'sync') headerSync.resend();
+			async popOut() {
+				if (this.popping) return;
+				this.popping = true;
+				try {
+					await invoke('screen_pop_out', { screen: 'outbox' });
+				} catch (error) {
+					console.error('Could not pop out outbox', error);
+				} finally {
+					this.popping = false;
+				}
 			},
 			onKeydown(e: KeyboardEvent) {
 				if (this.isClosing) return;
@@ -1095,3 +1154,5 @@
 		},
 	});
 </script>
+
+<style src="../outbox.css"></style>

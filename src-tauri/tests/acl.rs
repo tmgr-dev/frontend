@@ -134,10 +134,6 @@ probes!(
   screen_pop_out,
   screen_dock_back,
   screens_popped,
-  decisions_tabs_state,
-  decisions_tab_select,
-  outbox_header_state,
-  outbox_header_action,
   terminal_header_state,
   terminal_header_action,
   shell_machines,
@@ -253,8 +249,10 @@ fn the_acl_decides_per_command_and_window() {
   assert!(call("task-1", "runner_enabled").unwrap_err().contains("not allowed on window"));
   assert!(call("page-1", "llm_chat").unwrap_err().contains("not allowed on window"));
   assert!(call("decisions", "decisions_list").is_ok());
-  assert!(call("main", "decisions_list").unwrap_err().contains("not allowed on window"));
+  assert!(call("main", "decisions_list").is_ok());
   assert!(call("task-1", "decisions_list").unwrap_err().contains("not allowed on window"));
+  assert!(call("plugin-demo", "decisions_list").unwrap_err().contains("not allowed on window"));
+  assert!(call("plugin-demo", "outbox_list").unwrap_err().contains("not allowed on window"));
   assert!(call("decisions", "runner_enabled").unwrap_err().contains("not allowed on window"));
   assert!(call("main", "local_access_event").unwrap_err().contains("Command not found"));
 
@@ -525,7 +523,9 @@ fn chat_and_card_links_are_reachable_from_exactly_one_side() {
   }
   assert!(call("decisions", "manager_focus_room").is_ok());
   assert!(child_call("decisions", "manager_focus_room").is_ok());
-  for label in ["main", "manager"] {
+  assert!(call("main", "manager_focus_room").is_ok());
+  assert!(child_call("main", "manager_focus_room").is_ok());
+  for label in ["manager", "task-1", "plugin-demo"] {
     assert!(call(label, "manager_focus_room").unwrap_err().contains("not allowed on window"), "{label}");
   }
 }
@@ -556,9 +556,13 @@ fn child_manager_webview_gets_manager_grants_only() {
 }
 
 #[test]
-fn main_webview_cannot_reach_embedded_page_commands() {
-  for cmd in ["manager_rooms", "manager_switch_agent", "manager_reset_identity", "decisions_answer", "decisions_list", "outbox_create", "shell_create"] {
+fn main_webview_cannot_reach_child_webview_commands_but_can_reach_embedded_screens() {
+  for cmd in ["manager_rooms", "manager_switch_agent", "manager_reset_identity", "shell_create"] {
     assert!(denied("main", cmd), "{cmd}");
+  }
+  for cmd in ["decisions_list", "decisions_answer", "outbox_list", "outbox_create"] {
+    assert!(child_call("main", cmd).is_ok(), "{cmd}");
+    assert!(call("plugin-demo", cmd).unwrap_err().contains("not allowed on window"), "plugin-demo {cmd}");
   }
 }
 
@@ -742,7 +746,7 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     commands += 1;
   }
-  assert_eq!(commands, 11);
+  assert_eq!(commands, 9);
   let header = std::fs::read_to_string(src.join("screen_header.rs")).unwrap();
   let header = header.split("#[cfg(test)]").next().unwrap();
   let mut header_commands = 0;
@@ -751,7 +755,7 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     header_commands += 1;
   }
-  assert_eq!(header_commands, 4);
+  assert_eq!(header_commands, 2);
 }
 
 const SHELL: [&str; 12] = [
@@ -922,14 +926,14 @@ fn pop_out_and_popped_are_allowed_for_the_main_webview_only() {
 }
 
 #[test]
-fn dock_back_is_allowed_for_the_standalone_screen_windows_only() {
-  for label in ["manager", "decisions", "outbox", "terminal"] {
+fn dock_back_is_allowed_for_main_and_standalone_screen_windows_only() {
+  for label in ["main", "manager", "decisions", "outbox", "terminal"] {
     assert!(call(label, "screen_dock_back").is_ok(), "{label}");
   }
-  for label in ["main", "task-1", "page-1"] {
+  assert!(child_call("main", "screen_dock_back").is_ok());
+  for label in ["task-1", "page-1", "plugin-demo"] {
     assert!(call(label, "screen_dock_back").unwrap_err().contains("not allowed on window"), "{label}");
   }
-  assert!(denied("main", "screen_dock_back"));
 }
 
 #[test]
@@ -959,7 +963,7 @@ fn dock_back_is_granted_only_by_window_scoped_capabilities() {
     let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let has = |perm: &str| perm_ids(&cap).iter().any(|p| p == perm);
     let is_window_file = ["manager", "decisions", "outbox", "terminal"].iter().any(|l| name == format!("{l}-window.json"));
-    assert_eq!(has("allow-screen-dock-back"), is_window_file, "{name}");
+    assert_eq!(has("allow-screen-dock-back"), is_window_file || name == "runner-main.json", "{name}");
     if has("allow-screen-pop-out") || has("allow-screens-popped") {
       assert_eq!(name, "runner-main.json");
       assert_eq!(cap["webviews"], serde_json::json!(["main"]));
@@ -1051,35 +1055,6 @@ fn terminal_ai_generate_is_reachable_from_the_terminal_only() {
   for child in ["main", "manager", "decisions", "outbox"] {
     assert!(denied(child, "terminal_ai_generate"), "{child}");
   }
-}
-
-#[test]
-fn decisions_tab_bridge_is_split_between_the_docked_child_and_main() {
-  assert!(child_call("decisions", "decisions_tabs_state").is_ok());
-  assert!(denied("main", "decisions_tabs_state"));
-  assert!(child_call("main", "decisions_tab_select").is_ok());
-  for child in ["manager", "decisions", "outbox", "terminal"] {
-    assert!(denied(child, "decisions_tab_select"), "{child}");
-  }
-  for child in ["manager", "outbox", "terminal"] {
-    assert!(denied(child, "decisions_tabs_state"), "{child}");
-  }
-  assert!(call("manager", "decisions_tab_select").unwrap_err().contains("not allowed on window"));
-  assert!(call("task-1", "decisions_tabs_state").unwrap_err().contains("not allowed on window"));
-}
-
-#[test]
-fn outbox_header_bridge_is_split_between_the_docked_child_and_main() {
-  assert!(child_call("outbox", "outbox_header_state").is_ok());
-  assert!(child_call("main", "outbox_header_action").is_ok());
-  for child in ["main", "manager", "decisions", "terminal"] {
-    assert!(denied(child, "outbox_header_state"), "{child}");
-  }
-  for child in ["manager", "decisions", "outbox", "terminal"] {
-    assert!(denied(child, "outbox_header_action"), "{child}");
-  }
-  assert!(call("task-1", "outbox_header_state").unwrap_err().contains("not allowed on window"));
-  assert!(call("task-1", "outbox_header_action").unwrap_err().contains("not allowed on window"));
 }
 
 #[test]

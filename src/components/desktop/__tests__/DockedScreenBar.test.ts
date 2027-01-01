@@ -5,12 +5,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
 import { createApp, nextTick } from 'vue';
-import {
-	activeScreen,
-	decisionsTabs,
-	outboxHeader,
-	terminalHeader,
-} from '../rail/activeScreen';
+import { activeScreen, terminalHeader } from '../rail/activeScreen';
 import { dockedSuspended } from '../rail/dockedSuspend';
 
 const mockInvoke = jest.fn();
@@ -62,15 +57,10 @@ const loadSfc = (file: string): any => {
 	const resolve = (request: string) =>
 		request.endsWith('.vue')
 			? {
-					default: [
-						'DockedDecisionsTabs',
-						'DockedOutboxHeader',
-						'DockedTerminalTabs',
-					]
-						.map((name) => `${name}.vue`)
-						.includes(request.replace('./', ''))
-						? loadSfc(request.replace('./', ''))
-						: { render: () => null },
+					default:
+						request.replace('./', '') === 'DockedTerminalTabs.vue'
+							? loadSfc('DockedTerminalTabs.vue')
+							: { render: () => null },
 				}
 			: require(
 					request.startsWith('.') ? join(__dirname, '..', request) : request,
@@ -94,8 +84,8 @@ const mountBar = async () => {
 	return container;
 };
 
-const tabsOf = (container: HTMLElement) =>
-	container.querySelector('[data-testid="docked-decisions-tabs"]');
+const byId = (container: HTMLElement, id: string) =>
+	container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
 
 beforeEach(async () => {
 	mockInvoke.mockReset();
@@ -103,165 +93,30 @@ beforeEach(async () => {
 	await setLocale('en', { persist: false });
 	activeScreen.value = null;
 	dockedSuspended.value = false;
-	decisionsTabs.value = null;
-	outboxHeader.value = null;
 	terminalHeader.value = null;
 	mockNativeTitleBar = true;
 	document.body.innerHTML = '';
 });
 
-describe('DockedScreenBar decisions tabs', () => {
-	const visible = {
-		visible: true,
-		tab: 'diff' as const,
-		threads: 3,
-		checks: 0,
-	};
+describe('DockedScreenBar screen scope', () => {
+	it('does not render for main-embedded screens (decisions and outbox)', async () => {
+		const container = await mountBar();
 
-	it('renders the Changes, Checks and Chat tabs for a visible decisions state', async () => {
 		activeScreen.value = 'decisions';
-		decisionsTabs.value = visible;
-		const container = await mountBar();
-
-		const tabs = tabsOf(container);
-		expect(tabs).not.toBeNull();
-		expect(
-			[...tabs!.querySelectorAll('[role="tab"]')].map((el) =>
-				el.textContent?.trim(),
-			),
-		).toEqual(['Changes 3', 'Checks', 'Chat C']);
-		expect(
-			container
-				.querySelector('[data-testid="docked-decisions-tab-diff"]')
-				?.getAttribute('aria-selected'),
-		).toBe('true');
-	});
-
-	it('shows the thread count on Changes and omits the zero checks badge', async () => {
-		activeScreen.value = 'decisions';
-		decisionsTabs.value = visible;
-		const container = await mountBar();
-
-		const changes = container.querySelector(
-			'[data-testid="docked-decisions-tab-diff"]',
-		);
-		const checks = container.querySelector(
-			'[data-testid="docked-decisions-tab-checks"]',
-		);
-		expect(changes?.textContent).toContain('3');
-		expect(checks?.querySelector('span')).toBeNull();
-	});
-
-	it('places the tabs before the Pop out button', async () => {
-		activeScreen.value = 'decisions';
-		decisionsTabs.value = visible;
-		const container = await mountBar();
-
-		const popOut = container.querySelector(
-			'[data-testid="docked-screen-pop-out"]',
-		);
-		const tabs = tabsOf(container);
-		expect(
-			tabs!.compareDocumentPosition(popOut!) & Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
-	});
-
-	it('does not render the tabs for other screens', async () => {
-		activeScreen.value = 'manager';
-		decisionsTabs.value = visible;
-		const container = await mountBar();
-
-		expect(tabsOf(container)).toBeNull();
-	});
-
-	it('does not render the tabs when the state is hidden or missing', async () => {
-		activeScreen.value = 'decisions';
-		decisionsTabs.value = { ...visible, visible: false };
-		const container = await mountBar();
-		expect(tabsOf(container)).toBeNull();
-
-		decisionsTabs.value = null;
-		await nextTick();
-		expect(tabsOf(container)).toBeNull();
-	});
-
-	it('invokes decisions_tab_select with the clicked tab action', async () => {
-		activeScreen.value = 'decisions';
-		decisionsTabs.value = visible;
-		const container = await mountBar();
-
-		(
-			container.querySelector(
-				'[data-testid="docked-decisions-tab-checks"]',
-			) as HTMLButtonElement
-		).click();
 		await flush();
+		expect(byId(container, 'docked-screen-bar')).toBeNull();
 
-		expect(mockInvoke).toHaveBeenCalledWith('decisions_tab_select', {
-			action: 'checks',
-		});
-	});
-});
-
-const byId = (container: HTMLElement, id: string) =>
-	container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
-
-describe('DockedScreenBar outbox header', () => {
-	const state = {
-		visible: true,
-		done: 2,
-		total: 5,
-		pending: 3,
-		focus: false,
-	};
-
-	it('renders progress and the focus toggle before Pop out only on outbox', async () => {
 		activeScreen.value = 'outbox';
-		outboxHeader.value = state;
-		const container = await mountBar();
+		await flush();
+		expect(byId(container, 'docked-screen-bar')).toBeNull();
 
-		expect(byId(container, 'outbox-progress-text')?.textContent).toBe(
-			'2 / 5 cleared',
-		);
-		const focus = byId(container, 'outbox-focus-toggle')!;
-		expect(focus.getAttribute('aria-pressed')).toBe('false');
-		expect(focus.hasAttribute('data-tauri-drag-region')).toBe(false);
-		expect(
-			focus.compareDocumentPosition(byId(container, 'docked-screen-pop-out')!) &
-				Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
+		activeScreen.value = 'manager';
+		await flush();
+		expect(byId(container, 'docked-screen-bar')).not.toBeNull();
 
 		activeScreen.value = 'terminal';
-		await nextTick();
-		expect(byId(container, 'outbox-focus-toggle')).toBeNull();
-	});
-
-	it('shows All clear when nothing is pending', async () => {
-		activeScreen.value = 'outbox';
-		outboxHeader.value = { ...state, done: 5, pending: 0, focus: true };
-		const container = await mountBar();
-
-		expect(byId(container, 'outbox-progress-text')?.textContent).toBe(
-			'All clear!',
-		);
-		expect(
-			byId(container, 'outbox-focus-toggle')?.getAttribute('aria-pressed'),
-		).toBe('true');
-	});
-
-	it('hides when not visible and invokes outbox_header_action on click', async () => {
-		activeScreen.value = 'outbox';
-		outboxHeader.value = { ...state, visible: false };
-		const container = await mountBar();
-		expect(byId(container, 'outbox-focus-toggle')).toBeNull();
-
-		outboxHeader.value = state;
-		await nextTick();
-		byId(container, 'outbox-focus-toggle')!.click();
 		await flush();
-		expect(mockInvoke).toHaveBeenCalledWith('outbox_header_action', {
-			action: 'focus',
-		});
+		expect(byId(container, 'docked-screen-bar')).not.toBeNull();
 	});
 });
 
@@ -300,7 +155,7 @@ describe('DockedScreenBar terminal tabs', () => {
 			byId(container, 'autocomplete-toggle')?.getAttribute('aria-pressed'),
 		).toBe('true');
 
-		activeScreen.value = 'outbox';
+		activeScreen.value = 'manager';
 		await nextTick();
 		expect(byId(container, 'docked-terminal-tabs')).toBeNull();
 	});
@@ -396,11 +251,19 @@ describe('DockedScreenBar suspend backdrop', () => {
 			'[data-testid="docked-suspend-backdrop"]',
 		) as HTMLElement | null;
 
-	it('does not render when not suspended or when no docked screen is active', async () => {
+	it('does not render when not suspended, when no child-webview screen is active, or on embedded screens', async () => {
 		const container = await mountBar();
 		expect(backdropOf(container)).toBeNull();
 
 		dockedSuspended.value = true;
+		await flush();
+		expect(backdropOf(container)).toBeNull();
+
+		activeScreen.value = 'decisions';
+		await flush();
+		expect(backdropOf(container)).toBeNull();
+
+		activeScreen.value = 'outbox';
 		await flush();
 		expect(backdropOf(container)).toBeNull();
 

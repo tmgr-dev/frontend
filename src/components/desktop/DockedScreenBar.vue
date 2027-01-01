@@ -1,6 +1,6 @@
 <template>
 	<div
-		v-if="activeScreen"
+		v-if="childScreen"
 		data-testid="docked-screen-bar"
 		data-tauri-drag-region
 		class="@container fixed top-0 right-0 z-40 flex items-center justify-between border-b border-line bg-surface px-3"
@@ -12,7 +12,7 @@
 		<span
 			data-tauri-drag-region
 			class="min-w-0 truncate text-[12.5px] font-semibold text-ink-muted"
-			:class="activeScreen === 'terminal' ? 'max-w-[30%]' : 'flex-1'"
+			:class="childScreen === 'terminal' ? 'max-w-[30%]' : 'flex-1'"
 			>{{ title }}</span
 		>
 		<div
@@ -21,8 +21,6 @@
 			:class="terminalState ? 'min-w-0 flex-1 pl-2' : 'shrink-0'"
 		>
 			<ActiveTimersTop :tasks="tasks" docked />
-			<DockedDecisionsTabs v-if="tabsState" :state="tabsState" />
-			<DockedOutboxHeader v-if="outboxState" :state="outboxState" />
 			<DockedTerminalTabs v-if="terminalState" :state="terminalState" />
 			<button
 				type="button"
@@ -39,7 +37,7 @@
 		</div>
 	</div>
 	<div
-		v-if="activeScreen && dockedSuspended"
+		v-if="childScreen && dockedSuspended"
 		data-testid="docked-suspend-backdrop"
 		aria-hidden="true"
 		class="fixed right-0 bottom-0 z-[35] bg-surface"
@@ -56,27 +54,25 @@
 	import { ExternalLink } from 'lucide-vue-next';
 	import { computed, defineComponent, ref } from 'vue';
 	import ActiveTimersTop from './ActiveTimersTop.vue';
-	import DockedDecisionsTabs from './DockedDecisionsTabs.vue';
-	import DockedOutboxHeader from './DockedOutboxHeader.vue';
 	import DockedTerminalTabs from './DockedTerminalTabs.vue';
 	import {
 		activeScreen,
-		decisionsTabs,
-		outboxHeader,
 		pendingDecisions,
 		pendingOutbox,
 		terminalHeader,
 		terminalTitle,
 	} from './rail/activeScreen';
 	import { dockedSuspended } from './rail/dockedSuspend';
-	import { dockedScreenTitle, TITLEBAR_HEIGHT } from './rail/railState';
+	import {
+		dockedScreenTitle,
+		isChildWebviewScreen,
+		TITLEBAR_HEIGHT,
+	} from './rail/railState';
 
 	export default defineComponent({
 		name: 'DockedScreenBar',
 		components: {
 			ActiveTimersTop,
-			DockedDecisionsTabs,
-			DockedOutboxHeader,
 			DockedTerminalTabs,
 			ExternalLink,
 		},
@@ -84,11 +80,14 @@
 			tasks: { type: Array, default: () => [] },
 		},
 		setup() {
+			const childScreen = computed(() =>
+				isChildWebviewScreen(activeScreen.value) ? activeScreen.value : null,
+			);
 			const title = computed(() =>
-				activeScreen.value
+				childScreen.value
 					? dockedScreenTitle(
-							activeScreen.value,
-							t(`desktop.rail.${activeScreen.value}`),
+							childScreen.value,
+							t(`desktop.rail.${childScreen.value}`),
 							{
 								decisions: pendingDecisions.value,
 								outbox: pendingOutbox.value,
@@ -97,24 +96,14 @@
 						)
 					: '',
 			);
-			const tabsState = computed(() =>
-				activeScreen.value === 'decisions' && decisionsTabs.value?.visible
-					? decisionsTabs.value
-					: null,
-			);
-			const outboxState = computed(() =>
-				activeScreen.value === 'outbox' && outboxHeader.value?.visible
-					? outboxHeader.value
-					: null,
-			);
 			const terminalState = computed(() =>
-				activeScreen.value === 'terminal' && terminalHeader.value?.visible
+				childScreen.value === 'terminal' && terminalHeader.value?.visible
 					? terminalHeader.value
 					: null,
 			);
 			const popping = ref(false);
 			const popOut = async () => {
-				const screen = activeScreen.value;
+				const screen = childScreen.value;
 				if (!screen || popping.value) return;
 				popping.value = true;
 				try {
@@ -129,10 +118,8 @@
 			return {
 				popOut,
 				popping,
-				activeScreen,
+				childScreen,
 				dockedSuspended,
-				tabsState,
-				outboxState,
 				terminalState,
 				title,
 				barLeft: hasNativeTitleBar()

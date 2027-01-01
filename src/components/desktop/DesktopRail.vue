@@ -65,17 +65,8 @@
 </template>
 
 <script lang="ts">
-	import {
-		DECISIONS_TABS_EVENT,
-		parseDecisionsTabs,
-		selectDecisionsTab,
-	} from '@/decisions/titlebarTabs';
+	import { focusIdFromPayload } from '@/decisions/focus';
 	import { t } from '@/i18n';
-	import {
-		OUTBOX_HEADER_EVENT,
-		parseOutboxHeader,
-		sendOutboxHeaderAction,
-	} from '@/outbox/titlebarHeader';
 	import store from '@/store';
 	import {
 		parseTerminalHeader,
@@ -110,8 +101,7 @@
 	import { useRoute, useRouter } from 'vue-router';
 	import {
 		activeScreen,
-		decisionsTabs,
-		outboxHeader,
+		pendingDecisionFocusId,
 		pendingDecisions,
 		pendingOutbox,
 		poppedScreens,
@@ -379,10 +369,6 @@
 			watch(collapsed, scheduleLayout);
 
 			watch(activeScreen, (screen) => {
-				if (screen !== 'decisions') decisionsTabs.value = null;
-				else void selectDecisionsTab('sync').catch(() => undefined);
-				if (screen !== 'outbox') outboxHeader.value = null;
-				else void sendOutboxHeaderAction('sync').catch(() => undefined);
 				if (screen !== 'terminal') terminalHeader.value = null;
 				else
 					void sendTerminalHeaderAction({ action: 'sync' }).catch(
@@ -390,8 +376,6 @@
 					);
 			});
 			watch(poppedScreens, (popped) => {
-				if (popped.includes('decisions')) decisionsTabs.value = null;
-				if (popped.includes('outbox')) outboxHeader.value = null;
 				if (popped.includes('terminal')) terminalHeader.value = null;
 			});
 
@@ -509,13 +493,9 @@
 							}),
 						);
 						keep(
-							await listen<unknown>(DECISIONS_TABS_EVENT, (e) => {
-								decisionsTabs.value = parseDecisionsTabs(e.payload);
-							}),
-						);
-						keep(
-							await listen<unknown>(OUTBOX_HEADER_EVENT, (e) => {
-								outboxHeader.value = parseOutboxHeader(e.payload);
+							await listen<unknown>('decisions://focus', (e) => {
+								const id = focusIdFromPayload(e.payload);
+								if (id) pendingDecisionFocusId.value = id;
 							}),
 						);
 						keep(
@@ -524,8 +504,6 @@
 							}),
 						);
 					} catch {}
-					void selectDecisionsTab('sync').catch(() => undefined);
-					void sendOutboxHeaderAction('sync').catch(() => undefined);
 					void sendTerminalHeaderAction({ action: 'sync' }).catch(
 						() => undefined,
 					);

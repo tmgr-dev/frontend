@@ -12,6 +12,29 @@ export const DOCKED_SCREENS: readonly DockedScreen[] = [
 	'terminal',
 ];
 
+export type ChildWebviewScreen = 'manager' | 'terminal';
+export type EmbeddedMainScreen = 'decisions' | 'outbox';
+
+export const CHILD_WEBVIEW_SCREENS: readonly ChildWebviewScreen[] = [
+	'manager',
+	'terminal',
+];
+
+export const EMBEDDED_MAIN_SCREENS: readonly EmbeddedMainScreen[] = [
+	'decisions',
+	'outbox',
+];
+
+export const isChildWebviewScreen = (
+	value: unknown,
+): value is ChildWebviewScreen =>
+	(CHILD_WEBVIEW_SCREENS as readonly unknown[]).includes(value);
+
+export const isEmbeddedMainScreen = (
+	value: unknown,
+): value is EmbeddedMainScreen =>
+	(EMBEDDED_MAIN_SCREENS as readonly unknown[]).includes(value);
+
 export const RAIL_KEYS: readonly RailKey[] = [
 	'tasks',
 	'pages',
