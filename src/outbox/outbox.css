@@ -20,25 +20,26 @@
 	--ob-promise-fg: var(--s-progress-fg);
 }
 
-* {
-	box-sizing: border-box;
-}
-
-html,
-body,
-#root {
-	margin: 0;
-	height: 100%;
-	background: var(--ob-bg);
-	color: var(--ob-ink);
-	font-family: var(--font-sans);
-}
-
 .ob-shell {
 	display: flex;
 	flex-direction: column;
 	height: 100vh;
 	overflow: hidden;
+	background: var(--ob-bg);
+	color: var(--ob-ink);
+	font-family: var(--font-sans);
+	box-sizing: border-box;
+}
+
+.ob-shell * {
+	box-sizing: border-box;
+}
+
+.ob-shell.ob-embedded {
+	position: relative;
+	height: 100%;
+	min-height: 0;
+	flex: 1;
 }
 
 .ob-titlebar {
@@ -672,4 +673,8 @@ body,
 	border-radius: 999px;
 	font-size: 13px;
 	z-index: 60;
+}
+
+.ob-shell.ob-embedded .ob-toast {
+	position: absolute;
 }

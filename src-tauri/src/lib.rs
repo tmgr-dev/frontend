@@ -226,21 +226,6 @@ pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(builder: WebviewWindowBu
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn with_app_child_handlers<R: Runtime>(builder: tauri::WebviewBuilder<R>, app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
-  let dev_load = configured_dev_url(app);
-  let home = home_url(app);
-  builder
-    .on_navigation(app_navigation_guard(app))
-    .on_page_load(move |webview, payload| {
-      if left_the_app(webview.label(), &payload, dev_load.as_ref()) {
-        let _ = webview.navigate(home.clone());
-      }
-    })
-    .on_new_window(app_new_window_guard(app))
-    .on_download(app_download_handler(app))
-}
-
-#[cfg(target_os = "macos")]
 fn hide_traffic_lights(window: &WebviewWindow) {
   use objc2_app_kit::{NSWindow, NSWindowButton};
   let Ok(ns_window) = window.ns_window() else {
@@ -487,10 +472,6 @@ pub fn run() {
       screens::screen_pop_out,
       screens::screen_dock_back,
       screens::screens_popped,
-      screens::decisions_tabs_state,
-      screens::decisions_tab_select,
-      screen_header::outbox_header_state,
-      screen_header::outbox_header_action,
       screen_header::terminal_header_state,
       screen_header::terminal_header_action,
       terminal::shell_machines,

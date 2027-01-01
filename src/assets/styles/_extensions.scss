@@ -333,7 +333,8 @@ html.tauri-desktop main.app-canvas {
 	box-shadow: 0 0 0 1px hsl(var(--border) / 0.7);
 }
 
-html.tauri-desktop main.app-canvas:has(.board-container) {
+html.tauri-desktop main.app-canvas:has(.board-container),
+html.tauri-desktop main.app-canvas:has([data-embedded-screen]) {
 	overflow: hidden;
 }
 

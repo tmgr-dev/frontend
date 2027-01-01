@@ -1,0 +1,22 @@
+* {
+	box-sizing: border-box;
+}
+html,
+body,
+#root {
+	height: 100%;
+	margin: 0;
+}
+body {
+	overflow: hidden;
+	background: var(--sidebar, #111113);
+	color: var(--fg);
+	font:
+		14px/1.5 var(--font-sans),
+		sans-serif;
+	-webkit-font-smoothing: antialiased;
+}
+#root {
+	background: var(--sidebar);
+	color: var(--fg);
+}

@@ -10,8 +10,10 @@ const template = parse(cardPane).descriptor.template?.content ?? '';
 const css = read('decisions.css');
 
 const rule = (selector: string): string => {
-	const start = css.indexOf(`\n${selector} {`);
-	expect(start).toBeGreaterThanOrEqual(0);
+	const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const match = new RegExp(`^\\s*${escaped} \\{`, 'm').exec(css);
+	expect(match).not.toBeNull();
+	const start = match!.index;
 	return css.slice(start, css.indexOf('}', start));
 };
 

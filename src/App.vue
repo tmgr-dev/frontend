@@ -35,8 +35,25 @@
 					<DockedScreenBar :tasks="shownActiveTasks" />
 				</template>
 				<CustomSidebar :active-tasks="shownActiveTasks">
+					<template v-if="embeddedScreen">
+						<PoppedOutPlaceholder
+							v-if="isEmbeddedPopped"
+							data-embedded-screen
+							:screen="embeddedScreen"
+						/>
+						<EmbeddedDecisions
+							v-else-if="embeddedScreen === 'decisions'"
+							data-embedded-screen
+							embedded
+						/>
+						<EmbeddedOutbox
+							v-else-if="embeddedScreen === 'outbox'"
+							data-embedded-screen
+							embedded
+						/>
+					</template>
 					<div
-						v-if="showAccountBootLoading"
+						v-else-if="showAccountBootLoading"
 						role="status"
 						aria-live="polite"
 						class="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-ink-subtle"
@@ -63,8 +80,25 @@
 
 			<div v-else class="flex min-h-screen">
 				<CustomSidebar :active-tasks="shownActiveTasks">
+					<template v-if="embeddedScreen">
+						<PoppedOutPlaceholder
+							v-if="isEmbeddedPopped"
+							data-embedded-screen
+							:screen="embeddedScreen"
+						/>
+						<EmbeddedDecisions
+							v-else-if="embeddedScreen === 'decisions'"
+							data-embedded-screen
+							embedded
+						/>
+						<EmbeddedOutbox
+							v-else-if="embeddedScreen === 'outbox'"
+							data-embedded-screen
+							embedded
+						/>
+					</template>
 					<div
-						v-if="showAccountBootLoading"
+						v-else-if="showAccountBootLoading"
 						role="status"
 						aria-live="polite"
 						class="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-ink-subtle"
@@ -166,7 +200,12 @@
 	import DesktopHotkeys from '@/components/desktop/DesktopHotkeys.vue';
 	import DesktopRail from '@/components/desktop/DesktopRail.vue';
 	import DockedScreenBar from '@/components/desktop/DockedScreenBar.vue';
-	import { activeScreen } from '@/components/desktop/rail/activeScreen';
+	import PoppedOutPlaceholder from '@/components/desktop/PoppedOutPlaceholder.vue';
+	import {
+		activeScreen,
+		poppedScreens,
+	} from '@/components/desktop/rail/activeScreen';
+	import { isEmbeddedMainScreen } from '@/components/desktop/rail/railState';
 	import DesktopTray from '@/components/desktop/DesktopTray.vue';
 	import DesktopUpdateCheck from '@/components/desktop/DesktopUpdateCheck.vue';
 	import DesktopWhatsNew from '@/components/desktop/DesktopWhatsNew.vue';
@@ -231,6 +270,12 @@
 	const PagesImportDialog = defineAsyncComponent(
 		() => import('@/components/pages/PagesImportDialog.vue'),
 	);
+	const EmbeddedDecisions = defineAsyncComponent(
+		() => import('@/decisions/components/App.vue'),
+	);
+	const EmbeddedOutbox = defineAsyncComponent(
+		() => import('@/outbox/components/App.vue'),
+	);
 
 	const DEFAULT_TRANSITION = 'fade';
 
@@ -250,6 +295,9 @@
 			DesktopHotkeys,
 			DesktopRail,
 			DockedScreenBar,
+			PoppedOutPlaceholder,
+			EmbeddedDecisions,
+			EmbeddedOutbox,
 			DesktopTray,
 			DesktopUpdateCheck,
 			DesktopWhatsNew,
@@ -309,6 +357,7 @@
 
 			return {
 				activeScreen,
+				poppedScreens,
 				routeViewKey,
 				pagesImport: pagesImportRequest,
 				closePagesImport,
@@ -330,6 +379,17 @@
 			};
 		},
 		computed: {
+			embeddedScreen() {
+				return isEmbeddedMainScreen(this.activeScreen)
+					? this.activeScreen
+					: null;
+			},
+			isEmbeddedPopped() {
+				return (
+					this.embeddedScreen !== null &&
+					this.poppedScreens.includes(this.embeddedScreen)
+				);
+			},
 			showAccountBootLoading() {
 				return (
 					this.$store.getters.isLoggedIn &&

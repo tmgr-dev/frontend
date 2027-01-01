@@ -3,12 +3,9 @@ use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, Webview};
 
 use crate::terminal::{require_label, sanitize_title};
 
-const OUTBOX: &str = "outbox";
 const TERMINAL: &str = "terminal";
-const MAX_COUNT: u32 = 99_999;
 const MAX_TABS: usize = 32;
 
-const OUTBOX_ACTIONS: [&str; 2] = ["focus", "sync"];
 const TERMINAL_ACTIONS: [&str; 6] = ["select", "close", "new", "autocomplete", "polish", "sync"];
 const DOTS: [&str; 5] = ["running", "waiting", "done", "error", "exited"];
 const VOICES: [&str; 3] = ["idle", "recording", "transcribing"];
@@ -20,14 +17,6 @@ fn pick(list: &[&'static str], value: &str) -> Option<&'static str> {
 fn valid_tab_id(id: &str) -> bool {
   let digits = id.strip_prefix('t').unwrap_or("");
   (1..=9).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn clamp(n: u32) -> u32 {
-  n.min(MAX_COUNT)
-}
-
-fn parse_outbox_action(action: &str) -> Result<&'static str, String> {
-  pick(&OUTBOX_ACTIONS, action).ok_or_else(|| format!("unknown outbox action: {action}"))
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,16 +37,6 @@ fn parse_terminal_action(action: &str, id: Option<String>) -> Result<TerminalAct
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OutboxHeaderState {
-  visible: bool,
-  done: u32,
-  total: u32,
-  pending: u32,
-  focus: bool,
-}
-
-#[derive(serde::Deserialize)]
 pub struct TerminalHeaderTab {
   id: String,
   title: String,
@@ -74,10 +53,6 @@ pub struct TerminalHeaderState {
   autocomplete: bool,
   polish: bool,
   llm_ready: bool,
-}
-
-fn outbox_payload(state: &OutboxHeaderState) -> serde_json::Value {
-  json!({ "visible": state.visible, "done": clamp(state.done), "total": clamp(state.total), "pending": clamp(state.pending), "focus": state.focus })
 }
 
 fn terminal_payload(state: &TerminalHeaderState) -> Result<serde_json::Value, String> {
@@ -109,20 +84,6 @@ fn forward<R: Runtime>(app: &AppHandle<R>, target: &str, event: &str, payload: s
     }
   }
   Ok(())
-}
-
-#[tauri::command]
-pub fn outbox_header_state<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state: OutboxHeaderState) -> Result<(), String> {
-  require_label(webview.label(), OUTBOX)?;
-  require_label(webview.window().label(), "main")?;
-  app.emit_to(EventTarget::webview("main"), "screens://outbox-header", outbox_payload(&state)).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn outbox_header_action<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, action: String) -> Result<(), String> {
-  require_label(webview.label(), "main")?;
-  let action = parse_outbox_action(&action)?;
-  forward(&app, OUTBOX, "outbox://header-action", json!({ "action": action }), action != "sync")
 }
 
 #[tauri::command]
@@ -163,22 +124,6 @@ mod tests {
     }
     for bad in ["", "t", "1", "T1", "t1234567890", "t1a", "t-1", " t1", "t1 ", "t１", "tt1", "t1\n"] {
       assert!(!valid_tab_id(bad), "{bad:?}");
-    }
-  }
-
-  #[test]
-  fn outbox_counts_are_clamped() {
-    let s = OutboxHeaderState { visible: true, done: 3, total: 4_000_000, pending: 100_000, focus: false };
-    let p = outbox_payload(&s);
-    assert_eq!(p, json!({ "visible": true, "done": 3, "total": 99999, "pending": 99999, "focus": false }));
-  }
-
-  #[test]
-  fn outbox_actions_accept_focus_and_sync_only() {
-    assert_eq!(parse_outbox_action("focus"), Ok("focus"));
-    assert_eq!(parse_outbox_action("sync"), Ok("sync"));
-    for bad in ["", "Focus", "close", "focus "] {
-      assert!(parse_outbox_action(bad).is_err(), "{bad}");
     }
   }
 

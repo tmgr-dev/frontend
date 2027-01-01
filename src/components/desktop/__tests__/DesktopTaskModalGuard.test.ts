@@ -17,8 +17,8 @@ describe('App.vue TaskSidePanel docked-screen guard', () => {
 	});
 
 	it('imports and exposes activeScreen in setup', () => {
-		expect(appSource).toContain(
-			"import { activeScreen } from '@/components/desktop/rail/activeScreen';",
+		expect(appSource).toMatch(
+			/import\s*\{[^}]*\bactiveScreen\b[^}]*\}\s*from\s*'@\/components\/desktop\/rail\/activeScreen';/,
 		);
 	});
 });

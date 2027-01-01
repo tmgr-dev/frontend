@@ -73,7 +73,11 @@
 		"expand": "Expand sidebar (⌘\\)",
 		"popOut": "Pop out",
 		"dockBack": "Dock back",
-		"popped": "Opened in its own window - click to focus"
+		"popped": "Opened in its own window - click to focus",
+		"poppedPlaceholderTitle": "{screen} is open in a separate window",
+		"poppedPlaceholderHint": "Opened in separate window",
+		"returnHere": "Return here",
+		"focusWindow": "Focus window"
 	},
 	"hotkeys": {
 		"confirmTitle": "Let {pluginName} run \"{commandTitle}\" from a link?",

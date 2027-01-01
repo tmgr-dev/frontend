@@ -30,10 +30,14 @@ describe('DecisionTabs', () => {
 describe('Decisions App header', () => {
 	const app = template('App.vue');
 
-	it('renders tabs only outside embedded mode, inside the titlebar', () => {
+	it('renders tabs only outside embedded mode inside the titlebar, and teleports them into the shell topbar when embedded', () => {
 		expect(app).toMatch(
 			/class="titlebar"[\s\S]*?<DecisionTabs\s+v-if="!embedded && current"[\s\S]*?class="balance"/,
 		);
+		expect(app).toContain('to="#shell-topbar-left"');
+		expect(app).toContain('to="#shell-topbar-right"');
+		expect(app).toContain('data-testid="embedded-decisions-tabs"');
+		expect(app).toContain('data-testid="embedded-screen-pop-out"');
 	});
 
 	it('drops the sidebar brand row', () => {

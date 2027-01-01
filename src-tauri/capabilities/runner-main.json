@@ -30,6 +30,7 @@
 		"allow-screens-set-background",
 		"allow-screens-active",
 		"allow-screen-pop-out",
+		"allow-screen-dock-back",
 		"allow-screens-popped"
 	]
 }

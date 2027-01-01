@@ -19,6 +19,13 @@
 	import LocalUpgradeHost from '@/components/desktop/LocalUpgradeHost.vue';
 	import DesktopScreenSidebar from '@/components/desktop/DesktopScreenSidebar.vue';
 	import {
+		activeScreen,
+		pendingDecisions,
+		pendingOutbox,
+	} from '@/components/desktop/rail/activeScreen';
+	import {
+		dockedScreenTitle,
+		isEmbeddedMainScreen,
 		screenForRoute,
 		SCREEN_SIDEBAR_WIDTH,
 	} from '@/components/desktop/rail/railState';
@@ -126,16 +133,30 @@
 		() =>
 			!isLocalOnly.value && !isLocalWorkspace.value && showSurface('chats.nav'),
 	);
+	const isEmbeddedScreen = computed(
+		() => isDesktop && isEmbeddedMainScreen(activeScreen.value),
+	);
 	const hideScreenList = computed(
 		() =>
 			isDesktop &&
-			screenForRoute(route.name as string | null | undefined) === 'more',
+			(isEmbeddedScreen.value ||
+				screenForRoute(route.name as string | null | undefined) === 'more'),
 	);
 	const showWindowControls = isDesktop && !hasNativeTitleBar();
 	const pagesEnabled = computed(() =>
 		pagesAvailable(activeWorkspace.value, isFeatureEnabled('pages')),
 	);
 	const metaTitle = computed(() => {
+		if (isEmbeddedScreen.value && activeScreen.value) {
+			return dockedScreenTitle(
+				activeScreen.value,
+				t(`desktop.rail.${activeScreen.value}`),
+				{
+					decisions: pendingDecisions.value,
+					outbox: pendingOutbox.value,
+				},
+			);
+		}
 		return store.state.metaTitle || '';
 	});
 
@@ -452,7 +473,11 @@
 				</header>
 
 				<div
-					class="flex min-h-max flex-1 flex-col gap-4 max-sm:overflow-x-clip"
+					:class="
+						isEmbeddedScreen
+							? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+							: 'flex min-h-max flex-1 flex-col gap-4 max-sm:overflow-x-clip'
+					"
 				>
 					<slot />
 				</div>

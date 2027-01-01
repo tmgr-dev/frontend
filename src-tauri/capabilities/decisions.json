@@ -1,9 +1,9 @@
 {
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "decisions",
-	"description": "Decisions inbox window: only its own commands, window basics and event listening.",
+	"description": "Decisions inbox (standalone window and embedded in main): only its own commands and event listening.",
 	"windows": ["decisions"],
-	"webviews": ["decisions"],
+	"webviews": ["decisions", "main"],
 	"permissions": [
 		"allow-screens-trace",
 		"core:event:allow-listen",
@@ -16,7 +16,6 @@
 		"allow-decisions-dismiss-all",
 		"allow-decisions-move-card",
 		"allow-decisions-diff",
-		"allow-decisions-open-link",
-		"allow-decisions-tabs-state"
+		"allow-decisions-open-link"
 	]
 }
