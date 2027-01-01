@@ -463,6 +463,7 @@
 				toastTimer: 0 as number,
 				unlisten: null as null | (() => void),
 				isUnmounted: false,
+				isDeactivated: false,
 				stopLocale: null as null | (() => void),
 				refreshing: false,
 				refreshAgain: false,
@@ -731,6 +732,12 @@
 			}
 			if (this.isUnmounted) return;
 			await this.refresh();
+		},
+		activated() {
+			this.isDeactivated = false;
+		},
+		deactivated() {
+			this.isDeactivated = true;
 		},
 		beforeUnmount() {
 			this.isUnmounted = true;
@@ -1251,6 +1258,7 @@
 				);
 			},
 			onKeydown(event: KeyboardEvent) {
+				if (this.isDeactivated || event.defaultPrevented) return;
 				if (this.confirmingClear) {
 					if (event.key === 'Escape') this.confirmingClear = false;
 					return;

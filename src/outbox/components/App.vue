@@ -594,6 +594,7 @@
 				unlistenDecisions: null as UnlistenFn | null,
 				unlistenClose: null as UnlistenFn | null,
 				isUnmounted: false,
+				isDeactivated: false,
 			};
 		},
 		computed: {
@@ -787,6 +788,12 @@
 				this.selectedId = nextSelectedId(this.items, tab, null);
 			}
 			await this.refreshDecisionsCount();
+		},
+		activated() {
+			this.isDeactivated = false;
+		},
+		deactivated() {
+			this.isDeactivated = true;
 		},
 		unmounted() {
 			this.isUnmounted = true;
@@ -1146,7 +1153,7 @@
 				}
 			},
 			onKeydown(e: KeyboardEvent) {
-				if (this.isClosing || e.defaultPrevented) return;
+				if (this.isClosing || this.isDeactivated || e.defaultPrevented) return;
 				if (this.embedded) {
 					const target = e.target as HTMLElement | null;
 					if (

@@ -2278,7 +2278,7 @@
 			},
 			scheduleComposerFocus(options?: ComposerFocusOptions) {
 				void this.$nextTick(() => {
-					if (this.gone) return;
+					if (this.gone || (this.embedded && !this.active)) return;
 					const composer = this.$refs.composer as
 						{ inputElement?: () => HTMLTextAreaElement | null } | undefined;
 					focusComposerIfAllowed(
@@ -2312,6 +2312,7 @@
 				this.scheduleComposerFocus(EXPLICIT_REPLY_FOCUS_OPTIONS);
 			},
 			onWindowFocus() {
+				if (this.embedded && !this.active) return;
 				void this.store.loadRooms().catch(() => undefined);
 				this.scheduleComposerFocus();
 			},
@@ -2379,7 +2380,7 @@
 					talkMode.toggleMute();
 					return;
 				}
-				if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+				if (!this.embedded && (e.metaKey || e.ctrlKey) && e.key === 'k') {
 					e.preventDefault();
 					this.store.openSearch();
 				} else if (
@@ -2414,7 +2415,7 @@
 			onVisibilityChange() {
 				if (document.hidden) {
 					talkMode.endPtt();
-				} else {
+				} else if (!this.embedded || this.active) {
 					this.scheduleComposerFocus();
 				}
 			},

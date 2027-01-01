@@ -2367,11 +2367,12 @@ mod tests {
   #[test]
   fn manager_label_allows_main_and_popout_chat_windows_only() {
     assert!(super::is_manager_label("manager"));
+    assert!(super::is_manager_label("main"));
     assert!(super::is_manager_label("manager-chat-0123456789abcdef"));
-    assert!(!super::is_manager_label("main"));
     assert!(!super::is_manager_label("terminal"));
     assert!(!super::is_manager_label("manager2"));
     assert!(!super::is_manager_label("task-1"));
+    assert!(!super::is_manager_label("plugin-demo"));
   }
 
   #[test]

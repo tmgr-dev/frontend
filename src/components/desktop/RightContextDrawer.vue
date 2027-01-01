@@ -473,6 +473,8 @@
 		}
 	};
 
+	let unmounted = false;
+
 	const detachDecisionsListener = () => {
 		if (stopDecisionsListener) {
 			stopDecisionsListener();
@@ -499,6 +501,7 @@
 						void loadDecisions();
 					});
 					if (
+						!unmounted &&
 						rightDrawer.open &&
 						rightDrawer.activeTab === 'decisions' &&
 						decisionsSupported.value
@@ -595,6 +598,7 @@
 	};
 
 	onBeforeUnmount(() => {
+		unmounted = true;
 		stopDrag();
 		stopTicker();
 		detachDecisionsListener();
