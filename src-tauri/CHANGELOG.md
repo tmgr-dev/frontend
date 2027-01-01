@@ -1,3 +1,8 @@
+## 0.9.374 — 2027-01-01
+
+- Manager Hierarchy Active vs Expired Subagents: keep live and recently active (<15m) subagents at the top sorted newest-first and collapse older/historical subagents under a default-collapsed `Expired (N)` / `Неактивные (N)` toggle (#1434).
+- 2026 Year in Review Polish: replace placeholder badge with the real 30-frame animated 16-bit Manul sprite (in Stories, PNG, and MP4 export), expand to 9 slides (dedicated 24h rhythm, favorite weekday, and 2026 heatmap), auto-open Stories once on first visit while keeping the Dashboard banner, and add a cozy 16-bit synth soundtrack with Mute toggle and MP4 audio export (#1433).
+
 ## 0.9.373 — 2027-01-01
 
 - 2026 Year in Review Stories & Exporter: interactive 7-slide Year in Review (`/recap/2026`, Dashboard banner & UserMenu entry) with animated counters, 7-day rhythm chart, 2026 mini-heatmap, persona card, per-slide `1080×1920` PNG export, and full `1080×1920` 30 FPS MP4/WebM video export (#1432).
