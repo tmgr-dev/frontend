@@ -4,7 +4,31 @@ import { createRecapExportAudioStream } from '@/utils/recapMusic';
 export const RECAP_CANVAS_WIDTH = 1080;
 export const RECAP_CANVAS_HEIGHT = 1920;
 export const RECAP_VIDEO_FPS = 30;
-export const RECAP_SLIDE_VIDEO_DURATION_MS = 3200;
+export const RECAP_SLIDE_VIDEO_DURATION_MS = 6500;
+
+const SLIDE_VIDEO_DURATIONS_MS: Record<RecapSlideId, number> = {
+	intro: 5000,
+	tasks: 6500,
+	focus: 6500,
+	rhythm: 7000,
+	weekdays: 6500,
+	routines: 6500,
+	top: 7500,
+	heatmap: 8000,
+	finale: 9000,
+};
+
+export const getRecapSlideVideoDurationMs = (
+	slideId: RecapSlideId,
+	recap?: YearRecap,
+): number => {
+	const base =
+		SLIDE_VIDEO_DURATIONS_MS[slideId] ?? RECAP_SLIDE_VIDEO_DURATION_MS;
+	if (slideId === 'top' && (recap?.top.categories.length ?? 0) >= 3) {
+		return base + 1000;
+	}
+	return base;
+};
 
 const MANUL_SHEET_URL = '/manul-idle-sheet.png';
 const MANUL_COLS = 6;
@@ -642,7 +666,7 @@ export const renderRecapSlideToCanvas = (
 ): void => {
 	const locale = resolveRecapLocale(localeInput);
 	const copy = COPY[locale];
-	const t = easeOutCubic(clamp01(progress01 * 1.4));
+	const t = easeOutCubic(clamp01(progress01 * 5.0));
 	const yOffset = (1 - t) * 44;
 
 	ctx.save();
@@ -1391,14 +1415,13 @@ export const renderRecapVideoBlob = async (
 
 	const slides = buildRecapSlides(recap);
 	const fps = options.fps ?? RECAP_VIDEO_FPS;
-	const slideDurationMs =
-		options.slideDurationMs ?? RECAP_SLIDE_VIDEO_DURATION_MS;
 	const frameIntervalMs = 1000 / fps;
-	const framesPerSlide = Math.max(
-		1,
-		Math.round((slideDurationMs / 1000) * fps),
-	);
-	const totalFrames = slides.length * framesPerSlide;
+	const framesForSlides = slides.map((slide) => {
+		const durationMs =
+			options.slideDurationMs ?? getRecapSlideVideoDurationMs(slide.id, recap);
+		return Math.max(1, Math.round((durationMs / 1000) * fps));
+	});
+	const totalFrames = framesForSlides.reduce((sum, n) => sum + n, 0);
 
 	const canvas = document.createElement('canvas');
 	canvas.width = RECAP_CANVAS_WIDTH;
@@ -1455,32 +1478,33 @@ export const renderRecapVideoBlob = async (
 	options.onProgress?.(0);
 
 	try {
+		let globalFrameIdx = 0;
 		for (let s = 0; s < slides.length; s++) {
 			const slide = slides[s];
-			for (let f = 0; f < framesPerSlide; f++) {
+			const slideFrames = framesForSlides[s];
+			for (let f = 0; f < slideFrames; f++) {
 				if (options.signal?.aborted) {
 					recorder.stop();
 					throw new DOMException('Video export cancelled', 'AbortError');
 				}
-				const globalFrameIdx = s * framesPerSlide + f;
-				const progress01 = framesPerSlide <= 1 ? 1 : f / (framesPerSlide - 1);
+				const progress01 = slideFrames <= 1 ? 1 : f / (slideFrames - 1);
 				renderRecapSlideToCanvas(ctx, recap, slide, progress01, locale, {
 					manulSheet,
 					manulFrame: Math.floor(globalFrameIdx / 2.4) % MANUL_FRAME_COUNT,
 				});
 
 				// Subtle fade-out transition on final 6 frames of each slide
-				if (s < slides.length - 1 && f >= framesPerSlide - 6) {
-					const fade = (f - (framesPerSlide - 6) + 1) / 6;
+				if (s < slides.length - 1 && f >= slideFrames - 6) {
+					const fade = (f - (slideFrames - 6) + 1) / 6;
 					ctx.save();
 					ctx.fillStyle = `rgba(17, 17, 19, ${(fade * 0.85).toFixed(3)})`;
 					ctx.fillRect(0, 0, RECAP_CANVAS_WIDTH, RECAP_CANVAS_HEIGHT);
 					ctx.restore();
 				}
 
-				const rendered = globalFrameIdx + 1;
+				globalFrameIdx += 1;
 				options.onProgress?.(
-					Math.min(99, Math.round((rendered / totalFrames) * 100)),
+					Math.min(99, Math.round((globalFrameIdx / totalFrames) * 100)),
 				);
 
 				await new Promise<void>((resolve) =>

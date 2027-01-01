@@ -16,6 +16,7 @@ import {
 } from '@/actions/tmgr/recap';
 import {
 	buildRecapSlides,
+	getRecapSlideVideoDurationMs,
 	loadManulSpriteSheet,
 	pickSupportedVideoMimeType,
 	RECAP_CANVAS_HEIGHT,
@@ -433,5 +434,16 @@ describe('recapMusic safe guards', () => {
 		expect(player.isMuted()).toBe(true);
 		expect(createRecapExportAudioStream()).toBeNull();
 		expect(createRecapExportAudioStream({ muted: true })).toBeNull();
+	});
+});
+
+describe('getRecapSlideVideoDurationMs', () => {
+	it('paces video slides between 5s and 9s based on content density', () => {
+		expect(getRecapSlideVideoDurationMs('intro')).toBe(5000);
+		expect(getRecapSlideVideoDurationMs('tasks')).toBe(6500);
+		expect(getRecapSlideVideoDurationMs('rhythm')).toBe(7000);
+		expect(getRecapSlideVideoDurationMs('heatmap')).toBe(8000);
+		expect(getRecapSlideVideoDurationMs('finale')).toBe(9000);
+		expect(getRecapSlideVideoDurationMs('top', makeRecap())).toBe(8500);
 	});
 });
