@@ -3,7 +3,7 @@ import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
-import { createApp, nextTick, type Component } from 'vue';
+import { createApp, nextTick, ref, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
 import type { ManagerMachine, RoomInfo, SubagentNode } from '../types';
@@ -181,6 +181,141 @@ describe('HierarchyTab', () => {
 		const allText = host.textContent ?? '';
 		expect(allText).toContain('Unrelated Mac Session');
 		expect(allText).toContain('Unrelated Studio Sibling');
+
+		app.unmount();
+		host.remove();
+	});
+
+	it('separates active vs expired subagents, collapses expired by default, and resets on session switch', async () => {
+		const now = Date.now();
+		const MIN = 60_000;
+		const DAY = 24 * 60 * MIN;
+
+		mockSessionSubagents.mockImplementation(async (session) => {
+			if (session === 's_main') {
+				return [
+					{
+						id: 'old-7d',
+						role: 'Old 7d Worker',
+						agent: 'agy',
+						status: 'done',
+						last_step_ms: now - 7 * DAY,
+					},
+					{
+						id: 'fresh-1m',
+						role: 'Fresh Finished Worker',
+						agent: 'agy',
+						status: 'done',
+						last_step_ms: now - 1 * MIN,
+					},
+					{
+						id: 'old-6d',
+						role: 'Old 6d Worker',
+						agent: 'agy',
+						status: 'idle',
+						last_step_ms: now - 6 * DAY,
+					},
+					{
+						id: 'live-now',
+						role: 'Live Running Worker',
+						agent: 'agy',
+						status: 'running',
+						last_step_ms: now - 10_000,
+					},
+				];
+			}
+			return [
+				{
+					id: 's2-old',
+					role: 'Historical Worker',
+					agent: 'agy',
+					status: 'done',
+					last_step_ms: now - 6 * DAY,
+				},
+			];
+		});
+
+		const machines: ManagerMachine[] = [
+			{ machine: 'macbook', role: 'top', label: 'MacBook' },
+		];
+		const rooms: RoomInfo[] = [
+			{ room: { kind: 'manager', machine: 'macbook' }, title: 'Main Manager' },
+			{
+				room: { kind: 'session', machine: 'macbook', session: 's_main' },
+				title: 'Session One',
+				agent: 'agy',
+				state: 'working',
+			},
+			{
+				room: { kind: 'session', machine: 'macbook', session: 's_second' },
+				title: 'Session Two',
+				agent: 'agy',
+				state: 'idle',
+			},
+		];
+
+		const activeKey = ref('session:macbook:s_main');
+		const HierarchyTab = load('HierarchyTab');
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const app = createApp({
+			components: { HierarchyTab },
+			setup: () => ({ rooms, machines, activeKey }),
+			template:
+				'<HierarchyTab :rooms="rooms" :machines="machines" :active-key="activeKey" />',
+		});
+		app.use(i18n);
+		app.mount(host);
+		await flush();
+
+		// Active subagents are visible and sorted newest-first; expired are collapsed
+		const activeRoles = Array.from(
+			host.querySelectorAll('.hsub-list-active .hsub-role'),
+		).map((el) => el.textContent);
+		expect(activeRoles).toEqual([
+			'Live Running Worker',
+			'Fresh Finished Worker',
+		]);
+		expect(host.querySelector('.hsub-count')?.textContent?.trim()).toBe('2');
+		expect(host.textContent).not.toContain('Old 6d Worker');
+		expect(host.textContent).not.toContain('Old 7d Worker');
+
+		const toggle = host.querySelector<HTMLButtonElement>(
+			'.hsub-expired-toggle',
+		);
+		expect(toggle).not.toBeNull();
+		expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+		expect(toggle!.textContent).toContain('▸');
+		expect(toggle!.textContent).toContain('Expired');
+		expect(toggle!.textContent).toContain('(2)');
+
+		// Expand expired section -> newest-first with dimmed styling
+		toggle!.click();
+		await flush();
+		expect(toggle!.getAttribute('aria-expanded')).toBe('true');
+		expect(toggle!.textContent).toContain('▾');
+		const expiredRoles = Array.from(
+			host.querySelectorAll('.hsub-list-expired .hsub-role'),
+		).map((el) => el.textContent);
+		expect(expiredRoles).toEqual(['Old 6d Worker', 'Old 7d Worker']);
+		expect(
+			host.querySelectorAll('.hsub-list-expired .hsub-row.is-expired').length,
+		).toBe(2);
+
+		// Switch session -> expired toggle resets to collapsed, and 0 active shows subtle hint
+		activeKey.value = 'session:macbook:s_second';
+		await flush();
+		expect(mockSessionSubagents).toHaveBeenCalledWith('s_second');
+		expect(host.textContent).toContain('No active subagents');
+		expect(host.querySelector('.hsub-count')?.classList.contains('muted')).toBe(
+			true,
+		);
+		expect(host.querySelector('.hsub-count')?.textContent?.trim()).toBe('1');
+		const nextToggle = host.querySelector<HTMLButtonElement>(
+			'.hsub-expired-toggle',
+		);
+		expect(nextToggle?.getAttribute('aria-expanded')).toBe('false');
+		expect(host.textContent).not.toContain('Historical Worker');
 
 		app.unmount();
 		host.remove();

@@ -102,63 +102,16 @@
 							><span class="dt"></span>
 						</button>
 
-						<div class="hb hsub-wrap">
-							<div class="hl hsub-head">
-								<span>{{ $t('manager.hierarchy.subagents') }}</span>
-								<span v-if="subagents.length" class="hsub-count">{{
-									subagents.length
-								}}</span>
-							</div>
-							<p v-if="subagentsLoading && !subagents.length" class="hint">
-								{{ $t('manager.hierarchy.loading') }}
-							</p>
-							<div v-else-if="flatSubagents.length" class="hsub-list">
-								<div
-									v-for="item in flatSubagents"
-									:key="item.node.id"
-									class="hsub-item"
-									:style="
-										item.depth > 0
-											? { marginLeft: `${item.depth * 14}px` }
-											: undefined
-									"
-								>
-									<button
-										type="button"
-										:class="[
-											'hsub-row',
-											`sub-${item.node.status}`,
-											{
-												expandable: !!item.node.last_summary,
-												expanded: !!expandedIds[item.node.id],
-											},
-										]"
-										@click="toggleExpand(item.node)"
-									>
-										<span
-											:class="['hsub-dot', `sub-${item.node.status}`]"
-											:title="statusLabel(item.node.status)"
-										></span>
-										<span class="hsub-role">{{ item.node.role }}</span>
-										<span v-if="item.node.model" class="hsub-model">{{
-											shortModel(item.node)
-										}}</span>
-										<span v-if="relativeTime(item.node)" class="hsub-time">{{
-											relativeTime(item.node)
-										}}</span>
-									</button>
-									<div
-										v-if="item.node.last_summary && expandedIds[item.node.id]"
-										class="hsub-summary"
-									>
-										{{ item.node.last_summary }}
-									</div>
-								</div>
-							</div>
-							<p v-else class="hint">
-								{{ $t('manager.hierarchy.noSubagents') }}
-							</p>
-						</div>
+						<SubagentList
+							:active="partitionedSubagents.active"
+							:expired="partitionedSubagents.expired"
+							:loading="subagentsLoading"
+							:show-expired="showExpired"
+							:expanded-ids="expandedIds"
+							:now-ms="nowMs"
+							@toggle-expand="toggleExpand"
+							@toggle-expired="showExpired = !showExpired"
+						/>
 					</div>
 				</div>
 
@@ -183,63 +136,16 @@
 						><span class="dt"></span>
 					</button>
 
-					<div class="hb hsub-wrap">
-						<div class="hl hsub-head">
-							<span>{{ $t('manager.hierarchy.subagents') }}</span>
-							<span v-if="subagents.length" class="hsub-count">{{
-								subagents.length
-							}}</span>
-						</div>
-						<p v-if="subagentsLoading && !subagents.length" class="hint">
-							{{ $t('manager.hierarchy.loading') }}
-						</p>
-						<div v-else-if="flatSubagents.length" class="hsub-list">
-							<div
-								v-for="item in flatSubagents"
-								:key="item.node.id"
-								class="hsub-item"
-								:style="
-									item.depth > 0
-										? { marginLeft: `${item.depth * 14}px` }
-										: undefined
-								"
-							>
-								<button
-									type="button"
-									:class="[
-										'hsub-row',
-										`sub-${item.node.status}`,
-										{
-											expandable: !!item.node.last_summary,
-											expanded: !!expandedIds[item.node.id],
-										},
-									]"
-									@click="toggleExpand(item.node)"
-								>
-									<span
-										:class="['hsub-dot', `sub-${item.node.status}`]"
-										:title="statusLabel(item.node.status)"
-									></span>
-									<span class="hsub-role">{{ item.node.role }}</span>
-									<span v-if="item.node.model" class="hsub-model">{{
-										shortModel(item.node)
-									}}</span>
-									<span v-if="relativeTime(item.node)" class="hsub-time">{{
-										relativeTime(item.node)
-									}}</span>
-								</button>
-								<div
-									v-if="item.node.last_summary && expandedIds[item.node.id]"
-									class="hsub-summary"
-								>
-									{{ item.node.last_summary }}
-								</div>
-							</div>
-						</div>
-						<p v-else class="hint">
-							{{ $t('manager.hierarchy.noSubagents') }}
-						</p>
-					</div>
+					<SubagentList
+						:active="partitionedSubagents.active"
+						:expired="partitionedSubagents.expired"
+						:loading="subagentsLoading"
+						:show-expired="showExpired"
+						:expanded-ids="expandedIds"
+						:now-ms="nowMs"
+						@toggle-expand="toggleExpand"
+						@toggle-expired="showExpired = !showExpired"
+					/>
 				</div>
 			</div>
 		</template>
@@ -313,11 +219,10 @@
 	import {
 		buildHierarchy,
 		buildSessionChain,
-		buildSubagentTree,
-		flattenSubagentTree,
+		partitionSubagents,
 		type HierarchyNode,
+		type PartitionedSubagents,
 		type SessionChain,
-		type SubagentTreeNode,
 	} from '../hierarchy';
 	import { sessionTitle } from '../sessionTitle';
 	import {
@@ -325,17 +230,17 @@
 		type ManagerMachine,
 		type RoomInfo,
 		type SubagentNode,
-		type SubagentStatus,
 	} from '../types';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
+	import SubagentList from './SubagentList.vue';
 	import { agentName, modelFamily } from './viewHelpers';
 
 	const AUTO_REFRESH_MS = 10_000;
 
 	export default defineComponent({
 		name: 'ManagerHierarchyTab',
-		components: { Avatar, Icon },
+		components: { Avatar, Icon, SubagentList },
 		props: {
 			rooms: { type: Array as PropType<RoomInfo[]>, required: true },
 			machines: {
@@ -350,6 +255,7 @@
 			mode: 'session' as 'session' | 'all',
 			subagents: [] as SubagentNode[],
 			subagentsLoading: false,
+			showExpired: false,
 			expandedIds: {} as Record<string, boolean>,
 			nowMs: Date.now(),
 			pollTimer: null as ReturnType<typeof setInterval> | null,
@@ -373,8 +279,8 @@
 			activeSessionId(): string | null {
 				return this.chain.activeSession?.room.session ?? null;
 			},
-			flatSubagents(): SubagentTreeNode[] {
-				return flattenSubagentTree(buildSubagentTree(this.subagents));
+			partitionedSubagents(): PartitionedSubagents {
+				return partitionSubagents(this.subagents, this.nowMs);
 			},
 		},
 		watch: {
@@ -382,6 +288,7 @@
 				immediate: true,
 				handler(id: string | null) {
 					this.expandedIds = {};
+					this.showExpired = false;
 					if (!id) {
 						this.subagents = [];
 						this.subagentsLoading = false;
@@ -431,29 +338,6 @@
 					...this.expandedIds,
 					[node.id]: !this.expandedIds[node.id],
 				};
-			},
-			shortModel(node: SubagentNode): string {
-				return modelFamily(node.agent, node.model);
-			},
-			statusLabel(status: SubagentStatus): string {
-				const map: Record<SubagentStatus, string> = {
-					running: 'manager.hierarchy.statusRunning',
-					idle: 'manager.hierarchy.statusIdle',
-					done: 'manager.hierarchy.statusDone',
-					error: 'manager.hierarchy.statusError',
-				};
-				return this.$t(map[status] ?? 'manager.hierarchy.statusIdle');
-			},
-			relativeTime(node: SubagentNode): string {
-				const ts = node.last_step_ms ?? node.started_at_ms;
-				if (!ts) return '';
-				const diffSec = Math.max(0, Math.floor((this.nowMs - ts) / 1000));
-				if (diffSec < 60) return `${diffSec}s`;
-				const diffMin = Math.floor(diffSec / 60);
-				if (diffMin < 60) return `${diffMin}m`;
-				const diffHr = Math.floor(diffMin / 60);
-				if (diffHr < 24) return `${diffHr}h`;
-				return `${Math.floor(diffHr / 24)}d`;
 			},
 			sessionName(info: RoomInfo): string {
 				const named = sessionTitle(info.title, { agent: info.agent });

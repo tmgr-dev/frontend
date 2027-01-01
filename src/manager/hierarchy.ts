@@ -27,7 +27,34 @@ export interface SubagentTreeNode {
 	children: SubagentTreeNode[];
 }
 
+export interface PartitionedSubagents {
+	active: SubagentTreeNode[];
+	expired: SubagentTreeNode[];
+}
+
 export const HANDOFF_TOKENS = 180_000;
+export const ACTIVE_SUBAGENT_WINDOW_MS = 15 * 60 * 1000;
+
+const LIVE_SUBAGENT_STATUSES = new Set<string>([
+	'running',
+	'working',
+	'active',
+	'waiting',
+	'pending',
+]);
+
+const subagentActivityMs = (node: SubagentNode): number =>
+	node.last_step_ms ?? node.started_at_ms ?? 0;
+
+export const isSubagentActive = (
+	node: SubagentNode,
+	nowMs: number = Date.now(),
+): boolean => {
+	if (LIVE_SUBAGENT_STATUSES.has(node.status)) return true;
+	const ts = node.last_step_ms ?? node.started_at_ms;
+	if (ts === undefined) return false;
+	return nowMs - ts <= ACTIVE_SUBAGENT_WINDOW_MS;
+};
 
 export const needsHandoff = (tokens?: number): boolean =>
 	tokens !== undefined && tokens > HANDOFF_TOKENS;
@@ -154,4 +181,75 @@ export const flattenSubagentTree = (
 	};
 	walk(tree);
 	return out;
+};
+
+const sortSubagentTree = (tree: SubagentTreeNode[]): SubagentTreeNode[] => {
+	const latestMs = new Map<string, number>();
+	const hasLive = new Map<string, boolean>();
+	const compute = (item: SubagentTreeNode): { ts: number; live: boolean } => {
+		let ts = subagentActivityMs(item.node);
+		let live = LIVE_SUBAGENT_STATUSES.has(item.node.status);
+		for (const child of item.children) {
+			const c = compute(child);
+			if (c.ts > ts) ts = c.ts;
+			if (c.live) live = true;
+		}
+		latestMs.set(item.node.id, ts);
+		hasLive.set(item.node.id, live);
+		return { ts, live };
+	};
+	for (const root of tree) compute(root);
+
+	const sortList = (list: SubagentTreeNode[]): SubagentTreeNode[] =>
+		[...list]
+			.map((item) => ({
+				...item,
+				children: sortList(item.children),
+			}))
+			.sort((a, b) => {
+				const diff =
+					(latestMs.get(b.node.id) ?? 0) - (latestMs.get(a.node.id) ?? 0);
+				if (diff !== 0) return diff;
+				const aLive = hasLive.get(a.node.id) ? 1 : 0;
+				const bLive = hasLive.get(b.node.id) ? 1 : 0;
+				return bLive - aLive;
+			});
+
+	return sortList(tree);
+};
+
+export const partitionSubagents = (
+	nodes: SubagentNode[],
+	nowMs: number = Date.now(),
+): PartitionedSubagents => {
+	if (!nodes.length) return { active: [], expired: [] };
+
+	const byId = new Map<string, SubagentNode>();
+	for (const n of nodes) byId.set(n.id, n);
+
+	const activeIds = new Set<string>();
+	for (const n of nodes) {
+		if (!isSubagentActive(n, nowMs)) continue;
+		let cur: SubagentNode | undefined = n;
+		while (cur && !activeIds.has(cur.id)) {
+			activeIds.add(cur.id);
+			cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+		}
+	}
+
+	const activeNodes: SubagentNode[] = [];
+	const expiredNodes: SubagentNode[] = [];
+	for (const n of nodes) {
+		if (activeIds.has(n.id)) activeNodes.push(n);
+		else expiredNodes.push(n);
+	}
+
+	return {
+		active: flattenSubagentTree(
+			sortSubagentTree(buildSubagentTree(activeNodes)),
+		),
+		expired: flattenSubagentTree(
+			sortSubagentTree(buildSubagentTree(expiredNodes)),
+		),
+	};
 };

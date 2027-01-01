@@ -1,9 +1,12 @@
 import {
+	ACTIVE_SUBAGENT_WINDOW_MS,
 	buildHierarchy,
 	buildSessionChain,
 	buildSubagentTree,
 	flattenSubagentTree,
+	isSubagentActive,
 	needsHandoff,
+	partitionSubagents,
 } from '../hierarchy';
 import type { ManagerMachine, RoomInfo, SubagentNode } from '../types';
 
@@ -126,6 +129,122 @@ describe('buildSubagentTree', () => {
 			['c1', 0],
 			['gc1', 1],
 			['c2', 0],
+		]);
+	});
+});
+
+describe('isSubagentActive & partitionSubagents', () => {
+	const now = 1_700_000_000_000;
+	const MIN = 60_000;
+	const DAY = 24 * 60 * MIN;
+
+	it('treats live statuses and nodes updated within 15m as active', () => {
+		expect(
+			isSubagentActive(
+				{
+					id: 'r1',
+					role: 'Runner',
+					agent: 'agy',
+					status: 'running',
+					last_step_ms: now - 2 * DAY,
+				},
+				now,
+			),
+		).toBe(true);
+		expect(
+			isSubagentActive(
+				{
+					id: 'f1',
+					role: 'Fresh',
+					agent: 'agy',
+					status: 'done',
+					last_step_ms: now - 1 * MIN,
+				},
+				now,
+			),
+		).toBe(true);
+		expect(
+			isSubagentActive(
+				{
+					id: 'edge',
+					role: 'Edge',
+					agent: 'agy',
+					status: 'idle',
+					last_step_ms: now - ACTIVE_SUBAGENT_WINDOW_MS,
+				},
+				now,
+			),
+		).toBe(true);
+		expect(
+			isSubagentActive(
+				{
+					id: 'old',
+					role: 'Old',
+					agent: 'agy',
+					status: 'done',
+					last_step_ms: now - ACTIVE_SUBAGENT_WINDOW_MS - 1,
+				},
+				now,
+			),
+		).toBe(false);
+		expect(
+			isSubagentActive(
+				{ id: 'no-ts', role: 'NoTs', agent: 'agy', status: 'idle' },
+				now,
+			),
+		).toBe(false);
+	});
+
+	it('partitions active vs expired newest-first and keeps parent chains of active children', () => {
+		const nodes: SubagentNode[] = [
+			{
+				id: 'old-7d',
+				role: 'Ancient Worker',
+				agent: 'agy',
+				status: 'done',
+				last_step_ms: now - 7 * DAY,
+			},
+			{
+				id: 'parent-old',
+				role: 'Coordinator',
+				agent: 'agy',
+				status: 'idle',
+				last_step_ms: now - 2 * DAY,
+			},
+			{
+				id: 'child-active',
+				parent_id: 'parent-old',
+				role: 'Fresh Worker',
+				agent: 'agy',
+				status: 'done',
+				last_step_ms: now - 1 * MIN,
+			},
+			{
+				id: 'child-expired',
+				parent_id: 'parent-old',
+				role: 'Old Sibling',
+				agent: 'agy',
+				status: 'done',
+				last_step_ms: now - 6 * DAY,
+			},
+			{
+				id: 'live-older',
+				role: 'Long Runner',
+				agent: 'agy',
+				status: 'running',
+				last_step_ms: now - 5 * MIN,
+			},
+		];
+
+		const { active, expired } = partitionSubagents(nodes, now);
+		expect(active.map((i) => [i.node.id, i.depth])).toEqual([
+			['parent-old', 0],
+			['child-active', 1],
+			['live-older', 0],
+		]);
+		expect(expired.map((i) => [i.node.id, i.depth])).toEqual([
+			['child-expired', 0],
+			['old-7d', 0],
 		]);
 	});
 });

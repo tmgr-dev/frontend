@@ -686,6 +686,8 @@
 		"allMachines": "All machines",
 		"subagents": "Subagents",
 		"noSubagents": "No active or recent subagents in this session yet.",
+		"noActiveSubagents": "No active subagents",
+		"expired": "Expired",
 		"refresh": "Refresh subagents",
 		"loading": "Checking subagents…",
 		"statusRunning": "running",
