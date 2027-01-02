@@ -250,6 +250,8 @@ pub mod limits {
     pub const MAX_KILL_REASON: usize = 200;
     pub const MAX_SHELLS: usize = 32;
     pub const MAX_SHELL_COMMAND: usize = 4096;
+    pub const MAX_BLOCK_OUTPUT_LINES: usize = 2000;
+    pub const MAX_BLOCK_OUTPUT_BYTES: usize = 192 * 1024;
 }
 
 /// The only `Hello.client` value allowed to call `sessions.create`.

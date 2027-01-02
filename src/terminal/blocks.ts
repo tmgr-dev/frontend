@@ -228,17 +228,17 @@ const readStyledRow = (
 		let fg = cell.isFgDefault()
 			? undefined
 			: cell.isFgRGB()
-				? rgbHex(cell.getFgColor())
-				: cell.isFgPalette()
-					? ansiPaletteToCss(cell.getFgColor())
-					: undefined;
+			? rgbHex(cell.getFgColor())
+			: cell.isFgPalette()
+			? ansiPaletteToCss(cell.getFgColor())
+			: undefined;
 		let bg = cell.isBgDefault()
 			? undefined
 			: cell.isBgRGB()
-				? rgbHex(cell.getBgColor())
-				: cell.isBgPalette()
-					? ansiPaletteToCss(cell.getBgColor())
-					: undefined;
+			? rgbHex(cell.getBgColor())
+			: cell.isBgPalette()
+			? ansiPaletteToCss(cell.getBgColor())
+			: undefined;
 		if (cell.isInverse()) {
 			const nextFg = bg ?? 'var(--tm-bg)';
 			const nextBg = fg ?? 'var(--tm-ink)';
@@ -1668,7 +1668,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 							tailBlock.cwdChanged,
 							tailBlock.cwd,
 							lastPromptCwd,
-						)
+					  )
 					: -1;
 			const replacedTrim = delta.replacedText?.trimEnd() ?? '';
 			const promptTrim = entry.promptCandidate?.trimEnd() ?? '';
@@ -1769,20 +1769,20 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				splitIdx >= 0
 					? null
 					: isLastConsumer && allowFinalPromptSettle
-						? resolveTrailingPrompt(tailBlock)
-						: (() => {
-								const lastLine =
-									entry.captured[entry.captured.length - 1]?.text ?? null;
-								return lastLine &&
-									isPositivelyPromptLine(
-										lastLine,
-										true,
-										lastPromptText,
-										tailBlock.command,
-									)
-									? lastLine
-									: lastPromptText || null;
-							})();
+					? resolveTrailingPrompt(tailBlock)
+					: (() => {
+							const lastLine =
+								entry.captured[entry.captured.length - 1]?.text ?? null;
+							return lastLine &&
+								isPositivelyPromptLine(
+									lastLine,
+									true,
+									lastPromptText,
+									tailBlock.command,
+								)
+								? lastLine
+								: lastPromptText || null;
+					  })();
 
 			const prevLines = tailBlock.outputLines ?? [];
 			const {
@@ -1829,8 +1829,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				const suffixLen = boundaryText.endsWith(nextCmd.trim())
 					? nextCmd.trim().length
 					: boundaryText.endsWith(nextFirst)
-						? nextFirst.length
-						: 0;
+					? nextFirst.length
+					: 0;
 				if (suffixLen > 0) {
 					const rawPrefix = boundaryText.slice(
 						0,
@@ -2146,8 +2146,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				const suffixLen = seedText.endsWith(cmdTrim)
 					? cmdTrim.length
 					: seedText.endsWith(cmdFirst)
-						? cmdFirst.length
-						: 0;
+					? cmdFirst.length
+					: 0;
 				if (suffixLen > 0) {
 					const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 					if (rawPrefix.trimEnd() !== '') {
@@ -2197,8 +2197,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					const suffixLen = seedText.endsWith(command.trim())
 						? command.trim().length
 						: seedText.endsWith(cmdFirst)
-							? cmdFirst.length
-							: 0;
+						? cmdFirst.length
+						: 0;
 					if (suffixLen > 0) {
 						const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 						if (rawPrefix.trimEnd() !== '') {
@@ -2270,8 +2270,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					const suffixLen = seedText.endsWith(command.trim())
 						? command.trim().length
 						: seedText.endsWith(cmdFirst)
-							? cmdFirst.length
-							: 0;
+						? cmdFirst.length
+						: 0;
 					if (suffixLen > 0) {
 						const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 						if (rawPrefix.trimEnd() !== '') {
@@ -2334,8 +2334,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			const suffixLen = seedText.endsWith(command.trim())
 				? command.trim().length
 				: seedText.endsWith(cmdFirst)
-					? cmdFirst.length
-					: 0;
+				? cmdFirst.length
+				: 0;
 			if (suffixLen > 0) {
 				const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 				if (rawPrefix.trimEnd() !== '') {
@@ -2381,8 +2381,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		const suffixLen = seedText.endsWith(cmdTrim)
 			? cmdTrim.length
 			: seedText.endsWith(cmdFirst)
-				? cmdFirst.length
-				: 0;
+			? cmdFirst.length
+			: 0;
 		if (suffixLen > 0) {
 			const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 			if (rawPrefix.trimEnd() !== '') {
@@ -2399,6 +2399,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		startedAt: number,
 		fromOsc: boolean,
 		preserveBaseline = false,
+		skipViewportCapture = false,
 	): CommandBlock => {
 		const effectiveCwd = cwd || currentCwd;
 		const cwdChanged =
@@ -2442,7 +2443,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			commandMarker: fromOsc ? pendingCommandMarker : null,
 			outputStartMarker: fromOsc && !isAlt ? safeMarker() : null,
 			outputEndMarker: null,
-			outputStartCol: fromOsc ? (term.buffer.active.cursorX ?? 0) : 0,
+			outputStartCol: fromOsc ? term.buffer.active.cursorX ?? 0 : 0,
 			outputEndCol: 0,
 		};
 		pendingPromptMarker = null;
@@ -2457,8 +2458,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			const matchedSuffix = lpTrim.endsWith(cmdTrim)
 				? cmdTrim
 				: lpTrim.endsWith(cmdFirst)
-					? cmdFirst
-					: '';
+				? cmdFirst
+				: '';
 			if (matchedSuffix && lpTrim.length > matchedSuffix.length) {
 				const rawInferred = lpTrim.slice(
 					0,
@@ -2479,6 +2480,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			lastSettledBlockId = null;
 			// Preserve pendingTails and lastViewport so earlier primary-buffer blocks
 			// still reconcile when primary returns.
+		} else if (skipViewportCapture) {
+			const curVp = readStyledViewportLines(term);
+			lastViewport = curVp;
+			baselineViewport = curVp;
 		} else if (preserveBaseline) {
 			if (pendingTails.length > 0) {
 				const curVp = readStyledViewportLines(term);
@@ -2638,6 +2643,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		durationMs: number | null,
 		fromOsc: boolean,
 		fallback?: { command: string; cwd: string; startedAt: number },
+		authoritative?: { output?: string; interactive?: boolean },
 	) => {
 		let block = findBlock(activeBlockId);
 		if (
@@ -2647,6 +2653,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			clearBlocks();
 			return;
 		}
+		const hasAuthoritative = Boolean(
+			authoritative &&
+				(authoritative.interactive || authoritative.output !== undefined),
+		);
 		if (!block && fallback) {
 			block = openBlock(
 				fallback.command,
@@ -2654,15 +2664,17 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				fallback.startedAt,
 				false,
 				true,
+				hasAuthoritative,
 			);
 		}
 		if (!block) return;
 
 		const wasInteractive = Boolean(
-			block.interactive ||
-			altScreenActive ||
-			term.buffer.active.type === 'alternate' ||
-			isInteractiveCommand(block.command),
+			authoritative?.interactive ||
+				block.interactive ||
+				altScreenActive ||
+				term.buffer.active.type === 'alternate' ||
+				isInteractiveCommand(block.command),
 		);
 		if (wasInteractive) {
 			block.interactive = true;
@@ -2674,6 +2686,28 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			block.outputEndMarker?.dispose();
 			block.outputStartMarker = null;
 			block.outputEndMarker = null;
+			if (authoritative?.interactive) {
+				lastSettledBlockId = block.id;
+				const curVp = readStyledViewportLines(term);
+				lastViewport = curVp;
+				baselineViewport = curVp;
+				unclaimedLines = [];
+				identicalViewportCandidate = [];
+				seededAlreadySettled = false;
+				capturedFromIdenticalFallback = false;
+			}
+		} else if (authoritative?.output !== undefined) {
+			block.output = authoritative.output;
+			block.outputLines = [];
+			block.lineCount = countLines(block.output);
+			lastSettledBlockId = block.id;
+			const curVp = readStyledViewportLines(term);
+			lastViewport = curVp;
+			baselineViewport = curVp;
+			unclaimedLines = [];
+			identicalViewportCandidate = [];
+			seededAlreadySettled = false;
+			capturedFromIdenticalFallback = false;
 		} else {
 			if (fromOsc && !block.outputEndMarker) {
 				block.outputEndMarker = safeMarker();
@@ -2778,13 +2812,13 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 								? capturedLines.slice(
 										0,
 										Math.max(0, capturedLines.length - quarantinedTail.length),
-									)
+								  )
 								: capturedLines,
 						promptCandidate: strippedPrompt
-							? (extractedPrompt ?? promptLine)
+							? extractedPrompt ?? promptLine
 							: quarantinedTail
-								? lastPromptText || null
-								: null,
+							? lastPromptText || null
+							: null,
 						tentativeTyped: quarantinedTail,
 						fromIdenticalFallback: capturedFromIdenticalFallback || undefined,
 					});
@@ -2914,7 +2948,15 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					notify();
 				}
 			} else if (state.last) {
-				const { command, cwd, exit, startedMs, durationMs } = state.last;
+				const {
+					command,
+					cwd,
+					exit,
+					startedMs,
+					durationMs,
+					output,
+					interactive,
+				} = state.last;
 				const key = `${startedMs}:${command}:${exit ?? ''}:${durationMs ?? ''}`;
 				if (key !== lastFinishedKey) {
 					lastFinishedKey = key;
@@ -2924,11 +2966,20 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					}
 					const finishedAt =
 						durationMs !== undefined ? startedMs + durationMs : now();
-					finishBlock(exit ?? 0, finishedAt, durationMs ?? null, false, {
-						command,
-						cwd: cwd || currentCwd,
-						startedAt: startedMs,
-					});
+					finishBlock(
+						exit ?? 0,
+						finishedAt,
+						durationMs ?? null,
+						false,
+						{
+							command,
+							cwd: cwd || currentCwd,
+							startedAt: startedMs,
+						},
+						output !== undefined || interactive
+							? { output, interactive }
+							: undefined,
+					);
 				} else {
 					notify();
 				}
@@ -3044,7 +3095,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 										awaitingPromptCapture = false;
 									}
 									lastEntry.promptCandidate = strippedPrompt
-										? (extractedPrompt ?? promptLine)
+										? extractedPrompt ?? promptLine
 										: null;
 									lastEntry.fromIdenticalFallback = true;
 									notify();

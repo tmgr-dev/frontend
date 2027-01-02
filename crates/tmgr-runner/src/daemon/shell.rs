@@ -17,6 +17,7 @@ pub(super) struct Aux {
     at: Instant,
     records: Vec<ProgramRecord>,
     shell: Option<ShellState>,
+    last_seq: u64,
 }
 
 pub(super) fn program_record(r: &osc::Record) -> ProgramRecord {
@@ -42,7 +43,7 @@ pub(super) fn program_record(r: &osc::Record) -> ProgramRecord {
     }
 }
 
-pub(super) fn shell_state(sh: &ShellRt, screen: &ScreenModel) -> ShellState {
+pub(super) fn shell_state(sh: &ShellRt, screen: &ScreenModel, include_output: bool) -> ShellState {
     let t = &sh.tracker;
     ShellState {
         integration: t.integration,
@@ -59,6 +60,9 @@ pub(super) fn shell_state(sh: &ShellRt, screen: &ScreenModel) -> ShellState {
             exit: None,
             started_ms: c.started_ms,
             duration_ms: None,
+            output: None,
+            output_truncated: false,
+            interactive: false,
         }),
         last: t.last.as_ref().map(|c| ShellCommand {
             command: c.command.clone(),
@@ -66,6 +70,9 @@ pub(super) fn shell_state(sh: &ShellRt, screen: &ScreenModel) -> ShellState {
             exit: c.exit,
             started_ms: c.started_ms,
             duration_ms: Some(c.duration_ms),
+            output: include_output.then(|| c.output.clone()).flatten(),
+            output_truncated: include_output && c.output_truncated,
+            interactive: c.interactive,
         }),
         suggest: None,
         native_suggest: t.native_suggest,
@@ -741,8 +748,11 @@ impl Runner {
                 return Ok(());
             }
         }
-        let (records, shell) = {
+        let prev_last_seq = prev.map(|e| e.last_seq);
+        let (records, shell, last_seq) = {
             let i = lock(&s.inner);
+            let seq = i.shell.as_ref().map_or(0, |sh| sh.tracker.last_seq);
+            let include_output = prev_last_seq.is_none_or(|old| old != seq);
             (
                 i.prog
                     .records()
@@ -750,12 +760,13 @@ impl Runner {
                     .map(program_record)
                     .collect::<Vec<_>>(),
                 i.shell.as_ref().map(|sh| {
-                    let mut state = shell_state(sh, &i.screen);
+                    let mut state = shell_state(sh, &i.screen, include_output);
                     if may_suggest {
                         state.suggest = sh.suggest.clone();
                     }
                     state
                 }),
+                seq,
             )
         };
         let first = prev.is_none();
@@ -774,13 +785,21 @@ impl Runner {
                 state: state.clone(),
             }))?;
         }
+        let stored_shell = shell.map(|mut st| {
+            if let Some(last) = st.last.as_mut() {
+                last.output = None;
+                last.output_truncated = false;
+            }
+            st
+        });
         aux.insert(
             s.id.clone(),
             Aux {
                 version,
                 at: Instant::now(),
                 records,
-                shell,
+                shell: stored_shell,
+                last_seq,
             },
         );
         Ok(())

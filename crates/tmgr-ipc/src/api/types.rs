@@ -488,6 +488,12 @@ pub struct ShellCommand {
     pub started_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_truncated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -875,6 +881,9 @@ mod shell_tests {
             exit: Some(0),
             started_ms: 1,
             duration_ms: Some(2),
+            output: Some("file.txt".into()),
+            output_truncated: false,
+            interactive: false,
         }
     }
 
@@ -912,6 +921,39 @@ mod shell_tests {
             serde_json::from_str(r#"{"line":"a","completion":"b","source":"zzz","row":0,"col":1}"#)
                 .unwrap();
         assert_eq!(odd.source, SuggestSource::Unknown);
+    }
+
+    #[test]
+    fn command_output_fields_are_optional_on_the_wire() {
+        let old: ShellCommand =
+            serde_json::from_str(r#"{"command":"ls","cwd":"/a","started_ms":1}"#).unwrap();
+        assert_eq!(old.output, None);
+        assert!(!old.output_truncated);
+        assert!(!old.interactive);
+        let json = serde_json::to_value(&old).unwrap();
+        assert!(json.get("output").is_none());
+        assert!(json.get("output_truncated").is_none());
+        assert!(json.get("interactive").is_none());
+
+        let silent = ShellCommand {
+            output: Some(String::new()),
+            ..old.clone()
+        };
+        let silent_json = serde_json::to_value(&silent).unwrap();
+        assert_eq!(silent_json["output"], "");
+        let decoded: ShellCommand = serde_json::from_value(silent_json).unwrap();
+        assert_eq!(decoded.output.as_deref(), Some(""));
+
+        let tui = ShellCommand {
+            interactive: true,
+            output_truncated: true,
+            ..old
+        };
+        let tui_json = serde_json::to_value(&tui).unwrap();
+        assert_eq!(tui_json["interactive"], true);
+        assert_eq!(tui_json["output_truncated"], true);
+        assert!(tui_json.get("output").is_none());
+        assert_eq!(serde_json::from_value::<ShellCommand>(tui_json).unwrap(), tui);
     }
 
     #[test]

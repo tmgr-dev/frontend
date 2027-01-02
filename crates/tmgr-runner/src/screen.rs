@@ -8,7 +8,9 @@ use tmgr_ipc::api::{
 
 pub const RAW_RESYNC_SCROLLBACK_LINES: usize = 200;
 pub const RAW_RESYNC_SCROLLBACK_MAX_BYTES: usize = 96 * 1024;
+pub use tmgr_ipc::api::limits::{MAX_BLOCK_OUTPUT_BYTES, MAX_BLOCK_OUTPUT_LINES};
 
+const CAPTURE_SCROLLBACK: usize = MAX_BLOCK_OUTPUT_LINES + 64;
 const MAX_CSI_LEN: usize = 16;
 const MAX_STRING: usize = 4096;
 const MAX_OSC_EVENTS: usize = 256;
@@ -76,6 +78,8 @@ enum ScanEvent {
     Nel,
     CancelPendingWrap,
     Ris,
+    OscEnd,
+    AltScreenEnter,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +102,7 @@ enum ScanState {
     #[default]
     Ground,
     Esc,
+    OscEsc,
     EscInter,
     Csi(Vec<u8>),
     DcsHeader(DcsSub),
@@ -105,6 +110,41 @@ enum ScanState {
         kind: StrKind,
         len: usize,
     },
+}
+
+fn scan_esc(b: u8, pos: usize, found: &mut Vec<(usize, ScanEvent)>) -> ScanState {
+    match b {
+        0x18 | 0x1a => ScanState::Ground,
+        0x20..=0x2f => ScanState::EscInter,
+        b'[' => ScanState::Csi(Vec::new()),
+        b']' => ScanState::Str {
+            kind: StrKind::Osc,
+            len: 0,
+        },
+        b'P' => ScanState::DcsHeader(DcsSub::Entry),
+        b'X' | b'^' | b'_' => ScanState::Str {
+            kind: StrKind::Other,
+            len: 0,
+        },
+        b'D' => {
+            found.push((pos, ScanEvent::Ind));
+            ScanState::Ground
+        }
+        b'E' => {
+            found.push((pos, ScanEvent::Nel));
+            ScanState::Ground
+        }
+        b'M' | b'8' => {
+            found.push((pos, ScanEvent::CancelPendingWrap));
+            ScanState::Ground
+        }
+        b'c' => {
+            found.push((pos, ScanEvent::Ris));
+            ScanState::Ground
+        }
+        0x30..=0x7e => ScanState::Ground,
+        _ => ScanState::Esc,
+    }
 }
 
 #[derive(Default)]
@@ -131,38 +171,15 @@ impl Scanner {
                         ScanState::Ground
                     }
                 }
-                ScanState::Esc => match b {
-                    0x18 | 0x1a => ScanState::Ground,
-                    0x20..=0x2f => ScanState::EscInter,
-                    b'[' => ScanState::Csi(Vec::new()),
-                    b']' => ScanState::Str {
-                        kind: StrKind::Osc,
-                        len: 0,
-                    },
-                    b'P' => ScanState::DcsHeader(DcsSub::Entry),
-                    b'X' | b'^' | b'_' => ScanState::Str {
-                        kind: StrKind::Other,
-                        len: 0,
-                    },
-                    b'D' => {
-                        found.push((kept.len(), ScanEvent::Ind));
+                ScanState::Esc => scan_esc(b, kept.len(), &mut found),
+                ScanState::OscEsc => {
+                    if b == b'\\' {
+                        found.push((kept.len(), ScanEvent::OscEnd));
                         ScanState::Ground
+                    } else {
+                        scan_esc(b, kept.len(), &mut found)
                     }
-                    b'E' => {
-                        found.push((kept.len(), ScanEvent::Nel));
-                        ScanState::Ground
-                    }
-                    b'M' | b'8' => {
-                        found.push((kept.len(), ScanEvent::CancelPendingWrap));
-                        ScanState::Ground
-                    }
-                    b'c' => {
-                        found.push((kept.len(), ScanEvent::Ris));
-                        ScanState::Ground
-                    }
-                    0x30..=0x7e => ScanState::Ground,
-                    _ => ScanState::Esc,
-                },
+                }
                 ScanState::EscInter => match b {
                     0x1b => ScanState::Esc,
                     0x18 | 0x1a | 0x30..=0x7e => ScanState::Ground,
@@ -203,9 +220,13 @@ impl Scanner {
                     _ => ScanState::DcsHeader(sub),
                 },
                 ScanState::Str { kind, len } => match b {
+                    0x1b if kind == StrKind::Osc => ScanState::OscEsc,
                     0x1b => ScanState::Esc,
                     0x18 | 0x1a => ScanState::Ground,
-                    0x07 if kind == StrKind::Osc => ScanState::Ground,
+                    0x07 if kind == StrKind::Osc => {
+                        found.push((kept.len(), ScanEvent::OscEnd));
+                        ScanState::Ground
+                    }
                     0x9c if kind == StrKind::Dcs => ScanState::Ground,
                     _ if len >= MAX_STRING => {
                         drop = true;
@@ -304,6 +325,7 @@ fn classify(params: &[u8], fin: u8, pos: usize, out: &mut Vec<(usize, ScanEvent)
                 match item {
                     b"2026" => out.push((pos, ScanEvent::SyncUpdate(set))),
                     b"25" => out.push((pos, ScanEvent::HideCursor(!set))),
+                    b"47" | b"1047" | b"1049" if set => out.push((pos, ScanEvent::AltScreenEnter)),
                     _ => {}
                 }
             }
@@ -312,11 +334,158 @@ fn classify(params: &[u8], fin: u8, pos: usize, out: &mut Vec<(usize, ScanEvent)
     }
 }
 
+struct BlockCapture {
+    parser: Option<vt100::Parser>,
+    interactive: bool,
+}
+
+impl BlockCapture {
+    fn new(rows: u16, cols: u16, already_alt: bool) -> Self {
+        if already_alt {
+            return Self {
+                parser: None,
+                interactive: true,
+            };
+        }
+        Self {
+            parser: Some(vt100::Parser::new(rows, cols, CAPTURE_SCROLLBACK)),
+            interactive: false,
+        }
+    }
+
+    fn mark_interactive(&mut self) {
+        self.interactive = true;
+        self.parser = None;
+    }
+
+    fn process(&mut self, bytes: &[u8]) {
+        if self.interactive {
+            return;
+        }
+        if let Some(parser) = self.parser.as_mut() {
+            parser.process(bytes);
+            if parser.screen().alternate_screen() {
+                self.mark_interactive();
+            }
+        }
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) {
+        if let Some(parser) = self.parser.as_mut() {
+            parser.screen_mut().set_size(rows, cols);
+        }
+    }
+
+    fn finish(self) -> crate::osc::CommandCapture {
+        if self.interactive {
+            return crate::osc::CommandCapture {
+                output: None,
+                output_truncated: false,
+                interactive: true,
+            };
+        }
+        let Some(mut parser) = self.parser else {
+            return crate::osc::CommandCapture {
+                output: Some(String::new()),
+                output_truncated: false,
+                interactive: false,
+            };
+        };
+        let (output, output_truncated) = extract_capture_output(parser.screen_mut());
+        crate::osc::CommandCapture {
+            output: Some(output),
+            output_truncated,
+            interactive: false,
+        }
+    }
+}
+
+fn join_capped_tail(lines: &[String], max_bytes: usize) -> (String, bool) {
+    if lines.is_empty() {
+        return (String::new(), false);
+    }
+    let total: usize =
+        lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
+    if total <= max_bytes {
+        return (lines.join("\n"), false);
+    }
+    let mut kept_bytes = 0usize;
+    let mut start = lines.len();
+    for (idx, line) in lines.iter().enumerate().rev() {
+        let add = line.len() + usize::from(start < lines.len());
+        if kept_bytes + add > max_bytes {
+            break;
+        }
+        kept_bytes += add;
+        start = idx;
+    }
+    if start < lines.len() {
+        return (lines[start..].join("\n"), true);
+    }
+    let last = &lines[lines.len() - 1];
+    let mut cut = last.len().saturating_sub(max_bytes);
+    while cut < last.len() && !last.is_char_boundary(cut) {
+        cut += 1;
+    }
+    (last[cut..].to_string(), true)
+}
+
+fn extract_capture_output(screen: &mut vt100::Screen) -> (String, bool) {
+    screen.set_scrollback(usize::MAX);
+    let scroll_max = screen.scrollback();
+    let (rows, cols) = screen.size();
+    let rows_usize = usize::from(rows);
+    let mut truncated = scroll_max >= CAPTURE_SCROLLBACK;
+
+    let mut logical: Vec<String> = Vec::new();
+    let mut prev_wrapped = false;
+    let mut push_row = |text: String, wrapped: bool| {
+        if prev_wrapped {
+            if let Some(last) = logical.last_mut() {
+                last.push_str(&text);
+            } else {
+                logical.push(text);
+            }
+        } else {
+            logical.push(text);
+        }
+        prev_wrapped = wrapped;
+    };
+
+    let mut offset = scroll_max;
+    while offset > 0 {
+        let take = offset.min(rows_usize);
+        screen.set_scrollback(offset);
+        for (text, wrapped) in row_texts(screen, cols).take(take) {
+            push_row(text, wrapped);
+        }
+        offset -= take;
+    }
+    screen.set_scrollback(0);
+    for (text, wrapped) in row_texts(screen, cols) {
+        push_row(text, wrapped);
+    }
+
+    while logical.last().is_some_and(String::is_empty) {
+        logical.pop();
+    }
+
+    if logical.len() > MAX_BLOCK_OUTPUT_LINES {
+        truncated = true;
+        let drop_count = logical.len() - MAX_BLOCK_OUTPUT_LINES;
+        logical.drain(..drop_count);
+    }
+
+    let (output, byte_truncated) = join_capped_tail(&logical, MAX_BLOCK_OUTPUT_BYTES);
+    (output, truncated || byte_truncated)
+}
+
 pub struct ScreenModel {
     parser: vt100::Parser<Signals>,
     scanner: Scanner,
     sync_update: bool,
     osc_status_reply: bool,
+    capture: Option<BlockCapture>,
 }
 
 fn clamp_dims(rows: u16, cols: u16) -> (u16, u16) {
@@ -341,6 +510,7 @@ impl ScreenModel {
             scanner: Scanner::default(),
             sync_update: false,
             osc_status_reply: false,
+            capture: None,
         }
     }
 
@@ -369,16 +539,50 @@ impl ScreenModel {
         }
     }
 
+    fn process_vt(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.parser.process(bytes);
+        if let Some(cap) = self.capture.as_mut() {
+            cap.process(bytes);
+        }
+    }
+
+    fn sync_capture_from_osc(&mut self, osc_cursor: &mut usize) {
+        let (rows, cols) = self.parser.screen().size();
+        let alt = self.parser.screen().alternate_screen();
+        let osc = &mut self.parser.callbacks_mut().osc;
+        while *osc_cursor < osc.len() {
+            match &mut osc[*osc_cursor] {
+                OscEvent::Mark(crate::osc::Mark::CommandStart { .. }) => {
+                    self.capture = Some(BlockCapture::new(rows, cols, alt));
+                }
+                OscEvent::Mark(crate::osc::Mark::CommandEnd { capture, .. }) => {
+                    if let Some(cap) = self.capture.take() {
+                        *capture = Some(cap.finish());
+                    }
+                }
+                OscEvent::Mark(crate::osc::Mark::PromptStart { .. }) => {
+                    self.capture = None;
+                }
+                _ => {}
+            }
+            *osc_cursor += 1;
+        }
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> FeedResult {
         let mut result = FeedResult::default();
         let (bytes, events) = self.scanner.scan(bytes);
         let mut start = 0;
+        let mut osc_cursor = 0;
         let mut sync_opened = false;
         let mut cursor_hidden = self.parser.screen().hide_cursor();
         let mut cursor_hidden_opened = false;
         for (end, event) in events {
             if start <= end {
-                self.parser.process(&bytes[start..=end]);
+                self.process_vt(&bytes[start..=end]);
                 start = end + 1;
             }
             match event {
@@ -477,9 +681,18 @@ impl ScreenModel {
                     cursor_hidden = false;
                     cursor_hidden_opened = false;
                 }
+                ScanEvent::OscEnd => {
+                    self.sync_capture_from_osc(&mut osc_cursor);
+                }
+                ScanEvent::AltScreenEnter => {
+                    if let Some(cap) = self.capture.as_mut() {
+                        cap.mark_interactive();
+                    }
+                }
             }
         }
-        self.parser.process(&bytes[start..]);
+        self.process_vt(&bytes[start..]);
+        self.sync_capture_from_osc(&mut osc_cursor);
         let signals = self.parser.callbacks_mut();
         result.bell = std::mem::take(&mut signals.bell);
         result.notify = std::mem::take(&mut signals.notify);
@@ -515,6 +728,9 @@ impl ScreenModel {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let (rows, cols) = clamp_dims(rows, cols);
         self.parser.screen_mut().set_size(rows, cols);
+        if let Some(cap) = self.capture.as_mut() {
+            cap.resize(rows, cols);
+        }
     }
 
     pub fn cursor_position(&self) -> (u16, u16) {
@@ -1754,7 +1970,8 @@ mod tests {
         assert_eq!(
             fr.osc,
             vec![OscEvent::Mark(crate::osc::Mark::CommandEnd {
-                exit: Some(3)
+                exit: Some(3),
+                capture: None,
             })]
         );
     }
@@ -1919,5 +2136,116 @@ mod tests {
         assert_eq!(sb_cell.fgcolor(), vt100::Color::Default);
         assert_eq!(sb_cell.bgcolor(), vt100::Color::Default);
         client.screen_mut().set_scrollback(0);
+    }
+
+    fn extract_command_end(events: &[OscEvent]) -> Option<(Option<i32>, Option<crate::osc::CommandCapture>)> {
+        events.iter().find_map(|e| match e {
+            OscEvent::Mark(crate::osc::Mark::CommandEnd { exit, capture }) => {
+                Some((*exit, capture.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn block_output_captures_fast_80_line_command_in_single_feed() {
+        let mut m = ScreenModel::new(24, 80, 5000);
+        m.set_shell_nonce(Some("nonce1".into()));
+
+        let mut payload = String::from("\x1b]133;A;tmgr=nonce1;cwd=/tmp\x1b\\$ ls -la\r\n");
+        payload.push_str("\x1b]133;C;tmgr=nonce1;cmdline_url=ls%20-la\x1b\\");
+        let expected: Vec<String> = (1..=80).map(|i| format!("entry-{i:03} file_{i}.txt")).collect();
+        for line in &expected {
+            payload.push_str(line);
+            payload.push_str("\r\n");
+        }
+        payload.push_str("\x1b]133;D;0;tmgr=nonce1\x1b\\\x1b]133;A;tmgr=nonce1;cwd=/tmp\x1b\\$ ");
+
+        let fr = m.feed(payload.as_bytes());
+        let (exit, cap) = extract_command_end(&fr.osc).expect("CommandEnd expected");
+        assert_eq!(exit, Some(0));
+        let cap = cap.expect("CommandCapture expected");
+        assert!(!cap.interactive);
+        assert!(!cap.output_truncated);
+        assert_eq!(cap.output.as_deref(), Some(expected.join("\n").as_str()));
+    }
+
+    #[test]
+    fn block_output_captures_identical_80_line_command_twice_in_a_row() {
+        let mut m = ScreenModel::new(24, 80, 5000);
+        m.set_shell_nonce(Some("nonce2".into()));
+
+        let expected: Vec<String> = (1..=80).map(|i| format!("-rw-r--r-- file_{i:02}.rs")).collect();
+        let expected_text = expected.join("\n");
+
+        for run in 0..2 {
+            let mut payload = String::from("\x1b]133;C;tmgr=nonce2;cmdline_url=ls%20-la\x1b\\");
+            for line in &expected {
+                payload.push_str(line);
+                payload.push_str("\r\n");
+            }
+            payload.push_str("\x1b]133;D;0;tmgr=nonce2\x1b\\\x1b]133;A;tmgr=nonce2;cwd=/tmp\x1b\\$ ");
+
+            let fr = m.feed(payload.as_bytes());
+            let (_, cap) = extract_command_end(&fr.osc).expect("CommandEnd expected");
+            let cap = cap.expect("CommandCapture expected");
+            assert!(!cap.interactive, "run {run}");
+            assert!(!cap.output_truncated, "run {run}");
+            assert_eq!(cap.output.as_deref(), Some(expected_text.as_str()), "run {run}");
+        }
+    }
+
+    #[test]
+    fn block_output_captures_silent_command_as_some_empty() {
+        let mut m = ScreenModel::new(24, 80, 5000);
+        m.set_shell_nonce(Some("nonce3".into()));
+
+        let fr = m.feed(
+            b"\x1b]133;C;tmgr=nonce3;cmdline_url=true\x1b\\\x1b]133;D;0;tmgr=nonce3\x1b\\",
+        );
+        let (exit, cap) = extract_command_end(&fr.osc).expect("CommandEnd expected");
+        assert_eq!(exit, Some(0));
+        let cap = cap.expect("CommandCapture expected");
+        assert!(!cap.interactive);
+        assert!(!cap.output_truncated);
+        assert_eq!(cap.output.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn block_output_marks_alt_screen_command_interactive_with_no_output() {
+        let mut m = ScreenModel::new(24, 80, 5000);
+        m.set_shell_nonce(Some("nonce4".into()));
+
+        let fr = m.feed(
+            b"\x1b]133;C;tmgr=nonce4;cmdline_url=vim\x1b\\\x1b[?1049hTUI FRAME\r\n\x1b[?1049l\x1b]133;D;0;tmgr=nonce4\x1b\\",
+        );
+        let (exit, cap) = extract_command_end(&fr.osc).expect("CommandEnd expected");
+        assert_eq!(exit, Some(0));
+        let cap = cap.expect("CommandCapture expected");
+        assert!(cap.interactive);
+        assert!(!cap.output_truncated);
+        assert_eq!(cap.output, None);
+    }
+
+    #[test]
+    fn block_output_caps_huge_output_within_line_and_byte_limits() {
+        let mut m = ScreenModel::new(24, 120, 5000);
+        m.set_shell_nonce(Some("nonce5".into()));
+
+        let mut payload = String::from("\x1b]133;C;tmgr=nonce5;cmdline_url=seq\x1b\\");
+        for i in 1..=3000 {
+            payload.push_str(&format!("line-{i:04} {}\r\n", "x".repeat(90)));
+        }
+        payload.push_str("\x1b]133;D;0;tmgr=nonce5\x1b\\");
+
+        let fr = m.feed(payload.as_bytes());
+        let (_, cap) = extract_command_end(&fr.osc).expect("CommandEnd expected");
+        let cap = cap.expect("CommandCapture expected");
+        assert!(!cap.interactive);
+        assert!(cap.output_truncated);
+        let out = cap.output.expect("capped output expected");
+        assert!(out.len() <= MAX_BLOCK_OUTPUT_BYTES, "len={}", out.len());
+        assert!(out.lines().count() <= MAX_BLOCK_OUTPUT_LINES);
+        assert!(out.ends_with(&format!("line-3000 {}", "x".repeat(90))));
     }
 }

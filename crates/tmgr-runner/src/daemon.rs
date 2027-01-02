@@ -1153,7 +1153,7 @@ impl Session {
             program_status: Some(i.prog.records())
                 .filter(|r| !r.is_empty())
                 .map(|r| r.iter().map(program_record).collect()),
-            shell: i.shell.as_ref().map(|sh| shell_state(sh, &i.screen)),
+            shell: i.shell.as_ref().map(|sh| shell_state(sh, &i.screen, false)),
             manager: m.manager,
             team: m.team.clone(),
             agent_session_id: m.agent_session_id.clone(),

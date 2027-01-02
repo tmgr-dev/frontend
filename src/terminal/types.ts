@@ -8,7 +8,12 @@ export interface ShellCaps {
 }
 
 export type ProgramStateName =
-	'idle' | 'working' | 'done' | 'blocked' | 'error' | 'unknown';
+	| 'idle'
+	| 'working'
+	| 'done'
+	| 'blocked'
+	| 'error'
+	| 'unknown';
 
 export interface ProgramRecord {
 	id?: string;
@@ -27,6 +32,9 @@ export interface ShellCommand {
 	exit?: number;
 	startedMs: number;
 	durationMs?: number;
+	output?: string;
+	outputTruncated?: boolean;
+	interactive?: boolean;
 }
 
 export interface ShellSuggest {

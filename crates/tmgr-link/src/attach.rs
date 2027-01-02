@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use tmgr_ipc::api::limits::{MAX_COLS, MAX_PUSH, MAX_ROWS};
+use tmgr_ipc::api::limits::{MAX_BLOCK_OUTPUT_BYTES, MAX_COLS, MAX_PUSH, MAX_ROWS};
 use tmgr_ipc::api::{
     EventMsg, Line, ProgramRecord, ProgramStatusPush, ScreenPush, ShellCommand, ShellState,
     ShellStatePush, ShellSuggest, Snapshot, Span, SuggestSource,
@@ -170,10 +170,27 @@ fn clean_opt(s: Option<String>, max: usize) -> Option<String> {
     s.map(|s| clean_short(&s, max))
 }
 
+fn clean_multiline(s: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max_bytes));
+    for c in s.chars() {
+        let ch = if c != '\n' && c != '\t' && unsafe_char(c) {
+            '?'
+        } else {
+            c
+        };
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn guard_command(c: ShellCommand) -> ShellCommand {
     ShellCommand {
         command: clean_short(&c.command, MAX_COMMAND),
         cwd: clean_short(&c.cwd, MAX_CWD),
+        output: c.output.map(|o| clean_multiline(&o, MAX_BLOCK_OUTPUT_BYTES)),
         ..c
     }
 }

@@ -81,11 +81,26 @@ pub struct CommandView {
   pub started_ms: u64,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub duration_ms: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub output: Option<String>,
+  #[serde(skip_serializing_if = "is_false")]
+  pub output_truncated: bool,
+  #[serde(skip_serializing_if = "is_false")]
+  pub interactive: bool,
 }
 
 impl From<&ShellCommand> for CommandView {
   fn from(c: &ShellCommand) -> Self {
-    CommandView { command: sanitize::text(&c.command, TEXT_MAX), cwd: sanitize::text(&c.cwd, TEXT_MAX), exit: c.exit, started_ms: c.started_ms, duration_ms: c.duration_ms }
+    CommandView {
+      command: sanitize::text(&c.command, TEXT_MAX),
+      cwd: sanitize::text(&c.cwd, TEXT_MAX),
+      exit: c.exit,
+      started_ms: c.started_ms,
+      duration_ms: c.duration_ms,
+      output: c.output.as_deref().map(|o| sanitize::multiline(o, limits::MAX_BLOCK_OUTPUT_BYTES)),
+      output_truncated: c.output_truncated,
+      interactive: c.interactive,
+    }
   }
 }
 
@@ -724,6 +739,34 @@ mod tests {
     }
     assert!(ShellView::from(&wire_state(Some(wire_suggest(&"a".repeat(257))), false)).suggest.is_none());
     assert!(ShellView::from(&wire_state(Some(wire_suggest(&"a".repeat(256))), false)).suggest.is_some());
+  }
+
+  #[test]
+  fn command_output_and_flags_are_forwarded_in_camel_case() {
+    let cmd = ShellCommand {
+      command: "ls -la".into(),
+      cwd: "/tmp".into(),
+      exit: Some(0),
+      started_ms: 10,
+      duration_ms: Some(15),
+      output: Some("line1\nline2\u{202e}".into()),
+      output_truncated: true,
+      interactive: false,
+    };
+    let v = serde_json::to_value(CommandView::from(&cmd)).unwrap();
+    assert_eq!(v["output"], "line1\nline2");
+    assert_eq!(v["outputTruncated"], true);
+    assert!(v.get("interactive").is_none());
+
+    let silent = ShellCommand { output: Some(String::new()), output_truncated: false, ..cmd.clone() };
+    let sv = serde_json::to_value(CommandView::from(&silent)).unwrap();
+    assert_eq!(sv["output"], "");
+    assert!(sv.get("outputTruncated").is_none());
+
+    let tui = ShellCommand { output: None, output_truncated: false, interactive: true, ..cmd };
+    let tv = serde_json::to_value(CommandView::from(&tui)).unwrap();
+    assert!(tv.get("output").is_none());
+    assert_eq!(tv["interactive"], true);
   }
 
   #[test]

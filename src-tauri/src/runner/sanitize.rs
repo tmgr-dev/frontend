@@ -33,6 +33,20 @@ pub fn text(s: &str, max: usize) -> String {
   }
 }
 
+pub fn multiline(s: &str, max_bytes: usize) -> String {
+  let mut out = String::with_capacity(s.len().min(max_bytes));
+  for c in s.chars() {
+    if c != '\n' && c != '\t' && unsafe_char(c) {
+      continue;
+    }
+    if out.len() + c.len_utf8() > max_bytes {
+      break;
+    }
+    out.push(c);
+  }
+  out
+}
+
 #[cfg(test)]
 mod tests {
   use super::{text, unsafe_char};

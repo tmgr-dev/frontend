@@ -37,12 +37,22 @@ pub struct StatusReport {
     pub msg: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandCapture {
+    pub output: Option<String>,
+    pub output_truncated: bool,
+    pub interactive: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mark {
     PromptStart { cwd: Option<String>, native: bool },
     InputStart,
     CommandStart { command: String },
-    CommandEnd { exit: Option<i32> },
+    CommandEnd {
+        exit: Option<i32>,
+        capture: Option<CommandCapture>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,7 +265,10 @@ fn parse_mark(rest: &[&[u8]], nonce: &str) -> Option<OscEvent> {
         b'C' => Mark::CommandStart {
             command: command.unwrap_or_default(),
         },
-        _ => Mark::CommandEnd { exit },
+        _ => Mark::CommandEnd {
+            exit,
+            capture: None,
+        },
     }))
 }
 
@@ -380,6 +393,9 @@ pub struct FinishedCmd {
     pub exit: Option<i32>,
     pub started_ms: u64,
     pub duration_ms: u64,
+    pub output: Option<String>,
+    pub output_truncated: bool,
+    pub interactive: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -388,6 +404,7 @@ pub struct ShellTracker {
     pub cwd: Option<String>,
     pub running: Option<Cmd>,
     pub last: Option<FinishedCmd>,
+    pub last_seq: u64,
     pub integration: bool,
     pub native_suggest: bool,
     pub input_anchor: Option<(u16, u16)>,
@@ -432,17 +449,22 @@ impl ShellTracker {
                 });
                 None
             }
-            Mark::CommandEnd { exit } => {
+            Mark::CommandEnd { exit, capture } => {
                 self.at_prompt = false;
                 self.input_anchor = None;
                 let cmd = self.running.take()?;
+                let cap = capture.unwrap_or_default();
                 let fin = FinishedCmd {
                     duration_ms: now_ms.saturating_sub(cmd.started_ms),
                     command: cmd.command,
                     cwd: cmd.cwd,
                     exit,
                     started_ms: cmd.started_ms,
+                    output: cap.output,
+                    output_truncated: cap.output_truncated,
+                    interactive: cap.interactive,
                 };
+                self.last_seq = self.last_seq.wrapping_add(1);
                 self.last = Some(fin.clone());
                 Some(fin)
             }
@@ -825,19 +847,31 @@ mod tests {
     fn command_end_exit() {
         assert_eq!(
             mark("133;D;0;tmgr=7", Some("7")),
-            Some(Mark::CommandEnd { exit: Some(0) })
+            Some(Mark::CommandEnd {
+                exit: Some(0),
+                capture: None
+            })
         );
         assert_eq!(
             mark("133;D;130;tmgr=7", Some("7")),
-            Some(Mark::CommandEnd { exit: Some(130) })
+            Some(Mark::CommandEnd {
+                exit: Some(130),
+                capture: None
+            })
         );
         assert_eq!(
             mark("133;D;tmgr=7", Some("7")),
-            Some(Mark::CommandEnd { exit: None })
+            Some(Mark::CommandEnd {
+                exit: None,
+                capture: None
+            })
         );
         assert_eq!(
             mark("133;D;x;tmgr=7", Some("7")),
-            Some(Mark::CommandEnd { exit: None })
+            Some(Mark::CommandEnd {
+                exit: None,
+                capture: None
+            })
         );
         assert_eq!(mark("133;D;0", Some("7")), None);
     }
@@ -873,13 +907,29 @@ mod tests {
         );
         assert!(!t.at_prompt && t.input_anchor.is_none());
         assert_eq!(t.running.as_ref().unwrap().command, "make");
-        let fin = t.on_mark(Mark::CommandEnd { exit: Some(2) }, 350).unwrap();
+        let fin = t
+            .on_mark(
+                Mark::CommandEnd {
+                    exit: Some(2),
+                    capture: None,
+                },
+                350,
+            )
+            .unwrap();
         assert_eq!(fin.duration_ms, 250);
         assert_eq!(fin.exit, Some(2));
         assert_eq!(fin.cwd.as_deref(), Some("/w"));
         assert!(t.running.is_none());
         assert_eq!(t.last, Some(fin));
-        assert!(t.on_mark(Mark::CommandEnd { exit: Some(0) }, 400).is_none());
+        assert!(t
+            .on_mark(
+                Mark::CommandEnd {
+                    exit: Some(0),
+                    capture: None,
+                },
+                400,
+            )
+            .is_none());
     }
 
     fn screen_with(rows: u16, cols: u16, bytes: &[u8]) -> vt100::Parser {

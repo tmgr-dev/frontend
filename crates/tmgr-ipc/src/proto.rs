@@ -136,6 +136,7 @@ pub enum ClientMsg {
 /// Server to client JSON messages. `Screen` and `Event` carry JSON objects
 /// (`ScreenPush`, `EventMsg`); a `type` this build does not know decodes to
 /// `Unknown` and must be ignored.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {

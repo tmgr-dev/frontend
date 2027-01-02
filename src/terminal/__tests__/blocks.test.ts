@@ -4396,3 +4396,157 @@ describe('selectBlocks & isBlockNavKey & formatDuration', () => {
 		expect(formatDuration(null)).toBe('');
 	});
 });
+
+describe('createBlockTracker (authoritative runner-captured output)', () => {
+	it('populates all 80 lines on 2 consecutive identical ls -la runs even with empty or identical xterm viewports and is never clobbered by onWritten()', () => {
+		const fake = makeFakeTerm(24);
+		const tracker = createBlockTracker({ term: fake.term });
+		const lines80 = Array.from(
+			{ length: 80 },
+			(_, i) => `-rw-r--r-- file_${String(i + 1).padStart(2, '0')}.ts`,
+		);
+		const output80 = lines80.join('\n');
+		const visibleTail = [...lines80.slice(-23), '$ '];
+
+		// Run 1: viewport is still empty when onShell(last) arrives
+		fake.setLines(['$ '], 0);
+		tracker.onWritten();
+
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'ls -la',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 1000,
+				durationMs: 14,
+				output: output80,
+			},
+		});
+
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.blocks()[0].output).toBe(output80);
+		expect(tracker.blocks()[0].lineCount).toBe(80);
+
+		// Late xterm ScreenPush flushes only the bottom 23 lines — must NOT clobber the 80 lines
+		fake.setLines(visibleTail, 23);
+		tracker.onWritten();
+		expect(tracker.blocks()[0].output).toBe(output80);
+		expect(tracker.blocks()[0].lineCount).toBe(80);
+
+		// Run 2: exact same ls -la produces an IDENTICAL 24-row viewport
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'ls -la',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 2000,
+				durationMs: 12,
+				output: output80,
+			},
+		});
+
+		fake.setLines(visibleTail, 23);
+		tracker.onWritten();
+
+		const blocks = tracker.blocks();
+		expect(blocks).toHaveLength(2);
+		expect(blocks[1].output).toBe(output80);
+		expect(blocks[1].lineCount).toBe(80);
+		expect(tracker.getOutput(blocks[1].id)).toBe(output80);
+		tracker.dispose();
+	});
+
+	it('treats authoritative empty output (silent command) as settled and does not scrape viewport', () => {
+		const fake = makeFakeTerm(8);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		fake.setLines(['$ '], 0);
+		tracker.onWritten();
+
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'true',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 3000,
+				durationMs: 1,
+				output: '',
+			},
+		});
+
+		fake.setLines(['$ true', 'unrelated leftover', '$ '], 2);
+		tracker.onWritten();
+
+		const blocks = tracker.blocks();
+		expect(blocks).toHaveLength(1);
+		expect(blocks[0].output).toBe('');
+		expect(blocks[0].lineCount).toBe(0);
+		expect(blocks[0].interactive).toBe(false);
+		tracker.dispose();
+	});
+
+	it('marks runner-reported interactive alt-screen commands as interactive with empty output', () => {
+		const fake = makeFakeTerm(8);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'my-tui-tool',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 4000,
+				durationMs: 500,
+				interactive: true,
+			},
+		});
+
+		const blocks = tracker.blocks();
+		expect(blocks).toHaveLength(1);
+		expect(blocks[0].interactive).toBe(true);
+		expect(blocks[0].output).toBe('');
+		expect(blocks[0].lineCount).toBe(0);
+		tracker.dispose();
+	});
+
+	it('falls back to viewport diffing when state.last.output is undefined (older remote runner)', () => {
+		const fake = makeFakeTerm(8);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		fake.setLines(['$ '], 0);
+		tracker.onWritten();
+
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'echo legacy',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 5000,
+				durationMs: 2,
+			},
+		});
+
+		fake.setLines(['$ echo legacy', 'legacy', '$ '], 2);
+		tracker.onWritten();
+
+		const blocks = tracker.blocks();
+		expect(blocks).toHaveLength(1);
+		expect(blocks[0].output).toBe('legacy');
+		expect(blocks[0].lineCount).toBe(1);
+		tracker.dispose();
+	});
+});
