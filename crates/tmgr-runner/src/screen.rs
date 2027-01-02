@@ -404,8 +404,7 @@ fn join_capped_tail(lines: &[String], max_bytes: usize) -> (String, bool) {
     if lines.is_empty() {
         return (String::new(), false);
     }
-    let total: usize =
-        lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
+    let total: usize = lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
     if total <= max_bytes {
         return (lines.join("\n"), false);
     }
@@ -2138,7 +2137,9 @@ mod tests {
         client.screen_mut().set_scrollback(0);
     }
 
-    fn extract_command_end(events: &[OscEvent]) -> Option<(Option<i32>, Option<crate::osc::CommandCapture>)> {
+    fn extract_command_end(
+        events: &[OscEvent],
+    ) -> Option<(Option<i32>, Option<crate::osc::CommandCapture>)> {
         events.iter().find_map(|e| match e {
             OscEvent::Mark(crate::osc::Mark::CommandEnd { exit, capture }) => {
                 Some((*exit, capture.clone()))
@@ -2154,7 +2155,9 @@ mod tests {
 
         let mut payload = String::from("\x1b]133;A;tmgr=nonce1;cwd=/tmp\x1b\\$ ls -la\r\n");
         payload.push_str("\x1b]133;C;tmgr=nonce1;cmdline_url=ls%20-la\x1b\\");
-        let expected: Vec<String> = (1..=80).map(|i| format!("entry-{i:03} file_{i}.txt")).collect();
+        let expected: Vec<String> = (1..=80)
+            .map(|i| format!("entry-{i:03} file_{i}.txt"))
+            .collect();
         for line in &expected {
             payload.push_str(line);
             payload.push_str("\r\n");
@@ -2175,7 +2178,9 @@ mod tests {
         let mut m = ScreenModel::new(24, 80, 5000);
         m.set_shell_nonce(Some("nonce2".into()));
 
-        let expected: Vec<String> = (1..=80).map(|i| format!("-rw-r--r-- file_{i:02}.rs")).collect();
+        let expected: Vec<String> = (1..=80)
+            .map(|i| format!("-rw-r--r-- file_{i:02}.rs"))
+            .collect();
         let expected_text = expected.join("\n");
 
         for run in 0..2 {
@@ -2184,14 +2189,19 @@ mod tests {
                 payload.push_str(line);
                 payload.push_str("\r\n");
             }
-            payload.push_str("\x1b]133;D;0;tmgr=nonce2\x1b\\\x1b]133;A;tmgr=nonce2;cwd=/tmp\x1b\\$ ");
+            payload
+                .push_str("\x1b]133;D;0;tmgr=nonce2\x1b\\\x1b]133;A;tmgr=nonce2;cwd=/tmp\x1b\\$ ");
 
             let fr = m.feed(payload.as_bytes());
             let (_, cap) = extract_command_end(&fr.osc).expect("CommandEnd expected");
             let cap = cap.expect("CommandCapture expected");
             assert!(!cap.interactive, "run {run}");
             assert!(!cap.output_truncated, "run {run}");
-            assert_eq!(cap.output.as_deref(), Some(expected_text.as_str()), "run {run}");
+            assert_eq!(
+                cap.output.as_deref(),
+                Some(expected_text.as_str()),
+                "run {run}"
+            );
         }
     }
 
@@ -2200,9 +2210,8 @@ mod tests {
         let mut m = ScreenModel::new(24, 80, 5000);
         m.set_shell_nonce(Some("nonce3".into()));
 
-        let fr = m.feed(
-            b"\x1b]133;C;tmgr=nonce3;cmdline_url=true\x1b\\\x1b]133;D;0;tmgr=nonce3\x1b\\",
-        );
+        let fr =
+            m.feed(b"\x1b]133;C;tmgr=nonce3;cmdline_url=true\x1b\\\x1b]133;D;0;tmgr=nonce3\x1b\\");
         let (exit, cap) = extract_command_end(&fr.osc).expect("CommandEnd expected");
         assert_eq!(exit, Some(0));
         let cap = cap.expect("CommandCapture expected");

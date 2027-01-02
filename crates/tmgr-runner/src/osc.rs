@@ -46,9 +46,14 @@ pub struct CommandCapture {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mark {
-    PromptStart { cwd: Option<String>, native: bool },
+    PromptStart {
+        cwd: Option<String>,
+        native: bool,
+    },
     InputStart,
-    CommandStart { command: String },
+    CommandStart {
+        command: String,
+    },
     CommandEnd {
         exit: Option<i32>,
         capture: Option<CommandCapture>,

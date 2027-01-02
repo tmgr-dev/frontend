@@ -8,12 +8,7 @@ export interface ShellCaps {
 }
 
 export type ProgramStateName =
-	| 'idle'
-	| 'working'
-	| 'done'
-	| 'blocked'
-	| 'error'
-	| 'unknown';
+	'idle' | 'working' | 'done' | 'blocked' | 'error' | 'unknown';
 
 export interface ProgramRecord {
 	id?: string;

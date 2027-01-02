@@ -953,7 +953,10 @@ mod shell_tests {
         assert_eq!(tui_json["interactive"], true);
         assert_eq!(tui_json["output_truncated"], true);
         assert!(tui_json.get("output").is_none());
-        assert_eq!(serde_json::from_value::<ShellCommand>(tui_json).unwrap(), tui);
+        assert_eq!(
+            serde_json::from_value::<ShellCommand>(tui_json).unwrap(),
+            tui
+        );
     }
 
     #[test]

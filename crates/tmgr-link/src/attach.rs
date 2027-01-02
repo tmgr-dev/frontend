@@ -190,7 +190,9 @@ fn guard_command(c: ShellCommand) -> ShellCommand {
     ShellCommand {
         command: clean_short(&c.command, MAX_COMMAND),
         cwd: clean_short(&c.cwd, MAX_CWD),
-        output: c.output.map(|o| clean_multiline(&o, MAX_BLOCK_OUTPUT_BYTES)),
+        output: c
+            .output
+            .map(|o| clean_multiline(&o, MAX_BLOCK_OUTPUT_BYTES)),
         ..c
     }
 }
