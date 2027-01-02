@@ -228,17 +228,17 @@ const readStyledRow = (
 		let fg = cell.isFgDefault()
 			? undefined
 			: cell.isFgRGB()
-			? rgbHex(cell.getFgColor())
-			: cell.isFgPalette()
-			? ansiPaletteToCss(cell.getFgColor())
-			: undefined;
+				? rgbHex(cell.getFgColor())
+				: cell.isFgPalette()
+					? ansiPaletteToCss(cell.getFgColor())
+					: undefined;
 		let bg = cell.isBgDefault()
 			? undefined
 			: cell.isBgRGB()
-			? rgbHex(cell.getBgColor())
-			: cell.isBgPalette()
-			? ansiPaletteToCss(cell.getBgColor())
-			: undefined;
+				? rgbHex(cell.getBgColor())
+				: cell.isBgPalette()
+					? ansiPaletteToCss(cell.getBgColor())
+					: undefined;
 		if (cell.isInverse()) {
 			const nextFg = bg ?? 'var(--tm-bg)';
 			const nextBg = fg ?? 'var(--tm-ink)';
@@ -1436,6 +1436,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 	let awaitingPromptCapture = true;
 	let sawAltScreenSinceLastBlock = false;
 	let lastFinishedKey: string | null = null;
+	let lastFinishedHasAuthoritativeOutput = false;
 	let altScreenActive = term.buffer.active.type === 'alternate';
 	let pendingSubmittedCommand: string | null = null;
 	let identicalViewportCandidate: StyledLine[] = [];
@@ -1668,7 +1669,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 							tailBlock.cwdChanged,
 							tailBlock.cwd,
 							lastPromptCwd,
-					  )
+						)
 					: -1;
 			const replacedTrim = delta.replacedText?.trimEnd() ?? '';
 			const promptTrim = entry.promptCandidate?.trimEnd() ?? '';
@@ -1769,20 +1770,20 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				splitIdx >= 0
 					? null
 					: isLastConsumer && allowFinalPromptSettle
-					? resolveTrailingPrompt(tailBlock)
-					: (() => {
-							const lastLine =
-								entry.captured[entry.captured.length - 1]?.text ?? null;
-							return lastLine &&
-								isPositivelyPromptLine(
-									lastLine,
-									true,
-									lastPromptText,
-									tailBlock.command,
-								)
-								? lastLine
-								: lastPromptText || null;
-					  })();
+						? resolveTrailingPrompt(tailBlock)
+						: (() => {
+								const lastLine =
+									entry.captured[entry.captured.length - 1]?.text ?? null;
+								return lastLine &&
+									isPositivelyPromptLine(
+										lastLine,
+										true,
+										lastPromptText,
+										tailBlock.command,
+									)
+									? lastLine
+									: lastPromptText || null;
+							})();
 
 			const prevLines = tailBlock.outputLines ?? [];
 			const {
@@ -1829,8 +1830,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				const suffixLen = boundaryText.endsWith(nextCmd.trim())
 					? nextCmd.trim().length
 					: boundaryText.endsWith(nextFirst)
-					? nextFirst.length
-					: 0;
+						? nextFirst.length
+						: 0;
 				if (suffixLen > 0) {
 					const rawPrefix = boundaryText.slice(
 						0,
@@ -2146,8 +2147,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				const suffixLen = seedText.endsWith(cmdTrim)
 					? cmdTrim.length
 					: seedText.endsWith(cmdFirst)
-					? cmdFirst.length
-					: 0;
+						? cmdFirst.length
+						: 0;
 				if (suffixLen > 0) {
 					const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 					if (rawPrefix.trimEnd() !== '') {
@@ -2197,8 +2198,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					const suffixLen = seedText.endsWith(command.trim())
 						? command.trim().length
 						: seedText.endsWith(cmdFirst)
-						? cmdFirst.length
-						: 0;
+							? cmdFirst.length
+							: 0;
 					if (suffixLen > 0) {
 						const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 						if (rawPrefix.trimEnd() !== '') {
@@ -2270,8 +2271,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					const suffixLen = seedText.endsWith(command.trim())
 						? command.trim().length
 						: seedText.endsWith(cmdFirst)
-						? cmdFirst.length
-						: 0;
+							? cmdFirst.length
+							: 0;
 					if (suffixLen > 0) {
 						const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 						if (rawPrefix.trimEnd() !== '') {
@@ -2334,8 +2335,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			const suffixLen = seedText.endsWith(command.trim())
 				? command.trim().length
 				: seedText.endsWith(cmdFirst)
-				? cmdFirst.length
-				: 0;
+					? cmdFirst.length
+					: 0;
 			if (suffixLen > 0) {
 				const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 				if (rawPrefix.trimEnd() !== '') {
@@ -2381,8 +2382,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		const suffixLen = seedText.endsWith(cmdTrim)
 			? cmdTrim.length
 			: seedText.endsWith(cmdFirst)
-			? cmdFirst.length
-			: 0;
+				? cmdFirst.length
+				: 0;
 		if (suffixLen > 0) {
 			const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
 			if (rawPrefix.trimEnd() !== '') {
@@ -2443,7 +2444,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			commandMarker: fromOsc ? pendingCommandMarker : null,
 			outputStartMarker: fromOsc && !isAlt ? safeMarker() : null,
 			outputEndMarker: null,
-			outputStartCol: fromOsc ? term.buffer.active.cursorX ?? 0 : 0,
+			outputStartCol: fromOsc ? (term.buffer.active.cursorX ?? 0) : 0,
 			outputEndCol: 0,
 		};
 		pendingPromptMarker = null;
@@ -2458,8 +2459,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			const matchedSuffix = lpTrim.endsWith(cmdTrim)
 				? cmdTrim
 				: lpTrim.endsWith(cmdFirst)
-				? cmdFirst
-				: '';
+					? cmdFirst
+					: '';
 			if (matchedSuffix && lpTrim.length > matchedSuffix.length) {
 				const rawInferred = lpTrim.slice(
 					0,
@@ -2655,7 +2656,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		}
 		const hasAuthoritative = Boolean(
 			authoritative &&
-				(authoritative.interactive || authoritative.output !== undefined),
+			(authoritative.interactive || authoritative.output !== undefined),
 		);
 		if (!block && fallback) {
 			block = openBlock(
@@ -2671,10 +2672,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 		const wasInteractive = Boolean(
 			authoritative?.interactive ||
-				block.interactive ||
-				altScreenActive ||
-				term.buffer.active.type === 'alternate' ||
-				isInteractiveCommand(block.command),
+			block.interactive ||
+			altScreenActive ||
+			term.buffer.active.type === 'alternate' ||
+			isInteractiveCommand(block.command),
 		);
 		if (wasInteractive) {
 			block.interactive = true;
@@ -2812,13 +2813,13 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 								? capturedLines.slice(
 										0,
 										Math.max(0, capturedLines.length - quarantinedTail.length),
-								  )
+									)
 								: capturedLines,
 						promptCandidate: strippedPrompt
-							? extractedPrompt ?? promptLine
+							? (extractedPrompt ?? promptLine)
 							: quarantinedTail
-							? lastPromptText || null
-							: null,
+								? lastPromptText || null
+								: null,
 						tentativeTyped: quarantinedTail,
 						fromIdenticalFallback: capturedFromIdenticalFallback || undefined,
 					});
@@ -2960,6 +2961,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				const key = `${startedMs}:${command}:${exit ?? ''}:${durationMs ?? ''}`;
 				if (key !== lastFinishedKey) {
 					lastFinishedKey = key;
+					lastFinishedHasAuthoritativeOutput =
+						output !== undefined || Boolean(interactive);
 					if (isClearCommand(command)) {
 						clearBlocks();
 						return;
@@ -2980,6 +2983,35 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 							? { output, interactive }
 							: undefined,
 					);
+				} else if (
+					!lastFinishedHasAuthoritativeOutput &&
+					(output !== undefined || interactive)
+				) {
+					lastFinishedHasAuthoritativeOutput = true;
+					const lastBlock = list[list.length - 1];
+					if (lastBlock && lastBlock.status === 'done') {
+						if (interactive) {
+							lastBlock.interactive = true;
+							lastBlock.output = '';
+							lastBlock.outputLines = [];
+							lastBlock.lineCount = 0;
+							lastBlock.collapsed = false;
+						} else if (output !== undefined) {
+							lastBlock.interactive = false;
+							lastBlock.output = output;
+							lastBlock.outputLines = [];
+							lastBlock.lineCount = countLines(output);
+							lastBlock.collapsed = false;
+						}
+						pendingTails = pendingTails.filter(
+							(e) => e.blockId !== lastBlock.id,
+						);
+						lastSettledBlockId = lastBlock.id;
+						const vp = readStyledViewportLines(term);
+						lastViewport = vp;
+						baselineViewport = vp;
+					}
+					notify();
 				} else {
 					notify();
 				}
@@ -3095,7 +3127,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 										awaitingPromptCapture = false;
 									}
 									lastEntry.promptCandidate = strippedPrompt
-										? extractedPrompt ?? promptLine
+										? (extractedPrompt ?? promptLine)
 										: null;
 									lastEntry.fromIdenticalFallback = true;
 									notify();
@@ -3352,6 +3384,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			awaitingPromptCapture = true;
 			sawAltScreenSinceLastBlock = false;
 			lastFinishedKey = null;
+			lastFinishedHasAuthoritativeOutput = false;
 			altScreenActive = term.buffer.active.type === 'alternate';
 			pendingSubmittedCommand = null;
 			identicalViewportCandidate = [];
