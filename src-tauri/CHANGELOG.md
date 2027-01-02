@@ -1,3 +1,7 @@
+## 0.9.379 — 2027-01-02
+
+- Authoritative Runner-Captured Command Blocks Output: capture complete command output directly inside `tmgr-runner` between OSC 133 `C` and `D` (up to 2,000 lines / 192 KiB, immune to viewport overflow and consecutive identical runs like `ls -la`, with instant alt-screen TUI detection) and use it as the primary source of truth in Terminal Command Blocks (#1447).
+
 ## 0.9.378 — 2027-01-01
 
 - Unified Desktop Sidebar Width & Chrome Polish: align left sidebar width across Tasks, Pages, Manager, Decisions, Outbox, and Terminal to a shared resizable `300px` (`240–440px`) width, hide duplicate bottom status bars inside embedded Manager and Decisions, show the active embedded screen in `StatusBar.vue`, and prevent deactivated `<KeepAlive>` Decisions/Outbox controls from leaking into the TopBar (#1445).
